@@ -87,7 +87,7 @@ extension PageView {
     let restingObscured = UIEdgeInsets(
       top: (obscuresSafeTop ? safeAreaInsets.top : obscuredInsets.top) + topClearance,
       left: 0,
-      bottom: obscuredInsets.bottom + MainActor.assumeIsolated { passwordOfferBottomInset },
+      bottom: max(obscuredInsets.bottom, webView.minimumViewportInset.bottom) + MainActor.assumeIsolated { passwordOfferBottomInset },
       right: 0
     )
     if webView.obscuredContentInsets != restingObscured { webView.obscuredContentInsets = restingObscured }
@@ -142,21 +142,28 @@ extension PageView {
   }
 
   func applyFittedViewport() {
-    guard let hostedWebView, hostedWebView.superview === self else { return }
+    if refreshPageFit() { applyObscuredInsets() }
+  }
+
+  @discardableResult
+  private func refreshPageFit() -> Bool {
+    guard let hostedWebView, hostedWebView.superview === self else { return false }
     let scrollView = hostedWebView.scrollView
     pageFit.enter(PageFit.Viewport(document: page?.navigationGeneration ?? 0, width: hostedWebView.bounds.width))
     let height = hostedWebView.bounds.height
-    if pageFit.bottomInset > 0, scrollView.zoomScale <= scrollView.minimumZoomScale + 0.01 {
+    let zoomed = scrollView.zoomScale > scrollView.minimumZoomScale + 0.01
+    if pageFit.bottomInset > 0, !zoomed {
       pageFit.measure(contentHeight: scrollView.contentSize.height, fullHeight: height, fittedHeight: height - pageFit.bottomInset)
     }
-    let inset = UIEdgeInsets(top: 0, left: 0, bottom: pageFit.viewportBottomInset, right: 0)
-    if hostedWebView.minimumViewportInset != inset || hostedWebView.maximumViewportInset != inset {
-      hostedWebView.setMinimumViewportInset(inset, maximumViewportInset: inset)
-    }
+    let inset = UIEdgeInsets(top: 0, left: 0, bottom: zoomed ? 0 : pageFit.viewportBottomInset, right: 0)
+    guard hostedWebView.minimumViewportInset != inset || hostedWebView.maximumViewportInset != inset else { return false }
+    hostedWebView.setMinimumViewportInset(inset, maximumViewportInset: inset)
+    return true
   }
 
   func applyObscuredInsets() {
     guard let hostedWebView, hostedWebView.superview === self else { return }
+    refreshPageFit()
     let scrollView = hostedWebView.scrollView
     let isInteracting = Self.isScrollActive(hostedWebView)
     let isEditing = Self.isEditing(hostedWebView)
@@ -177,7 +184,7 @@ extension PageView {
       obscuresSafeTop: obscuresSafeTop,
       safeAreaTop: safeAreaInsets.top,
       obscuredTop: obscuredInsets.top,
-      obscuredBottom: obscuredInsets.bottom + MainActor.assumeIsolated { passwordOfferBottomInset },
+      obscuredBottom: max(obscuredInsets.bottom, hostedWebView.minimumViewportInset.bottom) + MainActor.assumeIsolated { passwordOfferBottomInset },
       topClearance: topClearance,
       heldSafeArea: measuredSafeArea,
       isInteracting: isInteracting,
@@ -187,7 +194,6 @@ extension PageView {
     isActivelyPinned = plan.activePin
     updatePinWatch(active: plan.activePin)
     place(hostedWebView, in: webViewFrame)
-    applyFittedViewport()
     let insets = UIEdgeInsets(top: plan.obscuredInsets.top, left: plan.obscuredInsets.left, bottom: plan.obscuredInsets.bottom, right: plan.obscuredInsets.right)
     if hostedWebView.obscuredContentInsets != insets { hostedWebView.obscuredContentInsets = insets }
     let adjustment: UIScrollView.ContentInsetAdjustmentBehavior = plan.activePin ? .never : .always

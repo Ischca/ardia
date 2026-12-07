@@ -8,6 +8,7 @@ internal class PageFit {
     private var viewport: Viewport? = null
     private var released = false
     private var settled = false
+    private var overflowPx = 0
 
     fun enter(viewport: Viewport) {
         if (viewport == this.viewport) return
@@ -15,6 +16,7 @@ internal class PageFit {
         isFitted = false
         released = false
         settled = false
+        overflowPx = 0
     }
 
     fun forget() {
@@ -22,14 +24,17 @@ internal class PageFit {
         isFitted = false
         released = false
         settled = false
+        overflowPx = 0
     }
 
     fun measure(contentPx: Int, fullPx: Int, fittedPx: Int) {
-        if (settled || contentPx <= 0 || fullPx <= 0) return
+        if (contentPx <= 0 || fullPx <= 0) return
         if (isFitted) {
-            if (contentPx <= fittedPx + TOLERANCE_PX) return
+            if (contentPx <= (if (settled) maxOf(overflowPx, fittedPx) else fittedPx) + TOLERANCE_PX) return
             isFitted = false
             released = true
+            settled = false
+            overflowPx = contentPx
         } else if (contentPx <= fullPx + TOLERANCE_PX) {
             isFitted = true
             settled = released

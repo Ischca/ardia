@@ -18,6 +18,7 @@ public struct PageFit: Equatable, Sendable {
   private var viewport: Viewport?
   private var released = false
   private var settled = false
+  private var overflowHeight: CGFloat = 0
 
   public init() {}
 
@@ -31,14 +32,17 @@ public struct PageFit: Equatable, Sendable {
     isFitted = false
     released = false
     settled = false
+    overflowHeight = 0
   }
 
   public mutating func measure(contentHeight: CGFloat, fullHeight: CGFloat, fittedHeight: CGFloat) {
-    guard !settled, contentHeight > 0, fullHeight > 0 else { return }
+    guard contentHeight > 0, fullHeight > 0 else { return }
     if isFitted {
-      guard contentHeight > fittedHeight + Self.tolerance else { return }
+      guard contentHeight > (settled ? max(overflowHeight, fittedHeight) : fittedHeight) + Self.tolerance else { return }
       isFitted = false
       released = true
+      settled = false
+      overflowHeight = contentHeight
     } else if contentHeight <= fullHeight + Self.tolerance {
       isFitted = true
       settled = released

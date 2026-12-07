@@ -89,6 +89,9 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
     var obscuredInsets: Pair<Double, Double> = 0.0 to 0.0
     var fittedBottomInset: Double = 0.0
     private val pageFit = PageFit()
+    private var reflowRequest = 0L
+    private var reflowPending = false
+    private var reflowWeb: WebView? = null
     var bottomInsetTransitionMs = 0
     var summaryBottomInset: Double = 0.0
         set(value) {
@@ -429,6 +432,8 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         observedWeb = null
         insetSettlement.touching = false
         pageFit.forget()
+        reflowPending = false
+        reflowWeb = null
         appliedObscuredInsets = wantedInsets()
         dismissSummary(animated = false)
         (page as? com.ardia.browser.WebViewPage)?.logins?.hide(this)
@@ -460,11 +465,13 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
 
     private fun checkPageFits() {
         val wasFitted = pageFit.isFitted
-        pageFit.enter(PageFit.Viewport(document.generation, width))
+        val opened = page as? WebViewPage
+        pageFit.enter(PageFit.Viewport(opened?.startedDocuments ?: document.generation, width))
         val web = PageDrawnWatch.webViewIn(host)
-        val painted = page?.state?.value?.isLoading != true || drawn.stage == PageDrawnWatch.Stage.Drawn
-        if (web != null && fittedBottomInset > 0.0 && painted) {
-            val density = resources.displayMetrics.density
+        val visible = opened == null || opened.visibleDocument == opened.startedDocuments
+        val density = resources.displayMetrics.density
+        val laidOut = web != null && !(reflowPending && reflowWeb === web) && web.height == PageFit.pageHeight(height, (appliedObscuredInsets.first * density).roundToInt(), (appliedObscuredInsets.second * density).roundToInt())
+        if (web != null && fittedBottomInset > 0.0 && visible && laidOut) {
             val topPx = (obscuredInsets.first * density).roundToInt()
             @Suppress("DEPRECATION")
             val contentPx = (web.contentHeight * web.scale).roundToInt()
@@ -584,7 +591,26 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         lab { "page view ${page?.id ?: pageId} bottom inset ${appliedObscuredInsets.second} -> ${wanted.second}" }
         appliedObscuredInsets = wanted
         layOutChildren()
+        awaitReflow()
         invalidate()
+    }
+
+    private fun awaitReflow() {
+        val web = PageDrawnWatch.webViewIn(host) ?: return
+        reflowRequest += 1
+        val request = reflowRequest
+        reflowWeb = web
+        reflowPending = true
+        web.postVisualStateCallback(
+            request,
+            object : WebView.VisualStateCallback() {
+                override fun onComplete(requestId: Long) {
+                    if (requestId != reflowRequest) return
+                    reflowPending = false
+                    invalidate()
+                }
+            },
+        )
     }
 
     private fun layOutChildren() {

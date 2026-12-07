@@ -56,6 +56,20 @@ class PageFitTest {
     }
 
     @Test
+    fun aSettledPageStillReleasesTheRoomWhenItsContentGrowsPastTheHeightThatSettledIt() {
+        val fit = fit()
+        fit.measure(contentPx = 2400, fullPx = 2400, fittedPx = 2175)
+        fit.measure(contentPx = 2475, fullPx = 2400, fittedPx = 2175)
+        fit.measure(contentPx = 2400, fullPx = 2400, fittedPx = 2175)
+        fit.measure(contentPx = 2475, fullPx = 2400, fittedPx = 2175)
+        assertTrue(fit.isFitted)
+        fit.measure(contentPx = 3000, fullPx = 2400, fittedPx = 2175)
+        assertFalse(fit.isFitted)
+        fit.measure(contentPx = 3225, fullPx = 2400, fittedPx = 2175)
+        assertFalse(fit.isFitted)
+    }
+
+    @Test
     fun aNewDocumentOrANewWidthMeasuresAgainFromScratch() {
         val fit = fit()
         fit.measure(contentPx = 2400, fullPx = 2400, fittedPx = 2175)

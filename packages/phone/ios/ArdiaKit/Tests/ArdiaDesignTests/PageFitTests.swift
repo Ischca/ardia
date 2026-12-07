@@ -53,6 +53,19 @@ struct PageFitTests {
     }
   }
 
+  @Test func `a settled page still releases the room when its content grows past the height that settled it`() {
+    var fit = makeFit()
+    fit.measure(contentHeight: 844, fullHeight: 844, fittedHeight: 769)
+    fit.measure(contentHeight: 871, fullHeight: 844, fittedHeight: 769)
+    fit.measure(contentHeight: 844, fullHeight: 844, fittedHeight: 769)
+    fit.measure(contentHeight: 871, fullHeight: 844, fittedHeight: 769)
+    #expect(fit.isFitted)
+    fit.measure(contentHeight: 1071, fullHeight: 844, fittedHeight: 769)
+    #expect(!fit.isFitted)
+    fit.measure(contentHeight: 1146, fullHeight: 844, fittedHeight: 769)
+    #expect(!fit.isFitted)
+  }
+
   @Test func `a new document or a new width measures again from scratch`() {
     var fit = makeFit()
     fit.measure(contentHeight: 844, fullHeight: 844, fittedHeight: 769)
