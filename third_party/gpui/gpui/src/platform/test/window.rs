@@ -41,6 +41,7 @@ pub(crate) struct TestWindowState {
     woken_native_views: Vec<(NativeViewId, NativeViewId)>,
     refuses_native_view_wakes: bool,
     native_view_placements_shown: bool,
+    shades_native_views: bool,
     hit_test_native_view_callback: Option<Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>>,
     native_view_focused_callback: Option<Box<dyn FnMut(NativeViewId)>>,
     key_down_before_native_view_callback: Option<Box<dyn FnMut(KeyDownEvent) -> bool>>,
@@ -170,6 +171,7 @@ impl TestWindow {
             woken_native_views: Vec::new(),
             refuses_native_view_wakes: false,
             native_view_placements_shown: true,
+            shades_native_views: true,
             hit_test_native_view_callback: None,
             native_view_focused_callback: None,
             key_down_before_native_view_callback: None,
@@ -254,6 +256,10 @@ impl TestWindow {
     #[allow(missing_docs)]
     pub fn set_native_view_placements_shown(&self, shown: bool) {
         self.0.lock().native_view_placements_shown = shown;
+    }
+
+    pub fn set_shades_native_views(&self, shades: bool) {
+        self.0.lock().shades_native_views = shades;
     }
 
     pub fn take_presents(&self) -> usize {
@@ -728,7 +734,7 @@ impl PlatformWindow for TestWindow {
     }
 
     fn shades_native_views(&self) -> bool {
-        true
+        self.0.lock().shades_native_views
     }
 
     fn wake_native_view_behind(&self, id: NativeViewId, behind: NativeViewId) -> bool {

@@ -250,3 +250,37 @@ fn pages_drawn_under_the_app_keep_the_scrim_drawn_over_them(cx: &mut TestAppCont
     assert!(browser.bounds(cx, "peek-scrim").is_some());
     assert!(shades(&browser, cx).is_empty());
 }
+
+#[gpui::test]
+fn a_platform_that_cannot_shade_keeps_the_live_page_instead_of_cutting_it_away(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open_with(cx, |host| host.enable_page_slots());
+    cx.set_shades_native_views(browser.handle.into(), false);
+    let visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_resize(gpui::size(gpui::px(1150.0), gpui::px(820.0)));
+    visual.simulate_scale_factor_change(1.0);
+    page_view(&browser.active(), 0x4200_0500, &browser);
+    browser.redraw(cx);
+    cx.run_until_parked();
+    let (source, _) = open_peek(&browser, cx);
+    let page = page_of(&browser, &source);
+    let holes = browser.host.measured_page_holes_for(&source);
+    assert!(
+        holes.iter().all(|hole| !covers(hole, page)),
+        "without a shade the scrim cut the whole page away to black: {holes:?}"
+    );
+    let card = browser.bounds(cx, "peek-card").expect("the Peek card");
+    let (x, y) = (
+        f64::from(f32::from(card.origin.x)) + 30.0,
+        f64::from(f32::from(card.origin.y)) + 12.0,
+    );
+    assert!(
+        holes.iter().any(|hole| hole.frame.x <= x
+            && hole.frame.y <= y
+            && x < hole.frame.x + hole.frame.width
+            && y < hole.frame.y + hole.frame.height),
+        "the Peek card still draws over the live page: {holes:?}"
+    );
+    assert!(shades(&browser, cx).is_empty());
+}

@@ -198,15 +198,20 @@ pub enum PeekScrim {
     #[default]
     CutsPage,
     ShadesPage,
+    LeavesPage,
 }
 
 impl PeekScrim {
-    pub fn over_pages(tracks_page_slots: bool, window: &Window) -> Self {
-        if tracks_page_slots && window.shades_native_views() {
-            PeekScrim::ShadesPage
-        } else {
-            PeekScrim::CutsPage
+    pub fn over_pages(tracks_page_slots: bool, shades_native_views: bool) -> Self {
+        match (tracks_page_slots, shades_native_views) {
+            (false, _) => PeekScrim::CutsPage,
+            (true, true) => PeekScrim::ShadesPage,
+            (true, false) => PeekScrim::LeavesPage,
         }
+    }
+
+    pub fn page_sits_above(self) -> bool {
+        self != PeekScrim::CutsPage
     }
 }
 
@@ -280,7 +285,7 @@ pub fn peek_overlay(
     let chrome_alpha = f.card_alpha * f.chrome_alpha;
     let chrome_shown = chrome_alpha >= LEAST_SHOWN_OPACITY;
     let scrim_shown = f.scrim_alpha >= LEAST_SHOWN_OPACITY;
-    let shades_page = over_pages == PeekScrim::ShadesPage;
+    let page_above = over_pages.page_sits_above();
     let page_shade = scrim * f.scrim_alpha.clamp(0.0, 1.0);
     let (chrome_at, chrome_scale) = placed(card, f.card);
     let (page_at, page_scale) = placed(g.page, f.page);
@@ -302,7 +307,7 @@ pub fn peek_overlay(
             this.occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         })
-        .when(chrome_shown && shades_page, |this| {
+        .when(chrome_shown && page_above, |this| {
             this.child(crate::content::web_slot::page_hole(SMALL_WINDOW_RADIUS))
         })
         .shadow(vec![shadow(
@@ -425,7 +430,7 @@ pub fn peek_overlay(
                     .border_color(p.popover_border)
                     .shadow(vec![shadow(p.shadow.opacity(0.5), 1., 4.)])
                     .child(shaped_small_button(c, button, SMALL_BAR_BUTTON / 2.0))
-                    .when(scrim_shown && shades_page, |this| {
+                    .when(scrim_shown && page_above, |this| {
                         this.child(crate::content::web_slot::page_hole(SMALL_BAR_BUTTON / 2.0))
                     })
             }))
@@ -488,6 +493,7 @@ pub fn peek_overlay(
                     PeekScrim::ShadesPage => {
                         this.child(crate::content::web_slot::page_shade(page_shade))
                     }
+                    PeekScrim::LeavesPage => this,
                 })
                 .when(scrim_shown, |this| {
                     this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -753,6 +759,21 @@ pub fn peek_mark(c: &Chrome, source: &TabId, size: f32) -> Option<AnyElement> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scrim_over_pages_above_the_app_never_cuts_them_away() {
+        assert_eq!(PeekScrim::over_pages(false, false), PeekScrim::CutsPage);
+        assert_eq!(PeekScrim::over_pages(false, true), PeekScrim::CutsPage);
+        assert_eq!(PeekScrim::over_pages(true, true), PeekScrim::ShadesPage);
+        assert_eq!(
+            PeekScrim::over_pages(true, false),
+            PeekScrim::LeavesPage,
+            "a platform that cannot shade a page leaves it live instead of cutting it to black"
+        );
+        assert!(!PeekScrim::CutsPage.page_sits_above());
+        assert!(PeekScrim::ShadesPage.page_sits_above());
+        assert!(PeekScrim::LeavesPage.page_sits_above());
+    }
 
     #[test]
     fn the_peek_card_keeps_the_tab_shape_and_centres_it() {

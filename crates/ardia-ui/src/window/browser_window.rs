@@ -5610,8 +5610,10 @@ impl BrowserWindowView {
                 }),
             );
         }
-        let peek_scrim =
-            crate::content::peek_overlay::PeekScrim::over_pages(page_slots.is_some(), window);
+        let peek_scrim = crate::content::peek_overlay::PeekScrim::over_pages(
+            page_slots.is_some(),
+            window.shades_native_views(),
+        );
         let peek_tab = state
             .shown_peek(self.window_id.as_str())
             .filter(|_| !page_full)
