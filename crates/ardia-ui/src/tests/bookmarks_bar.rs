@@ -445,18 +445,16 @@ fn the_star_on_an_inactive_split_pane_bookmarks_that_pane(cx: &mut TestAppContex
 fn split_two(
     cx: &mut TestAppContext,
     orientation: ardia_state::model::Orientation,
-    settings: &[(&str, &str)],
+    settings: SettingsPatch,
 ) -> (Browser, [ardia_state::TabId; 2]) {
     let browser = Browser::open(cx);
-    for (key, value) in settings {
-        browser.act(
-            cx,
-            Action::UpdateSettings {
-                patch: SettingsPatch::new().set(key, *value),
-                from_sync: false,
-            },
-        );
-    }
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: settings,
+            from_sync: false,
+        },
+    );
     let first = browser.new_tab(cx, "https://first.example/");
     let second = browser.new_tab(cx, "https://second.example/");
     browser.act(
@@ -470,7 +468,11 @@ fn split_two(
     (browser, [first, second])
 }
 
-const TOOLBAR_STAR: &[(&str, &str)] = &[("addressBar", "toolbar"), ("addressBarButtons", "always")];
+fn toolbar_star() -> SettingsPatch {
+    SettingsPatch::new()
+        .set("addressBar", "toolbar")
+        .set("addressBarButtons", "always")
+}
 
 fn run_layer_command(
     browser: &Browser,
@@ -520,7 +522,7 @@ fn close_dialog(browser: &Browser, cx: &mut TestAppContext) {
 
 fn bookmark_from_each_pane(cx: &mut TestAppContext, orientation: ardia_state::model::Orientation) {
     use crate::bookmarks_bar::dialog::RIGHT_INSET;
-    let (browser, tabs) = split_two(cx, orientation, TOOLBAR_STAR);
+    let (browser, tabs) = split_two(cx, orientation, toolbar_star());
     let split = browser.bounds(cx, "split-view").expect("the split");
     let mut rings = Vec::new();
     for (tab, case) in tabs.into_iter().zip(["first pane", "second pane"]) {
@@ -566,8 +568,11 @@ fn the_bookmark_dialog_hangs_from_the_active_stacked_pane(cx: &mut TestAppContex
 fn bookmark_all_tabs_stays_at_the_window_corner_from_a_lower_split_pane(cx: &mut TestAppContext) {
     use crate::bookmarks_bar::dialog::RIGHT_INSET;
     let case = "Bookmark All Tabs from the lower pane";
-    let (browser, [_, lower]) =
-        split_two(cx, ardia_state::model::Orientation::Vertical, TOOLBAR_STAR);
+    let (browser, [_, lower]) = split_two(
+        cx,
+        ardia_state::model::Orientation::Vertical,
+        toolbar_star(),
+    );
     seed(&browser);
     let split = browser.bounds(cx, "split-view").expect("the split");
     browser.act(cx, Action::ActivateTab { tab: lower });
@@ -597,7 +602,7 @@ fn a_narrow_split_window_without_a_sidebar_keeps_the_dialog_on_screen(cx: &mut T
     let (browser, tabs) = split_two(
         cx,
         ardia_state::model::Orientation::Horizontal,
-        TOOLBAR_STAR,
+        toolbar_star(),
     );
     browser
         .handle
@@ -636,50 +641,105 @@ fn a_narrow_split_window_without_a_sidebar_keeps_the_dialog_on_screen(cx: &mut T
 
 fn bookmark_each_stacked_pane(
     cx: &mut TestAppContext,
-    settings: &[(&str, &str)],
+    settings: SettingsPatch,
     label: &str,
-) -> Vec<(gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>)> {
+) -> (
+    Browser,
+    Vec<(ardia_state::TabId, gpui::Bounds<gpui::Pixels>)>,
+) {
     let (browser, tabs) = split_two(cx, ardia_state::model::Orientation::Vertical, settings);
     let mut placed = Vec::new();
     for (tab, pane) in tabs.into_iter().zip(["top pane", "bottom pane"]) {
         let case = format!("{label}, {pane}");
-        browser.act(cx, Action::ActivateTab { tab });
+        browser.act(cx, Action::ActivateTab { tab: tab.clone() });
         browser.redraw(cx);
-        let ring = browser
-            .bounds(cx, "split-focus-ring")
-            .unwrap_or_else(|| panic!("{case}: the active pane's focus ring"));
         let dialog = run_layer_command(&browser, cx, "bookmarkPage", &case);
         assert_dialog_inside_window(&browser, cx, dialog, &case);
         close_dialog(&browser, cx);
-        placed.push((ring, dialog));
+        placed.push((tab, dialog));
     }
-    placed
+    (browser, placed)
+}
+
+fn card_pane(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    tab: &ardia_state::TabId,
+) -> (
+    crate::window::layout::ChromeLayout,
+    crate::window::layout::Rect,
+) {
+    let layout = browser.view(cx, |view| view.layout.expect("a laid out window"));
+    let state = browser.state();
+    let split = state.split_of(tab.as_str()).expect("the split");
+    let page = layout.page();
+    let rect =
+        crate::content::split_view::pane_rects(split, page.w, page.h, layout.frame.split_gap)
+            .into_iter()
+            .find(|(id, _)| id == tab)
+            .map(|(_, rect)| rect)
+            .expect("the pane");
+    (layout, rect)
 }
 
 #[gpui::test]
-fn minimalism_split_panes_each_hang_the_dialog_from_their_own_bar(cx: &mut TestAppContext) {
-    let placed = bookmark_each_stacked_pane(cx, &[("minimalismMode", "true")], "minimalism");
-    for (ring, dialog) in &placed {
-        let drop = dialog.top() - ring.top();
-        assert!(
-            drop > gpui::px(0.) && drop < gpui::px(96.),
-            "minimalism: the dialog at {dialog:?} does not hang from its pane {ring:?}"
-        );
-    }
-    assert!(placed[1].1.top() > placed[0].1.top());
-}
-
-#[gpui::test]
-fn a_zero_toolbar_split_hangs_the_dialog_from_the_shared_sidebar_field(cx: &mut TestAppContext) {
-    let placed = bookmark_each_stacked_pane(
+fn minimalism_split_panes_hang_the_dialog_from_their_own_top_with_no_toolbar(
+    cx: &mut TestAppContext,
+) {
+    use crate::bookmarks_bar::dialog::{BELOW_TOOLBAR, RIGHT_INSET};
+    use crate::scale::points;
+    let (browser, placed) = bookmark_each_stacked_pane(
         cx,
-        &[("addressBar", "sidebar")],
+        SettingsPatch::new().set("minimalismMode", true),
+        "minimalism",
+    );
+    assert!(browser.state().settings.minimalism_mode, "minimalism is on");
+    assert!(
+        browser.bounds(cx, "url-bookmark").is_none(),
+        "minimalism shows no toolbar star"
+    );
+    let (bottom_tab, dialog) = &placed[1];
+    let (layout, rect) = card_pane(&browser, cx, bottom_tab);
+    assert_eq!(layout.toolbar, 0.0, "minimalism leaves no toolbar row");
+    assert!(rect.y > 0.5, "the second pane sits below the first");
+    let want_top = layout.card.y + rect.y - BELOW_TOOLBAR;
+    let want_right = layout.card.x + rect.right() - RIGHT_INSET;
+    assert!(
+        (points(dialog.top()) - want_top).abs() < 1.0,
+        "minimalism, bottom pane: the dialog at {dialog:?} is not at the pane's top {want_top}"
+    );
+    assert!(
+        (points(dialog.right()) - want_right).abs() < 1.0,
+        "minimalism, bottom pane: the dialog at {dialog:?} is not at the pane's right {want_right}"
+    );
+    assert!(
+        points(placed[0].1.top()) < want_top,
+        "minimalism: the top pane's dialog stays above the bottom pane's"
+    );
+}
+
+#[gpui::test]
+fn a_sidebar_field_split_hangs_the_dialog_under_the_field_for_every_pane(cx: &mut TestAppContext) {
+    let (browser, placed) = bookmark_each_stacked_pane(
+        cx,
+        SettingsPatch::new().set("addressBar", "sidebar"),
         "address field in the sidebar",
     );
-    assert_eq!(
-        placed[0].1.origin, placed[1].1.origin,
-        "with no toolbar every pane's dialog hangs from the one sidebar field"
-    );
+    let field = browser
+        .bounds(cx, "arc-address")
+        .expect("the sidebar address field");
+    for (tab, dialog) in &placed {
+        let below = dialog.top() - field.bottom();
+        assert!(
+            below >= gpui::px(0.)
+                && below <= gpui::px(crate::bookmarks_bar::dialog::BELOW_FIELD + 1.),
+            "{tab:?}: the dialog at {dialog:?} does not hang under the field at {field:?}"
+        );
+        assert!(
+            (dialog.left() - field.left()).abs() <= gpui::px(4.),
+            "{tab:?}: the dialog at {dialog:?} is not lined up with the field at {field:?}"
+        );
+    }
 }
 
 fn point_at(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) {
