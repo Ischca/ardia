@@ -43,6 +43,7 @@
 #include "third_party/blink/renderer/platform/wtf/hash_map.h"
 #include "third_party/blink/renderer/platform/wtf/hash_set.h"
 #include "third_party/blink/renderer/platform/wtf/text/ascii_ctype.h"
+#include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "ui/accessibility/ax_enums.mojom-blink.h"
 #include "ui/accessibility/ax_mode.h"
 #include "ui/accessibility/ax_node_data.h"
@@ -121,14 +122,19 @@ inline bool ArdiaNodeIsClickable(Node& node,
           element->IsFocusable() || IsEditable(*element));
 }
 
+inline String ArdiaNonNull(const String& value) {
+  return value.IsNull() ? g_empty_string : value;
+}
+
 inline String ArdiaRoleName(ax::mojom::Role raw_role) {
   const auto role = static_cast<ax::mojom::blink::Role>(raw_role);
   const AtomicString& aria = InternalRoleToAriaRole(role);
-  if (!aria.empty()) return aria.GetString();
+  if (!aria.empty()) return ArdiaNonNull(aria.GetString());
   std::ostringstream stream;
   stream << role;
   std::string text = stream.str();
-  return text.size() > 1 ? String::FromUTF8(text.substr(1)) : String();
+  return text.size() > 1 ? ArdiaNonNull(String::FromUTF8(text.substr(1)))
+                         : g_empty_string;
 }
 
 inline Node* ArdiaShadowPiercingParent(Node* node) {
@@ -215,14 +221,17 @@ inline void ArdiaCapturePageSnapshot(
             : -1;
 
     auto frame_snap = mojom::blink::ArdiaFrameSnapshot::New();
-    frame_snap->frame_token = IdentifiersFactory::FrameId(frame);
+    frame_snap->frame_token = ArdiaNonNull(IdentifiersFactory::FrameId(frame));
+    frame_snap->parent_frame_token = g_empty_string;
     if (Frame* parent = frame->Tree().Parent()) {
-      frame_snap->parent_frame_token = IdentifiersFactory::FrameId(parent);
+      frame_snap->parent_frame_token =
+          ArdiaNonNull(IdentifiersFactory::FrameId(parent));
     }
     if (auto* owner = DynamicTo<HTMLFrameOwnerElement>(frame->Owner())) {
       frame_snap->owner_dom_node_id = IdentifiersFactory::IntIdForNode(owner);
     }
-    frame_snap->document_url = InspectorDOMAgent::DocumentURLString(doc);
+    frame_snap->document_url =
+        ArdiaNonNull(InspectorDOMAgent::DocumentURLString(doc));
     if (doc->View() && doc->View()->LayoutViewport()) {
       const ScrollOffset off = doc->View()->LayoutViewport()->GetScrollOffset();
       frame_snap->scroll_offset = gfx::Vector2dF(off.x(), off.y());
@@ -242,6 +251,7 @@ inline void ArdiaCapturePageSnapshot(
       ++total_dom_nodes;
       auto dom_node = mojom::blink::ArdiaSnapshotDomNode::New();
       dom_node->backend_node_id = IdentifiersFactory::IntIdForNode(node);
+      dom_node->child_frame_token = g_empty_string;
       if (LayoutObject* layout_object = node->GetLayoutObject()) {
         const PhysicalRect rect =
             InspectorDOMSnapshotAgent::RectInDocument(layout_object);
@@ -273,7 +283,7 @@ inline void ArdiaCapturePageSnapshot(
         if (auto* frame_owner = DynamicTo<HTMLFrameOwnerElement>(element)) {
           if (Frame* child_frame = frame_owner->ContentFrame()) {
             dom_node->child_frame_token =
-                IdentifiersFactory::FrameId(child_frame);
+                ArdiaNonNull(IdentifiersFactory::FrameId(child_frame));
           }
         }
       }
@@ -316,7 +326,8 @@ inline void ArdiaCapturePageSnapshot(
         }
       }
       const int32_t focus_id = tree_update.tree_data.focus_id;
-      const String tree_url = String::FromUTF8(tree_update.tree_data.url);
+      const String tree_url =
+          ArdiaNonNull(String::FromUTF8(tree_update.tree_data.url));
       for (const ui::AXNodeData& ax : tree_update.nodes) {
         auto out_ax = mojom::blink::ArdiaSnapshotAxNode::New();
         out_ax->node_id = ax.id;
@@ -331,8 +342,8 @@ inline void ArdiaCapturePageSnapshot(
                 : 0;
         out_ax->ignored = ax.IsIgnored();
         out_ax->role = ArdiaRoleName(ax.role);
-        out_ax->name = String::FromUTF8(
-            ax.GetStringAttribute(ax::mojom::StringAttribute::kName));
+        out_ax->name = ArdiaNonNull(String::FromUTF8(
+            ax.GetStringAttribute(ax::mojom::StringAttribute::kName)));
         std::string value_str =
             ax.GetStringAttribute(ax::mojom::StringAttribute::kValue);
         if (value_str.empty() &&
@@ -341,11 +352,12 @@ inline void ArdiaCapturePageSnapshot(
           vs << ax.GetFloatAttribute(ax::mojom::FloatAttribute::kValueForRange);
           value_str = vs.str();
         }
-        out_ax->value = String::FromUTF8(value_str);
+        out_ax->value = ArdiaNonNull(String::FromUTF8(value_str));
+        out_ax->url = g_empty_string;
         std::string url_str =
             ax.GetStringAttribute(ax::mojom::StringAttribute::kUrl);
         if (!url_str.empty()) {
-          out_ax->url = String::FromUTF8(url_str);
+          out_ax->url = ArdiaNonNull(String::FromUTF8(url_str));
         } else if (ax.id == tree_update.root_id) {
           out_ax->url =
               !tree_url.empty() ? tree_url : frame_snap->document_url;
@@ -391,6 +403,10 @@ inline void ArdiaRunHitProbe(
     int32_t excluded_script_id,
     mojom::blink::Widget::RunArdiaHitProbeCallback callback) {
   auto out = mojom::blink::ArdiaHitProbeResult::New();
+  out->error = g_empty_string;
+  out->hit_frame_id = g_empty_string;
+  out->hit_node_name = g_empty_string;
+  out->owned_frame_id = g_empty_string;
   if (!root_frame || !root_frame->GetDocument() || !root_frame->View() ||
       !root_frame->View()->GetScrollableArea()) {
     std::move(callback).Run(nullptr);
@@ -445,11 +461,13 @@ inline void ArdiaRunHitProbe(
 
   out->ok = true;
   out->hit_backend_node_id = IdentifiersFactory::IntIdForNode(node);
-  out->hit_frame_id = IdentifiersFactory::FrameId(node->GetDocument().GetFrame());
-  out->hit_node_name = node->nodeName();
+  out->hit_frame_id =
+      ArdiaNonNull(IdentifiersFactory::FrameId(node->GetDocument().GetFrame()));
+  out->hit_node_name = ArdiaNonNull(node->nodeName());
   if (auto* owner = DynamicTo<HTMLFrameOwnerElement>(node)) {
     if (Frame* owned_frame = owner->ContentFrame()) {
-      out->owned_frame_id = IdentifiersFactory::FrameId(owned_frame);
+      out->owned_frame_id =
+          ArdiaNonNull(IdentifiersFactory::FrameId(owned_frame));
       if (owned_frame->IsRemoteFrame()) {
         if (has_target && target_backend_node_id == out->hit_backend_node_id) {
           out->has_target_result = true;
@@ -473,7 +491,9 @@ inline void ArdiaRunHitProbe(
               ? DOMNodeIds::NodeForId(
                     static_cast<DOMNodeId>(target_backend_node_id))
               : nullptr;
-      if (!target_node || !target_node->isConnected()) {
+      if (!target_node || !target_node->isConnected() ||
+          !root_frame->GetPage() ||
+          target_node->GetDocument().GetPage() != root_frame->GetPage()) {
         out->ok = false;
         out->error = "ardia: there's no node with that backendNodeId";
         std::move(callback).Run(std::move(out));
@@ -520,11 +540,11 @@ inline void ArdiaRunHitProbe(
     if (auto* element = DynamicTo<Element>(cur)) {
       auto ancestor = mojom::blink::ArdiaHitAncestor::New();
       ancestor->backend_node_id = IdentifiersFactory::IntIdForNode(element);
-      ancestor->node_name = element->nodeName();
+      ancestor->node_name = ArdiaNonNull(element->nodeName());
       for (const AtomicString* type : click_types) {
         if (ArdiaHasNonExcludedListener(*element, *type, isolate,
                                         doc_excluded_script_id, nullptr)) {
-          ancestor->click_types.push_back(type->GetString());
+          ancestor->click_types.push_back(ArdiaNonNull(type->GetString()));
         }
       }
       out->ancestors.push_back(std::move(ancestor));

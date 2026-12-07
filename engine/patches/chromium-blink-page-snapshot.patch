@@ -167,10 +167,10 @@
    std::optional<bool> is_hidden_;
 --- a/third_party/blink/public/mojom/widget/platform_widget.mojom
 +++ b/third_party/blink/public/mojom/widget/platform_widget.mojom
-@@ -11,6 +11,75 @@ import "mojo/public/mojom/base/time.mojom";
- import "services/viz/public/mojom/compositing/compositor_frame_sink.mojom";
- import "ui/base/cursor/mojom/cursor.mojom";
- import "ui/gfx/geometry/mojom/geometry.mojom";
+@@ -18,6 +18,75 @@ import "ui/base/ime/mojom/text_input_state.mojom";
+ import "services/viz/public/mojom/hit_test/input_target_client.mojom";
+ import "ui/base/mojom/menu_source_type.mojom";
+ 
 +struct ArdiaSnapshotAxNode {
 +  int32 node_id;
 +  int32 parent_id;
@@ -240,9 +240,9 @@
 +  array<ArdiaHitAncestor> ancestors;
 +};
 +
- import "third_party/blink/public/mojom/input/input_handler.mojom";
- import "third_party/blink/public/mojom/widget/visual_properties.mojom";
- import "third_party/blink/public/mojom/widget/record_content_to_visible_time_request.mojom";
+ struct InitialFrameSinkParams {
+   pending_remote<viz.mojom.CompositorFrameSink> initial_frame_sink;
+   pending_receiver<viz.mojom.CompositorFrameSinkClient>
 @@ -135,6 +204,20 @@ interface Widget {
    // none this will do nothing.
    CancelSuccessfulPresentationTimeRequest();

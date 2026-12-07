@@ -21,6 +21,7 @@ namespace ardia {
 inline constexpr size_t kMaxCapturedDialogs = 64;
 inline constexpr size_t kMaxPendingDialogs = 16;
 inline constexpr size_t kMaxCapturedDialogTextBytes = 2048;
+inline constexpr size_t kMaxDialogPromptTextBytes = 4096;
 inline constexpr size_t kMaxCapturedDownloads = 64;
 inline constexpr size_t kMaxInterceptorFiles = 32;
 inline constexpr int kDefaultDialogTimeoutMs = 30000;
@@ -67,6 +68,16 @@ inline DownloadTargetResolution ResolveAgentDownloadTarget(
     return {DownloadTargetAction::kRedirect, policy.directory};
   }
   return {DownloadTargetAction::kDefault, {}};
+}
+
+inline bool ShouldSuppressRedirectConfirmation(bool is_prompt_preference,
+                                               bool in_redirect_dir) {
+  return is_prompt_preference && in_redirect_dir;
+}
+
+inline bool ShouldBypassRedirectOpenDownload(DownloadTargetAction action,
+                                             bool is_safe) {
+  return action != DownloadTargetAction::kDefault && is_safe;
 }
 
 struct PermissionPolicy {
@@ -231,8 +242,11 @@ inline bool ParseInterceptorPolicyPatch(const base::DictValue& args,
       next.dialog.accept = *accept;
     }
     if (const std::string* prompt = dict->FindString("promptText")) {
-      next.dialog.prompt_text =
-          ClipUtf8Text(*prompt, kMaxCapturedDialogTextBytes);
+      if (prompt->size() > kMaxDialogPromptTextBytes) {
+        if (error) *error = "dialogs.promptText is too long";
+        return false;
+      }
+      next.dialog.prompt_text = *prompt;
     }
     if (std::optional<int> timeout = dict->FindInt("timeoutMs")) {
       if (*timeout < kMinDialogTimeoutMs || *timeout > kMaxDialogTimeoutMs) {

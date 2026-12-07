@@ -97,13 +97,19 @@ class CliTrackCTests(unittest.TestCase):
         for symbol in (
             "AgentDownloadManagerDelegate",
             "DetermineDownloadTarget",
+            "DownloadTargetDeterminer::Start",
             "DownloadPathReservationTracker::GetReservedPath",
-            "net::GenerateFileName",
+            "DownloadConfirmationResult::CONTINUE_WITHOUT_CONFIRMATION",
+            "ShouldBypassRedirectOpenDownload",
+            "IsDangerous()",
+            "IsInsecure()",
+            "ShouldBlockFile(",
             "CaptureFileChooserBinding",
             "FileChooserFrameAllowed",
             "ScopedAgentPermissionIgnore",
         ):
             self.assertIn(symbol, perm_calls)
+        self.assertNotIn("OnPathReserved", perm_calls)
 
         interceptors_cc = (ROOT / "ac_cli_tab_interceptors.cc").read_text()
         for symbol in (
@@ -120,7 +126,16 @@ class CliTrackCTests(unittest.TestCase):
             ROOT.parents[4] / "patches" / "chromium-blink-page-snapshot.patch"
         ).read_text()
         self.assertIn('#include "ardia/core/ardia_page_snapshot.h"  // nogncheck', blink_patch)
-        self.assertTrue((ARDIACORE / "ardia" / "core" / "ardia_page_snapshot.h").is_file())
+        mojom_hunk = blink_patch.split(
+            "--- a/third_party/blink/public/mojom/widget/platform_widget.mojom", 1
+        )[1].split("--- a/", 1)[0]
+        self.assertLess(
+            mojom_hunk.index('import "ui/base/mojom/menu_source_type.mojom";'),
+            mojom_hunk.index("struct ArdiaSnapshotAxNode"),
+        )
+        snapshot_hdr = (ARDIACORE / "ardia" / "core" / "ardia_page_snapshot.h").read_text()
+        self.assertIn("ArdiaNonNull(", snapshot_hdr)
+        self.assertIn("target_node->GetDocument().GetPage() != root_frame->GetPage()", snapshot_hdr)
 
 
 if __name__ == "__main__":

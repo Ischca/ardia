@@ -26,6 +26,7 @@
 #include "chrome/browser/ardia/ac_cli_ops.h"
 #include "chrome/browser/ardia/ac_cli_owned_tabs.h"
 #include "chrome/browser/ardia/ac_cli_tab_interceptors_policy.h"
+#include "chrome/browser/ardia/ac_engine.h"
 #include "components/download/content/public/all_download_item_notifier.h"
 #include "components/download/public/common/download_interrupt_reasons.h"
 #include "components/download/public/common/download_item.h"
@@ -133,11 +134,11 @@ class TabInterceptorHost
     PendingDialog pending = std::move(it->second);
     pending_.erase(it);
     pending.timer->Stop();
-    const std::string clipped =
-        ClipUtf8Text(prompt_text, kMaxCapturedDialogTextBytes);
-    MarkAnswered(id, accept, clipped, "answered");
+    MarkAnswered(id, accept,
+                 ClipUtf8Text(prompt_text, kMaxCapturedDialogTextBytes),
+                 "answered");
     if (pending.callback)
-      std::move(pending.callback).Run(accept, base::UTF8ToUTF16(clipped));
+      std::move(pending.callback).Run(accept, base::UTF8ToUTF16(prompt_text));
     return true;
   }
 
@@ -212,7 +213,7 @@ class TabInterceptorHost
     for (const std::string& canonical : canonical_paths) {
       chosen.push_back(blink::mojom::FileChooserFileInfo::NewNativeFile(
           blink::mojom::NativeFileInfo::New(
-              base::FilePath::FromUTF8Unsafe(canonical), std::u16string(),
+              PathFromUTF8(canonical), std::u16string(),
               std::vector<std::u16string>())));
     }
     listener->FileSelected(std::move(chosen), base::FilePath(), mode);
@@ -334,7 +335,8 @@ class TabInterceptorHost
         policy_.dialog.mode == DialogPolicyMode::kOff) {
       entry.answered = true;
       entry.accepted = policy_.dialog.accept;
-      entry.prompt_text = policy_.dialog.prompt_text;
+      entry.prompt_text =
+          ClipUtf8Text(policy_.dialog.prompt_text, kMaxCapturedDialogTextBytes);
       entry.resolution = "auto";
       dialogs_.push_back(std::move(entry));
       std::move(callback).Run(policy_.dialog.accept,
@@ -403,10 +405,10 @@ class TabInterceptorHost
     record.guid = item->GetGuid();
     record.url = item->GetURL().spec();
     record.filename = item->GetSuggestedFilename().empty()
-                          ? item->GetTargetFilePath().BaseName().AsUTF8Unsafe()
+                          ? PathToUTF8(item->GetTargetFilePath().BaseName())
                           : item->GetSuggestedFilename();
     record.state = DownloadStateName(*item);
-    record.path = item->GetTargetFilePath().AsUTF8Unsafe();
+    record.path = PathToUTF8(item->GetTargetFilePath());
     record.bytes_received = item->GetReceivedBytes();
     if (item->GetLastReason() != download::DOWNLOAD_INTERRUPT_REASON_NONE) {
       record.error =

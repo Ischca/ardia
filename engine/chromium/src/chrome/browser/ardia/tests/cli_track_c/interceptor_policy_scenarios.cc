@@ -85,6 +85,18 @@ void TestPathValidationAndDownloadResolution() {
   assert(ardia::ResolveAgentDownloadTarget(dl_policy).action ==
          ardia::DownloadTargetAction::kDefault);
 
+  assert(ardia::ShouldSuppressRedirectConfirmation(true, true));
+  assert(!ardia::ShouldSuppressRedirectConfirmation(false, true));
+  assert(!ardia::ShouldSuppressRedirectConfirmation(true, false));
+  assert(ardia::ShouldBypassRedirectOpenDownload(
+      ardia::DownloadTargetAction::kRedirect, true));
+  assert(!ardia::ShouldBypassRedirectOpenDownload(
+      ardia::DownloadTargetAction::kRedirect, false));
+  assert(!ardia::ShouldBypassRedirectOpenDownload(
+      ardia::DownloadTargetAction::kDefault, true));
+  assert(!ardia::ShouldBypassRedirectOpenDownload(
+      ardia::DownloadTargetAction::kCancel, false));
+
   const std::string long_msg(5000, 'a');
   assert(ardia::ClipUtf8Text(long_msg, ardia::kMaxCapturedDialogTextBytes).size() ==
          ardia::kMaxCapturedDialogTextBytes);
@@ -137,6 +149,17 @@ void TestPolicyParsingPermissionsAndOriginPinning() {
   base::DictValue bad_redirect;
   bad_redirect.Set("downloads", base::DictValue().Set("mode", "redirect"));
   assert(!ardia::ParseInterceptorPolicyPatch(bad_redirect, &policy, false, &error));
+
+  const std::string full_prompt(3000, 'p');
+  base::DictValue long_prompt;
+  long_prompt.Set("dialogs",
+                  base::DictValue().Set("mode", "auto").Set("promptText", full_prompt));
+  assert(ardia::ParseInterceptorPolicyPatch(long_prompt, &policy, false, &error));
+  assert(policy.dialog.prompt_text.size() == 3000);
+  base::DictValue too_long_prompt;
+  too_long_prompt.Set("dialogs", base::DictValue().Set(
+                                     "promptText", std::string(4097, 'x')));
+  assert(!ardia::ParseInterceptorPolicyPatch(too_long_prompt, &policy, false, &error));
 
   ardia::InterceptorPolicyGate gate;
   const uint64_t seq1 = gate.BeginUpdate();
