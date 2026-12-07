@@ -24,8 +24,6 @@ use wayland_protocols::wp::{
 
 use crate::linux::{HostLoop, NativeViewFrame, NativeViewNotice, WaylandClientStatePtr};
 
-const PARKED_POSITION: i32 = -1_000_000;
-
 type FocusedCallback = Box<dyn FnMut(NativeViewId)>;
 type KeyboardReleased = Box<dyn Fn()>;
 type PageCommitted = Box<dyn Fn()>;
@@ -554,7 +552,7 @@ impl WaylandNativeViews {
         id: NativeViewId,
         view: NonNull<c_void>,
     ) -> Option<Box<dyn Any>> {
-        let subcompositor = self.subcompositor.as_ref()?;
+        self.subcompositor.as_ref()?;
         let key = view.as_ptr() as usize;
         if self.parent.id().as_ptr() as usize == key {
             log::error!("a GPUI window can't host its own surface");
@@ -571,13 +569,6 @@ impl WaylandNativeViews {
         let surface = wl_surface::WlSurface::from_id(&self.connection, surface_id)
             .map_err(|error| anyhow::anyhow!("{error:?}"))
             .log_err()?;
-        let subsurface = subcompositor.get_subsurface(&surface, &self.parent, &self.qh, ());
-        if self.synchronized.get() {
-            subsurface.set_sync();
-        } else {
-            subsurface.set_desync();
-        }
-        subsurface.set_position(PARKED_POSITION, PARKED_POSITION);
         let generation = self.generations.get().wrapping_add(1);
         self.generations.set(generation);
         self.views.borrow_mut().push(AttachedView {
@@ -586,7 +577,7 @@ impl WaylandNativeViews {
             key,
             parked_uncommitted: true,
             attach_reported: false,
-            subsurface: Some(subsurface),
+            subsurface: None,
             surface,
             placement: None,
             placements_sent: 0,
@@ -603,6 +594,22 @@ impl WaylandNativeViews {
             id,
             generation,
         }))
+    }
+
+    fn page_subsurface(
+        &self,
+        surface: &wl_surface::WlSurface,
+    ) -> Option<wl_subsurface::WlSubsurface> {
+        let subsurface =
+            self.subcompositor
+                .as_ref()?
+                .get_subsurface(surface, &self.parent, &self.qh, ());
+        if self.synchronized.get() {
+            subsurface.set_sync();
+        } else {
+            subsurface.set_desync();
+        }
+        Some(subsurface)
     }
 
     pub(crate) fn detach(&self, id: NativeViewId) {
@@ -805,6 +812,7 @@ impl WaylandNativeViews {
             .map(|(id, placement, _)| (id, placement))
             .collect();
         let mut to_report = Vec::new();
+        let mut mapped_a_page = false;
         for attached in self.views.borrow_mut().iter_mut() {
             let placement = placements
                 .iter()
@@ -824,11 +832,24 @@ impl WaylandNativeViews {
                 });
             if moved {
                 attached.placement = placement;
-                let (x, y) = placement.map_or((PARKED_POSITION, PARKED_POSITION), |placement| {
-                    (placement.visible.origin.x, placement.visible.origin.y)
-                });
-                if let Some(subsurface) = &attached.subsurface {
-                    subsurface.set_position(x, y);
+                match placement {
+                    Some(placement) => {
+                        if attached.subsurface.is_none() {
+                            attached.subsurface = self.page_subsurface(&attached.surface);
+                            mapped_a_page = true;
+                        }
+                        if let Some(subsurface) = &attached.subsurface {
+                            subsurface.set_position(
+                                placement.visible.origin.x,
+                                placement.visible.origin.y,
+                            );
+                        }
+                    }
+                    None => {
+                        if let Some(subsurface) = attached.subsurface.take() {
+                            subsurface.destroy();
+                        }
+                    }
                 }
             }
             let Some(placement) = placement else {
@@ -878,7 +899,7 @@ impl WaylandNativeViews {
         }
         let area = backdrop_area(placements.iter().map(|(_, placement)| placement.visible));
         let backdrop_created = self.place_backdrop(area, background.unwrap_or_default());
-        if backdrop_created || *self.stacked.borrow() != shown_order {
+        if backdrop_created || mapped_a_page || *self.stacked.borrow() != shown_order {
             if let Some(backdrop) = self.backdrop.borrow().as_ref() {
                 backdrop.subsurface.place_below(&self.parent);
             }
@@ -930,9 +951,8 @@ impl WaylandNativeViews {
             return created;
         }
         let Some(area) = area else {
-            backdrop
-                .subsurface
-                .set_position(PARKED_POSITION, PARKED_POSITION);
+            backdrop.surface.attach(None, 0, 0);
+            backdrop.surface.commit();
             backdrop.area = None;
             return created;
         };
@@ -944,6 +964,10 @@ impl WaylandNativeViews {
             if let Some((previous, _)) = backdrop.buffer.replace((buffer, rgb)) {
                 previous.destroy();
             }
+        } else if backdrop.area.is_none()
+            && let Some((buffer, _)) = &backdrop.buffer
+        {
+            backdrop.surface.attach(Some(buffer), 0, 0);
         }
         let (width, height) = (area.size.width, area.size.height);
         backdrop.viewport.set_destination(width, height);
@@ -1675,6 +1699,127 @@ mod tests {
             views.hold_pages(placed_at(id, 1000), start),
             Some(start + RESIZE_WAIT_CAP),
             "a notice for the earlier attachment's placement never releases the new hold"
+        );
+    }
+
+    struct RegistryOnly;
+
+    wayland_client::delegate_noop!(RegistryOnly: ignore wayland_client::protocol::wl_registry::WlRegistry);
+
+    fn requests_sent(server: &mut std::os::unix::net::UnixStream) -> Vec<(u32, u32, Vec<u32>)> {
+        server.set_nonblocking(true).unwrap();
+        let mut bytes = Vec::new();
+        let _ = std::io::Read::read_to_end(server, &mut bytes);
+        let words: Vec<u32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| u32::from_ne_bytes(*word))
+            .collect();
+        let mut requests = Vec::new();
+        let mut at = 0;
+        while at + 2 <= words.len() {
+            let end = at + (words[at + 1] >> 16) as usize / 4;
+            requests.push((
+                words[at],
+                words[at + 1] & 0xffff,
+                words[at + 2..end].to_vec(),
+            ));
+            at = end;
+        }
+        requests
+    }
+
+    #[test]
+    fn hidden_pages_and_an_empty_backdrop_unmap_instead_of_parking_outside_the_window() {
+        let (client, mut server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(client).unwrap();
+        let registry_queue = connection.new_event_queue::<RegistryOnly>();
+        let queue = connection.new_event_queue::<WaylandClientStatePtr>();
+        let qh = queue.handle();
+        let registry = connection
+            .display()
+            .get_registry(&registry_queue.handle(), ());
+        let compositor: wl_compositor::WlCompositor = registry.bind(1, 4, &qh, ());
+        let subcompositor: wl_subcompositor::WlSubcompositor = registry.bind(2, 1, &qh, ());
+        let viewporter: wp_viewporter::WpViewporter = registry.bind(3, 1, &qh, ());
+        let shm: wl_shm::WlShm = registry.bind(4, 1, &qh, ());
+        let parent = compositor.create_surface(&qh, ());
+        let page = compositor.create_surface(&qh, ());
+        let views = WaylandNativeViews::new(
+            connection.clone(),
+            parent.clone(),
+            Some(subcompositor.clone()),
+            qh,
+            None,
+            Some(BackdropGlobals {
+                compositor,
+                viewporter,
+                single_pixel_buffer: None,
+                shm,
+            }),
+        );
+        let id = NativeViewId::for_test(1);
+        let attachment = views
+            .attach(id, NonNull::new(page.id().as_ptr().cast()).unwrap())
+            .unwrap();
+        for _ in 0..2 {
+            views.place_pages(placed_at(id, 800));
+            views.place_pages(Vec::new());
+        }
+        connection.flush().unwrap();
+        let requests = requests_sent(&mut server);
+        drop(attachment);
+
+        let subcompositor = subcompositor.id().protocol_id();
+        let (parent, page) = (parent.id().protocol_id(), page.id().protocol_id());
+        let created: Vec<(u32, u32)> = requests
+            .iter()
+            .filter(|(object, opcode, _)| *object == subcompositor && *opcode == 1)
+            .map(|(_, _, args)| (args[0], args[1]))
+            .collect();
+        let sent_to = |object: u32, opcode: u32| -> Vec<&Vec<u32>> {
+            requests
+                .iter()
+                .filter(|(to, op, _)| *to == object && *op == opcode)
+                .map(|(_, _, args)| args)
+                .collect()
+        };
+        for (subsurface, _) in &created {
+            for position in sent_to(*subsurface, 1) {
+                assert!(
+                    (position[0] as i32) >= 0 && (position[1] as i32) >= 0,
+                    "a subsurface parked at {:?} stretches the window the compositor sees",
+                    (position[0] as i32, position[1] as i32)
+                );
+            }
+        }
+        let pages: Vec<u32> = created
+            .iter()
+            .filter(|(_, surface)| *surface == page)
+            .map(|(subsurface, _)| *subsurface)
+            .collect();
+        assert_eq!(pages.len(), 2, "each showing maps the page again");
+        for subsurface in &pages {
+            assert_eq!(sent_to(*subsurface, 0).len(), 1, "each hiding unmaps it");
+            assert!(
+                sent_to(*subsurface, 3).contains(&&vec![parent]),
+                "a page mapped again goes back under the window"
+            );
+        }
+        let backdrop = created
+            .iter()
+            .find(|(_, surface)| *surface != page)
+            .map(|(_, surface)| *surface)
+            .expect("a backdrop under the shown page");
+        let buffers: Vec<bool> = sent_to(backdrop, 1)
+            .iter()
+            .map(|args| args[0] != 0)
+            .collect();
+        assert_eq!(
+            buffers,
+            [true, false, true, false],
+            "the backdrop drops its pixel while no page shows and takes it back after"
         );
     }
 
