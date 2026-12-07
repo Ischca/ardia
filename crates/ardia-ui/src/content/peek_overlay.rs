@@ -202,8 +202,8 @@ pub enum PeekScrim {
 }
 
 impl PeekScrim {
-    pub fn over_pages(tracks_page_slots: bool, shades_native_views: bool) -> Self {
-        match (tracks_page_slots, shades_native_views) {
+    pub fn over_pages(tracks_page_slots: bool, shades_foreign_windows: bool) -> Self {
+        match (tracks_page_slots, shades_foreign_windows) {
             (false, _) => PeekScrim::CutsPage,
             (true, true) => PeekScrim::ShadesPage,
             (true, false) => PeekScrim::LeavesPage,
