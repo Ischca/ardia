@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -90,6 +90,8 @@ pub struct Journal {
     path: Option<PathBuf>,
     owned: Vec<Owned>,
     pending: Vec<Pending>,
+    next_tag: u64,
+    slot_tags: BTreeMap<(String, String, String), u64>,
 }
 
 pub fn encoded(owned: &[Owned], pending: &[Pending]) -> Result<Vec<u8>, String> {
@@ -112,6 +114,8 @@ impl Journal {
             path: None,
             owned: Vec::new(),
             pending: Vec::new(),
+            next_tag: 0,
+            slot_tags: BTreeMap::new(),
         }
     }
 
@@ -135,13 +139,28 @@ impl Journal {
                 .filter(Pending::valid)
                 .take(MAX_JOURNAL_ENTRIES)
                 .collect(),
+            next_tag: 0,
+            slot_tags: BTreeMap::new(),
         }
+    }
+
+    fn slot_key(pending: &Pending) -> (String, String, String) {
+        (
+            pending.plugin.clone(),
+            pending.name.clone(),
+            pending.profile.clone(),
+        )
     }
 
     fn commit(&mut self, owned: Vec<Owned>, pending: Vec<Pending>) -> Result<(), String> {
         let bytes = encoded(&owned, &pending)?;
         self.owned = owned;
         self.pending = pending;
+        self.slot_tags.retain(|key, _| {
+            self.pending
+                .iter()
+                .any(|p| !p.discard && p.plugin == key.0 && p.name == key.1 && p.profile == key.2)
+        });
         let Some(path) = self.path.as_ref() else {
             return Ok(());
         };
@@ -178,13 +197,102 @@ impl Journal {
         if !pending.valid() {
             return Err("the pending extension record isn't valid".into());
         }
+        let is_discard = pending.discard;
+        let key = Self::slot_key(&pending);
         let mut next = self.pending.clone();
         next.retain(|known| !known.same_slot(&pending));
         if next.len() >= MAX_JOURNAL_ENTRIES {
             return Err("too many plugin extensions are waiting to install".into());
         }
         next.push(pending);
-        self.commit(self.owned.clone(), next)
+        self.commit(self.owned.clone(), next)?;
+        if !is_discard {
+            self.next_tag += 1;
+            self.slot_tags.insert(key, self.next_tag);
+        }
+        Ok(())
+    }
+
+    pub fn slot_tag(&self, slot: &Pending) -> Option<u64> {
+        (!slot.discard)
+            .then(|| self.slot_tags.get(&Self::slot_key(slot)).copied())
+            .flatten()
+    }
+
+    pub fn land_late(
+        &mut self,
+        slot: &Pending,
+        tag: Option<u64>,
+        id: &str,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let mismatched = slot.crx && slot.expected_id.as_deref() != Some(id);
+        let same_request = tag.is_some() && self.slot_tag(slot) == tag;
+        if mismatched {
+            if self.owns(&slot.profile, id) {
+                return Ok(());
+            }
+            let cleanup = Pending {
+                expected_id: Some(id.to_owned()),
+                discard: true,
+                landed: false,
+                ..slot.clone()
+            };
+            return if same_request {
+                self.swap_pending(slot, cleanup)
+            } else {
+                self.begin(cleanup)
+            };
+        }
+        if same_request {
+            let confirmed = Pending {
+                expected_id: slot.expected_id.clone().or_else(|| Some(id.to_owned())),
+                landed: true,
+                ..slot.clone()
+            };
+            return self.swap_pending(slot, confirmed);
+        }
+        if self.owns(&slot.profile, id) {
+            return Ok(());
+        }
+        if let Some(existing) = self
+            .pending
+            .iter()
+            .find(|known| known.same_slot(slot))
+            .cloned()
+        {
+            if !existing.landed
+                && existing
+                    .expected_id
+                    .as_deref()
+                    .is_none_or(|expected| expected == id)
+            {
+                let confirmed = Pending {
+                    expected_id: existing.expected_id.clone().or_else(|| Some(id.to_owned())),
+                    landed: true,
+                    ..existing.clone()
+                };
+                return self.swap_pending(&existing, confirmed);
+            }
+            return Ok(());
+        }
+        if slot.crx {
+            let confirmed = Pending {
+                expected_id: Some(id.to_owned()),
+                landed: true,
+                since_ms: now_ms,
+                ..slot.clone()
+            };
+            return self.begin(confirmed);
+        }
+        Ok(())
+    }
+
+    pub fn cancel_late(&mut self, slot: &Pending, tag: Option<u64>) -> Result<(), String> {
+        if tag.is_some() && self.slot_tag(slot) == tag {
+            self.settle(|known| !known.same_slot(slot) || known.landed)?;
+        }
+        Ok(())
     }
 
     pub fn swap_pending(&mut self, gone: &Pending, next: Pending) -> Result<(), String> {

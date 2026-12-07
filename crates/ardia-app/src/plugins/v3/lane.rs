@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::env::V3Env;
 use super::extensions::ExtensionHost;
-use super::extensions_round::installed_id;
+use super::extensions_round::{installed_id, now_ms};
 use super::journal::{Journal, Pending as JournalPending};
 
 pub type Job = Box<dyn FnOnce() + Send>;
@@ -107,6 +107,65 @@ pub struct EnvHost {
     pub journal: Arc<Mutex<Journal>>,
 }
 
+enum Delivery {
+    Waiting,
+    Answered(Result<Value, String>),
+    Dropped,
+    TimedOut,
+}
+
+struct ReplySlot {
+    state: Mutex<Delivery>,
+    wake: Condvar,
+}
+
+struct PendingReply {
+    slot_state: Arc<ReplySlot>,
+    journal: Arc<Mutex<Journal>>,
+    pending: JournalPending,
+    tag: Option<u64>,
+    answered: bool,
+}
+
+impl PendingReply {
+    fn deliver(mut self, outcome: Result<Value, String>) {
+        self.answered = true;
+        let mut state = self.slot_state.state.lock();
+        if matches!(*state, Delivery::Waiting) {
+            *state = Delivery::Answered(outcome);
+            self.slot_state.wake.notify_one();
+            return;
+        }
+        drop(state);
+        let landed = outcome.ok().and_then(|reply| installed_id(&reply).ok());
+        let mut journal = self.journal.lock();
+        match landed {
+            Some(id) => {
+                let _ = journal.land_late(&self.pending, self.tag, &id, now_ms());
+            }
+            None => {
+                let _ = journal.cancel_late(&self.pending, self.tag);
+            }
+        }
+    }
+}
+
+impl Drop for PendingReply {
+    fn drop(&mut self) {
+        if self.answered {
+            return;
+        }
+        let mut state = self.slot_state.state.lock();
+        if matches!(*state, Delivery::Waiting) {
+            *state = Delivery::Dropped;
+            self.slot_state.wake.notify_one();
+            return;
+        }
+        drop(state);
+        let _ = self.journal.lock().cancel_late(&self.pending, self.tag);
+    }
+}
+
 impl EnvHost {
     pub(super) fn call_pending_within(
         &self,
@@ -116,48 +175,35 @@ impl EnvHost {
         slot: &JournalPending,
         wait: Duration,
     ) -> Result<Value, String> {
-        let (reply, answer) = std::sync::mpsc::sync_channel(1);
-        let waiting = Arc::new(Mutex::new(Some(reply)));
-        let late_waiting = Arc::clone(&waiting);
-        let journal = Arc::clone(&self.journal);
-        let slot = slot.clone();
+        let tag = self.journal.lock().slot_tag(slot);
+        let slot_state = Arc::new(ReplySlot {
+            state: Mutex::new(Delivery::Waiting),
+            wake: Condvar::new(),
+        });
+        let pending_reply = PendingReply {
+            slot_state: Arc::clone(&slot_state),
+            journal: Arc::clone(&self.journal),
+            pending: slot.clone(),
+            tag,
+            answered: false,
+        };
         self.env.engine_call(
             profile,
             service,
             args,
-            Box::new(move |outcome| {
-                if let Some(reply) = late_waiting.lock().take() {
-                    let _ = reply.send(outcome);
-                    return;
-                }
-                let landed = outcome.ok().and_then(|reply| installed_id(&reply).ok());
-                let mut journal = journal.lock();
-                match landed {
-                    Some(id) => {
-                        let confirmed = JournalPending {
-                            expected_id: Some(id),
-                            landed: true,
-                            ..slot.clone()
-                        };
-                        let _ = journal.swap_pending(&slot, confirmed);
-                    }
-                    None => {
-                        let _ = journal.settle(|known| !known.same_slot(&slot));
-                    }
-                }
-            }),
+            Box::new(move |outcome| pending_reply.deliver(outcome)),
         );
-        match answer.recv_timeout(wait) {
-            Ok(outcome) => outcome,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                if waiting.lock().take().is_none()
-                    && let Ok(outcome) = answer.try_recv()
-                {
-                    return outcome;
-                }
-                Err(TIMED_OUT.into())
+        let deadline = Instant::now() + wait;
+        let mut state = slot_state.state.lock();
+        while matches!(*state, Delivery::Waiting) {
+            if slot_state.wake.wait_until(&mut state, deadline).timed_out() {
+                break;
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(DROPPED.into()),
+        }
+        match std::mem::replace(&mut *state, Delivery::TimedOut) {
+            Delivery::Answered(outcome) => outcome,
+            Delivery::Dropped => Err(DROPPED.into()),
+            Delivery::Waiting | Delivery::TimedOut => Err(TIMED_OUT.into()),
         }
     }
 }

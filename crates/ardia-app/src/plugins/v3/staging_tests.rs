@@ -329,3 +329,173 @@ fn a_late_install_reply_after_timeout_marks_the_pending_record_landed() {
     assert!(pending[0].landed);
     assert_eq!(pending[0].expected_id.as_deref(), Some(id.as_str()));
 }
+
+struct StubEnv {
+    callbacks: parking_lot::Mutex<Vec<super::env::Done>>,
+    drop_immediately: bool,
+}
+
+impl super::env::V3Env for StubEnv {
+    fn state(&self) -> Option<std::sync::Arc<ardia_state::BrowserState>> {
+        None
+    }
+    fn watch(&self, _changed: super::env::Watcher) -> Option<super::env::Guard> {
+        None
+    }
+    fn dispatch(&self, _action: ardia_state::Action) -> Result<Option<ardia_state::TabId>, String> {
+        Ok(None)
+    }
+    fn control(&self, _method: &str, _params: serde_json::Value, done: super::env::Done) {
+        done(Ok(serde_json::Value::Null));
+    }
+    fn devtools(&self, _op: super::env::DevtoolsOp, done: super::env::Done) {
+        done(Ok(serde_json::Value::Null));
+    }
+    fn changed(&self) {}
+    fn toast(&self, _title: &str, _message: &str) {}
+    fn engine_call(
+        &self,
+        _profile: &str,
+        _service: &str,
+        _args: serde_json::Value,
+        done: super::env::Done,
+    ) {
+        if !self.drop_immediately {
+            self.callbacks.lock().push(done);
+        }
+    }
+}
+
+#[test]
+fn a_dropped_pending_install_returns_dropped_immediately() {
+    let env = std::sync::Arc::new(StubEnv {
+        callbacks: parking_lot::Mutex::new(Vec::new()),
+        drop_immediately: true,
+    });
+    let journal =
+        std::sync::Arc::new(parking_lot::Mutex::new(super::journal::Journal::in_memory()));
+    let slot = super::journal::Pending {
+        plugin: "p".into(),
+        name: "tool".into(),
+        profile: "Default".into(),
+        expected_id: Some("c".repeat(32)),
+        path: "/tmp/tool.crx".into(),
+        crx: true,
+        discard: false,
+        landed: false,
+        since_ms: super::extensions_round::now_ms(),
+    };
+    journal.lock().begin(slot.clone()).unwrap();
+    let host = super::lane::EnvHost { env, journal };
+    let start = std::time::Instant::now();
+    let result = host.call_pending_within(
+        "Default",
+        super::extensions::INSTALL_CRX,
+        serde_json::json!({ "path": "/tmp/tool.crx" }),
+        &slot,
+        std::time::Duration::from_secs(10),
+    );
+    assert_eq!(result, Err(super::lane::DROPPED.to_owned()));
+    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn a_late_mismatched_crx_queues_discard_instead_of_adopting() {
+    let env = std::sync::Arc::new(StubEnv {
+        callbacks: parking_lot::Mutex::new(Vec::new()),
+        drop_immediately: false,
+    });
+    let journal =
+        std::sync::Arc::new(parking_lot::Mutex::new(super::journal::Journal::in_memory()));
+    let expected = "d".repeat(32);
+    let mismatched = "e".repeat(32);
+    let slot = super::journal::Pending {
+        plugin: "p".into(),
+        name: "tool".into(),
+        profile: "Default".into(),
+        expected_id: Some(expected),
+        path: "/tmp/tool.crx".into(),
+        crx: true,
+        discard: false,
+        landed: false,
+        since_ms: super::extensions_round::now_ms(),
+    };
+    journal.lock().begin(slot.clone()).unwrap();
+    let host = super::lane::EnvHost {
+        env: env.clone(),
+        journal: std::sync::Arc::clone(&journal),
+    };
+    let timed_out = host.call_pending_within(
+        "Default",
+        super::extensions::INSTALL_CRX,
+        serde_json::json!({ "path": "/tmp/tool.crx" }),
+        &slot,
+        std::time::Duration::from_millis(5),
+    );
+    assert_eq!(timed_out, Err(super::lane::TIMED_OUT.to_owned()));
+    let done = env.callbacks.lock().remove(0);
+    done(Ok(serde_json::json!({ "id": mismatched })));
+    let pending = journal.lock().pending().to_vec();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].discard);
+    assert!(!pending[0].landed);
+    assert_eq!(pending[0].expected_id.as_deref(), Some(mismatched.as_str()));
+}
+
+#[test]
+fn an_older_timed_out_reply_cannot_erase_a_newer_retry_record() {
+    let env = std::sync::Arc::new(StubEnv {
+        callbacks: parking_lot::Mutex::new(Vec::new()),
+        drop_immediately: false,
+    });
+    let journal =
+        std::sync::Arc::new(parking_lot::Mutex::new(super::journal::Journal::in_memory()));
+    let id = "f".repeat(32);
+    let slot = super::journal::Pending {
+        plugin: "p".into(),
+        name: "tool".into(),
+        profile: "Default".into(),
+        expected_id: Some(id.clone()),
+        path: "/tmp/tool.crx".into(),
+        crx: true,
+        discard: false,
+        landed: false,
+        since_ms: super::extensions_round::now_ms(),
+    };
+    let host = super::lane::EnvHost {
+        env: env.clone(),
+        journal: std::sync::Arc::clone(&journal),
+    };
+    journal.lock().begin(slot.clone()).unwrap();
+    assert_eq!(
+        host.call_pending_within(
+            "Default",
+            super::extensions::INSTALL_CRX,
+            serde_json::json!({ "path": "/tmp/tool.crx" }),
+            &slot,
+            std::time::Duration::from_millis(5),
+        ),
+        Err(super::lane::TIMED_OUT.to_owned())
+    );
+    journal.lock().begin(slot.clone()).unwrap();
+    assert_eq!(
+        host.call_pending_within(
+            "Default",
+            super::extensions::INSTALL_CRX,
+            serde_json::json!({ "path": "/tmp/tool.crx" }),
+            &slot,
+            std::time::Duration::from_millis(5),
+        ),
+        Err(super::lane::TIMED_OUT.to_owned())
+    );
+    let mut callbacks = env.callbacks.lock();
+    let older = callbacks.remove(0);
+    let newer = callbacks.remove(0);
+    drop(callbacks);
+    newer(Ok(serde_json::json!({ "id": id })));
+    older(Ok(serde_json::json!({ "canceled": true })));
+    let pending = journal.lock().pending().to_vec();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].landed);
+    assert_eq!(pending[0].expected_id.as_deref(), Some(id.as_str()));
+}
