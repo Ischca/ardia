@@ -77,6 +77,12 @@ impl Destination {
 }
 pub const PROFILE_SLIDE: f32 = 24.0;
 pub const REMOVED_PIN_TITLE: &str = "Removed Pinned Tab";
+#[derive(Clone, Copy, Debug)]
+struct DockSlide {
+    duration: Duration,
+    held_counted: bool,
+}
+
 pub const PAGE_FOCUS_RESTORE_WINDOW: Duration = Duration::from_secs(1);
 pub const PAGE_FOCUS_RETRY: Duration = Duration::from_millis(50);
 const GLOW_END_SLACK: Duration = Duration::from_millis(50);
@@ -128,7 +134,7 @@ pub struct BrowserWindowView {
     pub(crate) backdrop: BackdropDriver,
     pub(crate) ui: ChromeUi,
     pub(crate) dock: Motion,
-    dock_holds_page: bool,
+    dock_slide: Option<DockSlide>,
     slide_frames: Option<crate::window::slide_frames::SlideFrames>,
     pub(crate) peek: Motion,
     pub(crate) peek_motion: crate::content::peek_motion::PeekDriver,
@@ -523,7 +529,7 @@ impl BrowserWindowView {
                 ..ChromeUi::default()
             },
             dock: Motion::rest(if shown { 1.0 } else { 0.0 }),
-            dock_holds_page: false,
+            dock_slide: None,
             slide_frames: None,
             peek: Motion::rest(0.0),
             peek_motion: Default::default(),
@@ -1076,7 +1082,10 @@ impl BrowserWindowView {
             let slowest_ack = (!duration.is_zero())
                 .then(|| self.slowest_resize_ack())
                 .flatten();
-            self.dock_holds_page = slowest_ack.is_some_and(|ack| ack > duration);
+            self.dock_slide = (!duration.is_zero()).then_some(DockSlide {
+                duration,
+                held_counted: false,
+            });
             if !duration.is_zero() {
                 window.hold_interactive_motion();
                 ardia_telemetry::counts::count("sidebar_slides");
@@ -1085,9 +1094,6 @@ impl BrowserWindowView {
                         "sidebar_slide_page_resize_ack",
                         ack.as_secs_f64() * 1000.0,
                     );
-                }
-                if self.dock_holds_page {
-                    ardia_telemetry::counts::count("sidebar_slides_held_page_width");
                 }
                 if cx.power_mode() == gpui::PowerMode::LowPower {
                     ardia_telemetry::counts::count("sidebar_slides_low_power");
@@ -4388,6 +4394,22 @@ impl BrowserWindowView {
         shown_page_ids_in(&self.state, &self.window_id)
     }
 
+    fn dock_holds_page(&mut self, now: Instant) -> bool {
+        if !self.dock.running(now) {
+            return false;
+        }
+        let slowest = self.slowest_resize_ack();
+        let Some(slide) = self.dock_slide.as_mut() else {
+            return false;
+        };
+        let held = slowest.is_some_and(|ack| ack > slide.duration);
+        if held && !slide.held_counted {
+            slide.held_counted = true;
+            ardia_telemetry::counts::count("sidebar_slides_held_page_width");
+        }
+        held
+    }
+
     fn slowest_resize_ack(&self) -> Option<Duration> {
         self.visible_tabs()
             .iter()
@@ -5441,7 +5463,7 @@ impl BrowserWindowView {
         }
         self.drive_peek(&layout, peek_page_of(layout.page(), peek_lift), window, cx);
         let sidebar_edge = self.sync_sidebar_edge(&layout, window, cx);
-        let native_page = layout.native_page(self.dock_holds_page && self.dock.running(now));
+        let native_page = layout.native_page(self.dock_holds_page(now));
         let natives = self.attach_natives(
             &layout,
             native_page,

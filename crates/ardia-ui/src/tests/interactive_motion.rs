@@ -479,3 +479,264 @@ fn dock_slide_resizes_split_viewports_with_the_card_and_follows_live_window_resi
     motion_clock::advance(Duration::from_millis(200));
     assert!(all(&widths(cx), &docking, |x, y| x < y));
 }
+
+#[gpui::test]
+fn dock_slide_rechecks_the_hold_when_the_shown_tab_changes_or_the_slide_turns_back(
+    cx: &mut TestAppContext,
+) {
+    use super::usage_sharing::{Sharing, sharing_on};
+    use crate::sidebar::motion_clock;
+    use std::time::Duration;
+
+    struct RestoreClock;
+    impl Drop for RestoreClock {
+        fn drop(&mut self) {
+            motion_clock::run_freely();
+        }
+    }
+
+    let sharing = sharing_on("dock-slide-held-switch");
+    motion_clock::step_by_hand();
+    let _clock = RestoreClock;
+    let browser = Browser::open(cx);
+    let fast = browser.active();
+    let slow = browser.new_tab(cx, "https://slow-layout.test/");
+    for (i, tab) in [fast.clone(), slow.clone()].into_iter().enumerate() {
+        browser.host.set_native_views(
+            tab,
+            Some(ardia_engine::NativeViewHandle(
+                (0x4400_0500 + i * 32) as *mut std::ffi::c_void,
+            )),
+            None,
+        );
+    }
+    browser
+        .host
+        .set_resize_ack_latency(fast.clone(), Some(Duration::from_millis(40)));
+    browser
+        .host
+        .set_resize_ack_latency(slow.clone(), Some(Duration::from_millis(450)));
+    let show = |cx: &mut TestAppContext, tab: &ardia_state::TabId| {
+        browser.act(cx, Action::ActivateTab { tab: tab.clone() });
+    };
+    let width = |cx: &mut TestAppContext| {
+        browser.redraw(cx);
+        browser
+            .handle
+            .update(cx, |_, window, _| {
+                let scene = window.rendered_scene().flatten_groups();
+                scene
+                    .attached_native_views()
+                    .next()
+                    .expect("native page")
+                    .layout_size
+                    .width
+                    .0
+            })
+            .expect("open")
+    };
+    let toggle = |cx: &mut TestAppContext| {
+        browser.act(
+            cx,
+            Action::ToggleSidebar {
+                window: browser.window.clone(),
+            },
+        );
+    };
+    let step = |cx: &mut TestAppContext| {
+        motion_clock::advance(Duration::from_millis(30));
+        width(cx)
+    };
+
+    show(cx, &fast);
+    let docked = width(cx);
+    toggle(cx);
+    motion_clock::advance(Duration::from_millis(400));
+    let undocked = width(cx);
+    toggle(cx);
+    motion_clock::advance(Duration::from_millis(400));
+    assert_eq!(width(cx), docked);
+    assert!(undocked > docked);
+    let _ = sharing.taken();
+    let _ = sharing.timings_taken();
+
+    toggle(cx);
+    let mut fast_widths = vec![width(cx), step(cx), step(cx)];
+    fast_widths.dedup();
+    assert_eq!(
+        fast_widths.len(),
+        3,
+        "the fast page isn't resized every frame before the switch: {fast_widths:?}"
+    );
+    show(cx, &slow);
+    let mut after_switch = vec![width(cx)];
+    for _ in 0..4 {
+        after_switch.push(step(cx));
+    }
+    assert!(
+        after_switch.iter().all(|w| *w == undocked),
+        "switching to a slow page mid-slide didn't hold it at the undocked width: {after_switch:?}"
+    );
+    motion_clock::advance(Duration::from_millis(200));
+    assert_eq!(width(cx), undocked);
+
+    toggle(cx);
+    let held = [width(cx), step(cx)];
+    assert_eq!(
+        held,
+        [undocked, undocked],
+        "the slow page isn't held as the sidebar docks"
+    );
+    show(cx, &fast);
+    let mut after_switch = vec![width(cx)];
+    for _ in 0..3 {
+        after_switch.push(step(cx));
+    }
+    assert!(
+        after_switch.windows(2).all(|pair| pair[1] < pair[0]),
+        "switching to a fast page mid-slide didn't let it resize every frame: {after_switch:?}"
+    );
+    assert!(after_switch[0] < undocked);
+    motion_clock::advance(Duration::from_millis(200));
+    assert_eq!(width(cx), docked);
+
+    let counts = sharing.taken();
+    assert_eq!(Sharing::count_of(&counts, "sidebar_slides"), 2);
+    assert_eq!(
+        Sharing::count_of(&counts, "sidebar_slides_held_page_width"),
+        2,
+        "a slide that turns held mid-way counts once, and so does one held from its start"
+    );
+
+    show(cx, &slow);
+    assert_eq!(width(cx), docked);
+    toggle(cx);
+    let mut outgoing = vec![width(cx), step(cx), step(cx)];
+    toggle(cx);
+    outgoing.push(width(cx));
+    for _ in 0..2 {
+        outgoing.push(step(cx));
+    }
+    assert!(
+        outgoing.iter().all(|w| *w == undocked),
+        "a slide turned back mid-way changed the slow page's width before it landed: {outgoing:?}"
+    );
+    motion_clock::advance(Duration::from_millis(300));
+    assert_eq!(
+        width(cx),
+        docked,
+        "the turned-back slide didn't resize the page once it landed"
+    );
+    let counts = sharing.taken();
+    assert_eq!(Sharing::count_of(&counts, "sidebar_slides"), 2);
+    assert_eq!(
+        Sharing::count_of(&counts, "sidebar_slides_held_page_width"),
+        2
+    );
+    browser
+        .handle
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("open");
+}
+
+#[gpui::test]
+fn dock_slide_holds_slow_split_panes_at_their_undocked_widths(cx: &mut TestAppContext) {
+    use crate::sidebar::motion_clock;
+    use ardia_state::model::Orientation;
+    use std::time::Duration;
+
+    struct RestoreClock;
+    impl Drop for RestoreClock {
+        fn drop(&mut self) {
+            motion_clock::run_freely();
+        }
+    }
+    motion_clock::step_by_hand();
+    let _clock = RestoreClock;
+    let browser = Browser::open(cx);
+    let first = browser.active();
+    let second = browser.new_tab(cx, "https://second-slow.test/");
+    for (i, tab) in [first.clone(), second.clone()].into_iter().enumerate() {
+        browser.host.set_native_views(
+            tab,
+            Some(ardia_engine::NativeViewHandle(
+                (0x4400_0700 + i * 32) as *mut std::ffi::c_void,
+            )),
+            None,
+        );
+    }
+    browser
+        .host
+        .set_resize_ack_latency(first.clone(), Some(Duration::from_millis(30)));
+    browser
+        .host
+        .set_resize_ack_latency(second.clone(), Some(Duration::from_millis(600)));
+    browser.act(
+        cx,
+        Action::SplitTabs {
+            tabs: vec![first, second],
+            orientation: Orientation::Horizontal,
+        },
+    );
+    let widths = |cx: &mut TestAppContext| {
+        browser.redraw(cx);
+        let pages = browser
+            .handle
+            .update(cx, |_, window, _| {
+                let scene = window.rendered_scene().flatten_groups();
+                scene
+                    .attached_native_views()
+                    .map(|page| page.layout_size.width.0)
+                    .collect::<Vec<_>>()
+            })
+            .expect("open");
+        assert_eq!(pages.len(), 2, "a split pane went missing");
+        assert!(
+            pages.iter().all(|width| width.is_finite() && *width > 0.0),
+            "a split pane lost its width: {pages:?}"
+        );
+        pages
+    };
+    let toggle = |cx: &mut TestAppContext| {
+        browser.act(
+            cx,
+            Action::ToggleSidebar {
+                window: browser.window.clone(),
+            },
+        );
+    };
+    let docked = widths(cx);
+    toggle(cx);
+    motion_clock::advance(Duration::from_millis(400));
+    let undocked = widths(cx);
+    assert!(undocked.iter().zip(&docked).all(|(u, d)| u > d));
+    toggle(cx);
+    motion_clock::advance(Duration::from_millis(400));
+    assert_eq!(widths(cx), docked);
+
+    toggle(cx);
+    let mut frames = vec![widths(cx)];
+    for _ in 0..6 {
+        motion_clock::advance(Duration::from_millis(30));
+        frames.push(widths(cx));
+    }
+    assert!(
+        frames.iter().all(|panes| *panes == undocked),
+        "split panes with a slow page aren't held at their undocked widths: {frames:?}"
+    );
+    motion_clock::advance(Duration::from_millis(100));
+    assert_eq!(widths(cx), undocked);
+
+    toggle(cx);
+    let mut frames = vec![widths(cx)];
+    for _ in 0..6 {
+        motion_clock::advance(Duration::from_millis(30));
+        frames.push(widths(cx));
+    }
+    assert!(
+        frames.iter().all(|panes| *panes == undocked),
+        "split panes with a slow page resized before the sidebar landed: {frames:?}"
+    );
+    motion_clock::advance(Duration::from_millis(100));
+    assert_eq!(widths(cx), docked);
+}

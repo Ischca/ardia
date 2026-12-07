@@ -24,6 +24,32 @@ impl ResizeAcks {
     pub fn forget(&mut self, tab: EngineTabId) {
         self.0.remove(&tab);
     }
+
+    pub fn keep_only(&mut self, bound: impl Fn(EngineTabId) -> bool) {
+        self.0.retain(|tab, _| bound(*tab));
+    }
+}
+
+impl crate::AppCoordinator {
+    pub(crate) fn note_resize_ack(&self, tab: EngineTabId, latency_ms: f64) {
+        let mut bridge = self.bridge.lock();
+        if bridge.tabs.by_right(&tab).is_some() {
+            bridge.resize_acks.note(tab, latency_ms);
+        }
+    }
+
+    pub(crate) fn forget_resize_ack(&self, tab: EngineTabId) {
+        self.bridge.lock().resize_acks.forget(tab);
+    }
+
+    pub(crate) fn prune_unbound_resize_acks(&self) {
+        let mut bridge = self.bridge.lock();
+        let bridge = &mut *bridge;
+        let tabs = &bridge.tabs;
+        bridge
+            .resize_acks
+            .keep_only(|tab| tabs.by_right(&tab).is_some());
+    }
 }
 
 #[cfg(test)]
@@ -57,5 +83,106 @@ mod tests {
         }
         acks.note(tab(3), 1.0e12);
         assert_eq!(acks.latest(tab(3)), Some(LONGEST_ACK));
+    }
+
+    mod app {
+        use std::time::Duration;
+
+        use ardia_engine::{EngineEvent, EngineTabId};
+        use ardia_state::Action;
+        use ardia_ui::UiHost;
+
+        use crate::tab_lifecycle::tests::World;
+
+        const SLOW: Duration = Duration::from_millis(450);
+
+        fn acked(world: &World, tab: EngineTabId) {
+            world.engine.emit(EngineEvent::ResizeAcked {
+                tab,
+                latency_ms: 450.0,
+            });
+            world.pump();
+        }
+
+        fn stored(world: &World, tab: EngineTabId) -> Option<Duration> {
+            world.app.bridge.lock().resize_acks.latest(tab)
+        }
+
+        #[test]
+        fn a_slow_sample_ends_with_the_document_or_renderer_that_made_it() {
+            let world = World::new(2);
+            let tab = world.hidden[0].clone();
+            let engine = world.engine_tab(&tab);
+            acked(&world, engine);
+            assert_eq!(world.app.resize_ack_latency(&tab), Some(SLOW));
+            world
+                .engine
+                .emit(EngineEvent::DocumentCommitted { tab: engine });
+            world.pump();
+            assert_eq!(world.app.resize_ack_latency(&tab), None);
+
+            acked(&world, engine);
+            assert_eq!(world.app.resize_ack_latency(&tab), Some(SLOW));
+            world.engine.emit(EngineEvent::RendererGone {
+                tab: engine,
+                status: "crashed".into(),
+                code: 11,
+            });
+            world.pump();
+            assert_eq!(world.app.resize_ack_latency(&tab), None);
+
+            let other = world.hidden[1].clone();
+            let other_engine = world.engine_tab(&other);
+            acked(&world, other_engine);
+            assert_eq!(world.app.resize_ack_latency(&other), Some(SLOW));
+        }
+
+        #[test]
+        fn closing_or_unbinding_a_tab_forgets_its_sample() {
+            let world = World::new(2);
+            let closed = world.hidden[0].clone();
+            let closed_engine = world.engine_tab(&closed);
+            let unbound = world.hidden[1].clone();
+            let unbound_engine = world.engine_tab(&unbound);
+            acked(&world, closed_engine);
+            acked(&world, unbound_engine);
+            assert_eq!(stored(&world, closed_engine), Some(SLOW));
+            assert_eq!(stored(&world, unbound_engine), Some(SLOW));
+
+            world
+                .app
+                .dispatch_action(Action::CloseTabs {
+                    tabs: vec![closed.clone()],
+                    last_closes_window: false,
+                })
+                .expect("close");
+            world.pump();
+            assert_eq!(world.app.engine_tab(&closed), None);
+            assert_eq!(stored(&world, closed_engine), None);
+
+            world.app.unbind_tab(&unbound);
+            assert_eq!(stored(&world, unbound_engine), None);
+            assert_eq!(world.app.resize_ack_latency(&unbound), None);
+        }
+
+        #[test]
+        fn unbound_tabs_never_keep_a_sample_and_overflow_prunes_strays() {
+            let world = World::new(1);
+            let bound = world.hidden[0].clone();
+            let bound_engine = world.engine_tab(&bound);
+            let stray = EngineTabId::from_raw(987_654).expect("tab id");
+            acked(&world, stray);
+            assert_eq!(stored(&world, stray), None);
+
+            acked(&world, bound_engine);
+            world.app.bridge.lock().resize_acks.note(stray, 900.0);
+            world.engine.emit(EngineEvent::EventsDropped {
+                count: 3,
+                resync: false,
+            });
+            world.pump();
+            assert_eq!(stored(&world, stray), None);
+            assert_eq!(world.app.resize_ack_latency(&bound), Some(SLOW));
+        }
     }
 }

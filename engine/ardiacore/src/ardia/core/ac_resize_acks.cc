@@ -4,10 +4,14 @@
 
 #include <utility>
 
+#include "base/memory/raw_ptr.h"
+#include "base/process/kill.h"
 #include "base/scoped_observation.h"
+#include "content/public/browser/page.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_observer.h"
+#include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
@@ -36,20 +40,42 @@ class ResizeAckWatch : public content::WebContentsObserver,
       observation_.Reset();
       observation_.Observe(widget);
     }
+    sent_to_ = widget;
     sent_at_ = base::TimeTicks::Now();
   }
 
-  void RenderWidgetHostDidUpdateVisualProperties(content::RenderWidgetHost*) override {
-    if (sent_at_.is_null()) {
+  void RenderWidgetHostDidUpdateVisualProperties(content::RenderWidgetHost* widget) override {
+    if (sent_at_.is_null() || widget != sent_to_) {
       return;
     }
-    const base::TimeDelta latency = base::TimeTicks::Now() - std::exchange(sent_at_, base::TimeTicks());
+    const base::TimeDelta latency = base::TimeTicks::Now() - sent_at_;
+    DropPending();
     acked_.Run(latency);
   }
 
   void RenderWidgetHostDestroyed(content::RenderWidgetHost*) override {
     observation_.Reset();
-    sent_at_ = base::TimeTicks();
+    DropPending();
+  }
+
+  void RenderFrameHostChanged(content::RenderFrameHost*, content::RenderFrameHost* new_host) override {
+    if (new_host && new_host->IsInPrimaryMainFrame()) {
+      observation_.Reset();
+      DropPending();
+    }
+  }
+
+  void PrimaryPageChanged(content::Page&) override { DropPending(); }
+
+  void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override {
+    observation_.Reset();
+    DropPending();
+  }
+
+  void OnVisibilityChanged(content::Visibility visibility) override {
+    if (visibility == content::Visibility::HIDDEN) {
+      DropPending();
+    }
   }
 
  private:
@@ -60,7 +86,13 @@ class ResizeAckWatch : public content::WebContentsObserver,
         content::WebContentsUserData<ResizeAckWatch>(*contents),
         acked_(std::move(acked)) {}
 
+  void DropPending() {
+    sent_to_ = nullptr;
+    sent_at_ = base::TimeTicks();
+  }
+
   ResizeAcked acked_;
+  raw_ptr<content::RenderWidgetHost> sent_to_ = nullptr;
   base::TimeTicks sent_at_;
   base::ScopedObservation<content::RenderWidgetHost, content::RenderWidgetHostObserver>
       observation_{this};

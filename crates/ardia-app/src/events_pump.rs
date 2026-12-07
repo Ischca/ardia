@@ -789,6 +789,7 @@ impl AppCoordinator {
                 if resync {
                     self.resync();
                 }
+                self.prune_unbound_resize_acks();
                 self.hidden_reconcile();
                 self.post(|coordinator| {
                     crate::control_ops::devtools::reconcile(coordinator);
@@ -814,7 +815,7 @@ impl AppCoordinator {
                 self.finish_adopting_offer(tab, false);
                 self.hidden_tab_removed(window, tab)
             }
-            EngineEvent::RendererGone { .. } => {}
+            EngineEvent::RendererGone { tab, .. } => self.forget_resize_ack(tab),
             EngineEvent::TabActivated { window, tab } => self.on_tab_activated(window, tab),
             EngineEvent::ActivationRequested { tab, .. } => {
                 if let Some(tab) = self.state_tab(tab) {
@@ -828,7 +829,7 @@ impl AppCoordinator {
                 }
             }
             EngineEvent::TabWillClose { tab } => {
-                self.bridge.lock().resize_acks.forget(tab);
+                self.forget_resize_ack(tab);
                 self.finish_adopting_offer(tab, false);
                 self.hidden_tab_will_close(tab);
                 self.on_tab_will_close(tab);
@@ -1307,7 +1308,7 @@ impl AppCoordinator {
                 self.popup_resized(tab, size.width, size.height);
             }
             EngineEvent::ResizeAcked { tab, latency_ms } => {
-                self.bridge.lock().resize_acks.note(tab, latency_ms);
+                self.note_resize_ack(tab, latency_ms);
             }
             EngineEvent::ExtensionSidePanel { tab, panel } => {
                 self.side_panel_requested(tab, &panel);
@@ -1341,6 +1342,7 @@ impl AppCoordinator {
             | EngineEvent::NavigationBecameDownload { .. }
             | EngineEvent::Responsive { .. } => {}
             EngineEvent::DocumentCommitted { tab: page } => {
+                self.forget_resize_ack(page);
                 self.note_document_committed_for_file_arms();
                 let tab = self.state_tab(page);
                 self.drop_app_link_asks_of_left_document(tab.as_ref(), Some(page));

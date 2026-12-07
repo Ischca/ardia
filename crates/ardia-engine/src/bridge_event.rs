@@ -429,7 +429,10 @@ fn decode_tab_event(name: &str, tab: EngineTabId, event: &Value) -> Option<Engin
         },
         "resizeAck" => EngineEvent::ResizeAcked {
             tab,
-            latency_ms: number(event, "ms"),
+            latency_ms: event
+                .get("ms")
+                .and_then(Value::as_f64)
+                .filter(|ms| ms.is_finite() && *ms >= 0.0)?,
         },
         "externalApp" => EngineEvent::ExternalAppRequest {
             tab,
@@ -701,6 +704,16 @@ mod tests {
         ];
         for (input, expected) in cases {
             assert_eq!(decoded(input.clone()), Some(expected), "{input}");
+        }
+        for malformed in [
+            json!({"event": "resizeAck", "tab": 4}),
+            json!({"event": "resizeAck", "tab": 4, "ms": null}),
+            json!({"event": "resizeAck", "tab": 4, "ms": "412"}),
+            json!({"event": "resizeAck", "tab": 4, "ms": -1.0}),
+            json!({"event": "resizeAck", "tab": 4, "ms": [1]}),
+            json!({"event": "resizeAck", "ms": 12.0}),
+        ] {
+            assert_eq!(decoded(malformed.clone()), None, "{malformed}");
         }
         assert_eq!(decoded(json!({"event": "title", "title": "no tab"})), None);
         assert_eq!(decoded(json!({"event": "nonsense", "tab": 1})), None);

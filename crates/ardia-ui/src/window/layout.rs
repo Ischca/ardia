@@ -96,13 +96,17 @@ impl ChromeLayout {
     }
 
     pub(crate) fn reserve_side_panel_room(&mut self, room: f32) {
+        self.reserve_side_panel_room_beside(room, room);
+    }
+
+    fn reserve_side_panel_room_beside(&mut self, room: f32, undocked_room: f32) {
         let narrowed = (self.card.w - room).max(0.0);
         if let Some(corner) = self.caption_corner.as_mut() {
             corner[0] = (corner[0] - (self.card.w - narrowed))
                 .max(crate::window::caption_buttons::corner_floor());
         }
         self.card.w = narrowed;
-        self.undocked_card_width = (self.undocked_card_width - room).max(0.0);
+        self.undocked_card_width = (self.undocked_card_width - undocked_room).max(0.0);
     }
 
     pub fn reserve_dock_room(&mut self, sizes: [f32; 4]) -> [Option<Rect>; 4] {
@@ -139,6 +143,10 @@ impl ChromeLayout {
         let [left, right] = [drop_empty(left), drop_empty(right)];
         let [top, bottom] = fit([room(sizes[2]), room(sizes[3])], card.h);
         let [top, bottom] = [drop_empty(top), drop_empty(bottom)];
+        let undocked_span = (self.undocked_card_width - side_room.max(0.0)).max(0.0);
+        let [undocked_left, undocked_right] = fit([room(sizes[0]), room(sizes[1])], undocked_span);
+        let [undocked_left, undocked_right] =
+            [drop_empty(undocked_left), drop_empty(undocked_right)];
         let inner_x = card.x + left;
         let inner_w = (card.w - left - right).max(0.0);
         let rail = |extent: f32| (extent - gap).max(0.0);
@@ -156,8 +164,9 @@ impl ChromeLayout {
             inner_w,
             (card.h - top - bottom).max(0.0),
         );
-        self.undocked_card_width = (self.undocked_card_width - left - right).max(0.0);
-        self.dock_left_room += left;
+        self.undocked_card_width =
+            (self.undocked_card_width - undocked_left - undocked_right).max(0.0);
+        self.dock_left_room += undocked_left;
         rects
     }
 
@@ -173,7 +182,8 @@ impl ChromeLayout {
         };
         let rails = self.reserve_dock_room_with_side_room(dock_sizes, side_room);
         let room = side_room.clamp(0.0, self.card.w);
-        self.reserve_side_panel_room(room);
+        let undocked_room = side_room.clamp(0.0, self.undocked_card_width);
+        self.reserve_side_panel_room_beside(room, undocked_room);
         let side =
             (room > 0.0).then(|| Rect::new(self.card.right(), self.card.y, room, self.card.h));
         (rails, side)
@@ -1140,29 +1150,43 @@ mod tests {
                     (1512.0, 372.0, 0.0),
                     (1512.0, 0.0, 284.0),
                     (1240.0, 422.0, 324.0),
+                    (1240.0, 0.0, 0.0),
                     (600.0, 422.0, 324.0),
                 ] {
-                    let mut parameters = input(layout, 9.0);
-                    parameters.width = width;
-                    parameters.trailing = trailing;
-                    let frame = |dock| {
-                        let mut laid = chrome_layout(LayoutInput { dock, ..parameters });
-                        laid.reserve_side_panel_room(extension_room + plugin_room);
-                        laid
-                    };
-                    let undocked = frame(0.0).page();
-                    for step in (0..=100).chain((0..100).rev()) {
-                        let dock = step as f32 / 100.0;
-                        let laid = frame(dock);
-                        let held = laid.native_page(true);
-                        assert_eq!(
-                            held.w, undocked.w,
-                            "{layout:?} dock {dock}, right {trailing}, window {width}"
-                        );
-                        if held.w > 0.0 {
-                            assert_eq!(held, undocked, "{layout:?} dock {dock}");
+                    for rails in [[0.0, 0.0], [400.0, 300.0], [700.0, 0.0], [0.0, 520.0]] {
+                        let mut parameters = input(layout, 9.0);
+                        parameters.width = width;
+                        parameters.trailing = trailing;
+                        let frame = |dock| {
+                            let mut laid = chrome_layout(LayoutInput { dock, ..parameters });
+                            laid.reserve_docks_and_side_panels(
+                                [rails[0], rails[1], 0.0, 0.0],
+                                extension_room + plugin_room,
+                            );
+                            laid
+                        };
+                        let undocked = frame(0.0).page();
+                        let mut held_widths = Vec::new();
+                        for step in (0..=100).chain((0..100).rev()) {
+                            let dock = step as f32 / 100.0;
+                            let laid = frame(dock);
+                            let held = laid.native_page(true);
+                            let case = format!(
+                                "{layout:?} dock {dock}, right {trailing}, window {width}, rails {rails:?}"
+                            );
+                            assert!(held.w <= undocked.w + 1e-3, "{case}");
+                            if laid.page().w < undocked.w {
+                                assert_eq!(held, undocked, "{case}");
+                            }
+                            held_widths.push(held.w.max(laid.page().w));
+                            assert_eq!(laid.native_page(false), laid.page());
                         }
-                        assert_eq!(laid.native_page(false), laid.page());
+                        held_widths.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+                        assert_eq!(
+                            held_widths,
+                            vec![undocked.w],
+                            "{layout:?} right {trailing}, window {width}, rails {rails:?}: the held page changed width"
+                        );
                     }
                 }
             }
