@@ -5,11 +5,9 @@ pub mod capabilities;
 pub mod contributions;
 pub mod crash_guard;
 pub mod crx;
-pub mod crx_manifest;
 pub mod discovery;
 pub mod env;
 pub mod extensions;
-pub mod extensions_identity;
 pub mod extensions_round;
 pub mod grants;
 pub mod host;
@@ -22,7 +20,6 @@ pub mod manager;
 pub mod manifest;
 pub mod pillars;
 pub mod pillars_shared;
-pub mod provenance;
 pub mod safe_mode;
 pub mod scripts;
 pub mod staging;
@@ -58,8 +55,6 @@ mod park_tests;
 #[cfg(test)]
 mod pillars_tests;
 #[cfg(test)]
-mod provenance_tests;
-#[cfg(test)]
 mod reply_tests;
 #[cfg(test)]
 mod review_live_tests;
@@ -71,10 +66,6 @@ mod rollback_tests;
 mod safe_mode_tests;
 #[cfg(test)]
 mod settle_tests;
-#[cfg(test)]
-mod suspension_guard_tests;
-#[cfg(test)]
-mod suspension_identity_tests;
 #[cfg(test)]
 mod suspension_tests;
 #[cfg(test)]
@@ -272,12 +263,9 @@ pub fn install_ui(cx: &mut gpui::App, coordinator: &Arc<AppCoordinator>) {
     let latching = Arc::downgrade(coordinator);
     ardia_ui::chrome_slots::observe_safe_mode(
         std::rc::Rc::new(move |on: bool, _: &mut gpui::App| {
-            latching
-                .upgrade()
-                .and_then(|c| c.plugins_v3())
-                .map(|manager| {
-                    manager.request_safe_mode(on.then_some(safe_mode::SafeModeReason::Chord))
-                })
+            if let Some(manager) = latching.upgrade().and_then(|c| c.plugins_v3()) {
+                manager.request_safe_mode(on.then_some(safe_mode::SafeModeReason::Chord));
+            }
         }),
         cx,
     );

@@ -687,12 +687,11 @@ pub fn recover(cx: &mut App) -> bool {
     true
 }
 
-pub type SafeModeObserver = Rc<dyn Fn(bool, &mut App) -> Option<u64>>;
+pub type SafeModeObserver = Rc<dyn Fn(bool, &mut App)>;
 
 #[derive(Default)]
 struct SafeModeHook {
     observer: Option<SafeModeObserver>,
-    latest: u64,
 }
 
 impl Global for SafeModeHook {}
@@ -701,18 +700,12 @@ pub fn observe_safe_mode(observer: SafeModeObserver, cx: &mut App) {
     cx.default_global::<SafeModeHook>().observer = Some(observer);
 }
 
-pub fn latest_safe_mode_request(cx: &App) -> u64 {
-    cx.try_global::<SafeModeHook>()
-        .map_or(0, |hook| hook.latest)
-}
-
 fn tell_safe_mode(on: bool, cx: &mut App) {
     let observer = cx
         .try_global::<SafeModeHook>()
         .and_then(|hook| hook.observer.clone());
-    if let Some(seq) = observer.and_then(|observer| observer(on, cx)) {
-        let hook = cx.default_global::<SafeModeHook>();
-        hook.latest = hook.latest.max(seq);
+    if let Some(observer) = observer {
+        observer(on, cx);
     }
 }
 
@@ -756,12 +749,7 @@ pub fn exit_safe_mode(cx: &mut App) -> bool {
     true
 }
 
-pub fn acknowledge_safe_mode(on: bool, seq: u64, cx: &mut App) -> bool {
-    if seq < latest_safe_mode_request(cx) {
-        ardia_telemetry::counts::count("chrome_slots_safe_mode_stale_acks");
-        return false;
-    }
-    cx.default_global::<SafeModeHook>().latest = seq;
+pub fn acknowledge_safe_mode(on: bool, cx: &mut App) -> bool {
     if !on {
         return unlatch(cx);
     }

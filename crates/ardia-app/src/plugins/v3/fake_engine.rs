@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
 
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -9,7 +8,6 @@ use sha2::{Digest, Sha256};
 
 use super::extensions::{self, ExtensionHost};
 use super::extensions_round::same_path;
-use super::provenance::Installed;
 
 pub fn fake_id(seed: &str) -> String {
     Sha256::digest(seed.as_bytes())
@@ -20,40 +18,17 @@ pub fn fake_id(seed: &str) -> String {
         .collect()
 }
 
-pub fn packed_manifest(version: &str) -> Value {
-    json!({ "manifest_version": 3, "name": "T", "version": version })
-}
-
-pub fn packed_body(version: &str) -> Vec<u8> {
-    super::crx_manifest::zipped(packed_manifest(version).to_string().as_bytes(), false)
-}
-
 #[derive(Default)]
 pub struct FakeEngine {
     pub profiles: Mutex<Vec<String>>,
     pub installed: Mutex<BTreeMap<String, Vec<(String, String)>>>,
     pub calls: Mutex<Vec<(String, String)>>,
-    pub reloaded: Mutex<Vec<String>>,
     pub disabled: Mutex<BTreeSet<(String, String)>>,
-    pub locations: Mutex<BTreeMap<String, String>>,
-    pub versions: Mutex<BTreeMap<String, String>>,
-    pub held: Mutex<Option<Held>>,
-    pub refused: Mutex<BTreeSet<String>>,
-    pub store: Option<tempfile::TempDir>,
-}
-
-pub struct Held {
-    pub service: String,
-    pub entered: Sender<()>,
-    pub release: Receiver<()>,
 }
 
 impl FakeEngine {
     pub fn with_profiles(profiles: &[&str]) -> Arc<FakeEngine> {
-        let engine = FakeEngine {
-            store: tempfile::tempdir().ok(),
-            ..FakeEngine::default()
-        };
+        let engine = FakeEngine::default();
         *engine.profiles.lock() = profiles.iter().map(|p| (*p).to_owned()).collect();
         Arc::new(engine)
     }
@@ -68,17 +43,6 @@ impl FakeEngine {
 
     pub fn total(&self) -> usize {
         self.installed.lock().values().map(Vec::len).sum()
-    }
-
-    pub fn hold(&self, service: &str) -> (Receiver<()>, Sender<()>) {
-        let (entered, busy) = channel();
-        let (release, released) = channel();
-        *self.held.lock() = Some(Held {
-            service: service.to_owned(),
-            entered,
-            release: released,
-        });
-        (busy, release)
     }
 
     pub fn enabled(&self, profile: &str, id: &str) -> bool {
@@ -97,17 +61,9 @@ impl FakeEngine {
     }
 
     pub fn answer(&self, profile: &str, service: &str, args: &Value) -> Result<Value, String> {
-        let held = self.held.lock().take_if(|held| held.service == service);
-        if let Some(held) = held {
-            let _ = held.entered.send(());
-            let _ = held.release.recv();
-        }
         self.calls
             .lock()
             .push((profile.to_owned(), service.to_owned()));
-        if self.refused.lock().contains(service) {
-            return Err(format!("the engine refused {service}"));
-        }
         let mut installed = self.installed.lock();
         let list = installed.entry(profile.to_owned()).or_default();
         let text = |key: &str| {
@@ -121,19 +77,15 @@ impl FakeEngine {
                 "extensions": list.iter().map(|(id, path)| json!({
                     "id": id,
                     "path": path,
-                    "location": self.locations.lock().get(id).cloned().unwrap_or_default(),
                     "enabled": self.enabled(profile, id),
-                    "version": self.versions.lock().get(id).cloned().unwrap_or_default(),
                 })).collect::<Vec<_>>()
             })),
             extensions::INSTALL | extensions::INSTALL_CRX => {
                 let path = text("path");
                 let id = if service == extensions::INSTALL_CRX {
                     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-                    let id = super::crx::id_from_bytes(&bytes)
-                        .unwrap_or_else(|_| fake_id(&String::from_utf8_lossy(&bytes)));
-                    self.unpack(profile, &id, &bytes);
-                    id
+                    super::crx::id_from_bytes(&bytes)
+                        .unwrap_or_else(|_| fake_id(&String::from_utf8_lossy(&bytes)))
                 } else {
                     super::crx::unpacked_id(Path::new(&path), Path::new(&path))
                         .unwrap_or_else(|_| fake_id(&path))
@@ -144,7 +96,6 @@ impl FakeEngine {
                 Ok(json!({ "id": id }))
             }
             extensions::RELOAD => {
-                self.reloaded.lock().push(text("id"));
                 let (_, at) = list
                     .iter()
                     .find(|(id, _)| *id == text("id"))
@@ -157,9 +108,6 @@ impl FakeEngine {
             extensions::UNINSTALL => {
                 let before = list.len();
                 list.retain(|(id, _)| *id != text("id"));
-                if let Some(store) = self.extension_store(profile) {
-                    let _ = std::fs::remove_dir_all(store.join(text("id")));
-                }
                 (before != list.len())
                     .then(|| json!({}))
                     .ok_or_else(|| "No such extension".into())
@@ -182,61 +130,9 @@ impl FakeEngine {
     }
 }
 
-impl FakeEngine {
-    pub fn unpack(&self, profile: &str, id: &str, package: &[u8]) {
-        let Some(mut manifest) = super::crx_manifest::manifest_from_bytes(package)
-            .and_then(|text| serde_json::from_slice::<Value>(&text).ok())
-        else {
-            return;
-        };
-        manifest["key"] = json!(format!("installed-{id}"));
-        if self.lay_copy(profile, id, &manifest).is_some() {
-            self.locations
-                .lock()
-                .entry(id.to_owned())
-                .or_insert_with(|| super::extensions_identity::OFF_STORE_PACKED.to_owned());
-        }
-    }
-
-    pub fn land_packed(&self, profile: &str, id: &str, version: &str) -> Installed {
-        let mut manifest = packed_manifest(version);
-        manifest["key"] = json!(format!("installed-{id}"));
-        let laid = self.lay_copy(profile, id, &manifest).unwrap_or_default();
-        self.locations.lock().insert(
-            id.to_owned(),
-            super::extensions_identity::OFF_STORE_PACKED.to_owned(),
-        );
-        laid
-    }
-
-    pub fn lay_copy(&self, profile: &str, id: &str, manifest: &Value) -> Option<Installed> {
-        let store = self.extension_store(profile)?;
-        let version = super::crx_manifest::package_version(manifest)?;
-        let shown = manifest
-            .get("version_name")
-            .and_then(Value::as_str)
-            .map_or_else(|| version.clone(), str::to_owned);
-        let root = store.join(id);
-        let _ = std::fs::remove_dir_all(&root);
-        let folder = root.join(format!("{version}_0"));
-        std::fs::create_dir_all(&folder).ok()?;
-        let text = manifest.to_string();
-        std::fs::write(folder.join("manifest.json"), &text).ok()?;
-        self.versions.lock().insert(id.to_owned(), shown);
-        Some(Installed {
-            version,
-            manifest: super::provenance::digest_text(text.as_bytes()),
-        })
-    }
-}
-
 impl ExtensionHost for FakeEngine {
     fn profiles(&self) -> Vec<String> {
         self.profiles.lock().clone()
-    }
-
-    fn extension_store(&self, profile: &str) -> Option<std::path::PathBuf> {
-        self.store.as_ref().map(|store| store.path().join(profile))
     }
 
     fn call(&self, profile: &str, service: &str, args: Value) -> Result<Value, String> {

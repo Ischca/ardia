@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -9,55 +9,6 @@ use crate::keybindings::plugins::{
     LIVE_CONTEXTS, PluginBinding, PluginKeymapRegistry, dispatch_live, fire_pending,
     set_command_sink,
 };
-
-fn stamping(cx: &mut App) -> (Rc<Cell<u64>>, Rc<RefCell<Vec<bool>>>) {
-    let next = Rc::new(Cell::new(0u64));
-    let asked = Rc::new(RefCell::new(Vec::new()));
-    let counter = Rc::clone(&next);
-    let log = Rc::clone(&asked);
-    observe_safe_mode(
-        Rc::new(move |on, _: &mut App| {
-            log.borrow_mut().push(on);
-            counter.set(counter.get() + 1);
-            Some(counter.get())
-        }),
-        cx,
-    );
-    (next, asked)
-}
-
-#[gpui::test]
-fn a_delayed_exit_acknowledgement_never_clears_a_newer_safe_mode(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        let (_, asked) = stamping(cx);
-        assert!(enter_safe_mode(cx));
-        assert!(exit_safe_mode(cx));
-        let old_exit = latest_safe_mode_request(cx);
-        assert!(enter_safe_mode(cx), "the user presses the chord again");
-        let new_enter = latest_safe_mode_request(cx);
-        assert!(new_enter > old_exit);
-        assert_eq!(*asked.borrow(), vec![true, false, true]);
-
-        assert!(!acknowledge_safe_mode(false, old_exit, cx));
-        assert!(is_latched(cx), "the stale Exit is ignored");
-        assert!(!acknowledge_safe_mode(true, new_enter, cx));
-        assert!(is_latched(cx));
-        assert_eq!(
-            *asked.borrow(),
-            vec![true, false, true],
-            "an acknowledgement never asks the manager for anything"
-        );
-
-        assert!(acknowledge_safe_mode(false, new_enter + 1, cx));
-        assert!(!is_latched(cx), "a newer manager change still applies");
-        assert!(!acknowledge_safe_mode(true, new_enter, cx));
-        assert!(!is_latched(cx));
-        assert!(acknowledge_safe_mode(true, new_enter + 2, cx));
-        assert!(is_latched(cx));
-        assert_eq!(asked.borrow().len(), 3);
-        assert!(exit_safe_mode(cx));
-    });
-}
 
 #[gpui::test]
 fn an_armed_chord_timer_never_fires_once_safe_mode_latches(cx: &mut TestAppContext) {

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use super::super::discovery::{self, Found};
 use super::super::manifest::valid_id;
 use super::super::pillars;
-use super::{Entry, Manager, PillarsHook};
+use super::{Entry, Manager};
 
 impl Manager {
     pub(super) fn parks(&self, id: &str) -> bool {
@@ -89,15 +89,7 @@ impl Manager {
     }
 
     pub(super) fn start_or_retire(self: &Arc<Self>, id: &str) -> Result<(), String> {
-        self.start_or_retire_with(id, None)
-    }
-
-    pub(super) fn start_or_retire_with(
-        self: &Arc<Self>,
-        id: &str,
-        hook: Option<PillarsHook>,
-    ) -> Result<(), String> {
-        let started = self.enable_with(id, hook);
+        let started = self.enable_locked(id);
         if (started.is_err() || !self.is_running(id)) && !self.parks(id) {
             self.retire_leftovers(id);
         }

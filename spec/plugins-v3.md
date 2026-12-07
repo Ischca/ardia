@@ -134,9 +134,9 @@ Ardia watches the folder of every enabled plugin, including one whose last reloa
 `plugin.json` is briefly invalid or missing, so saving the fix brings it back (FSEvents with 5 ms latency on macOS, `notify` on
 Linux and Windows) and reloads once the folder has been quiet for 20 ms, or after 250 ms of
 continuous saves. A rescan compares sizes, times and content hashes, reading at most 4096 directory entries (files and folders together), skipping
-symbolic links, `.git`, `node_modules` and `target`. Content is hashed within an 8 MiB read budget; a
-file left unhashed is compared by size and time only. Scans run on the hot reload worker, never on the
-caller that enabled or stopped a plugin, and an extension reload is timed when the engine finishes it.
+symbolic links, `.git`, `node_modules` and `target`. Files up to 256 KiB are content-hashed; a larger
+file is compared by size and time only. Scans run on the hot reload worker, never on the caller that
+enabled or stopped a plugin.
 
 | Edited | What happens |
 | --- | --- |
@@ -168,8 +168,8 @@ running plugins are stopped, and enable and reload refuse, so no timer, callback
 plugin chrome or `window.root` back. Extensions the plugins installed are turned off in every loaded
 profile (and in a profile that loads later) but never uninstalled, so their storage survives; Ardia
 records which ones it turned off in `<data>/PluginExtensions/suspended.json` and turns only those
-back on when Safe Mode ends, even after a restart. Safe Mode requests are applied in the order they were made, and
-one superseded by a newer request is dropped. A single slot can be let back in from the Inspector, and
+back on when Safe Mode ends, even after a restart. Safe Mode changes run one at a time and the latest
+request wins. A single slot can be let back in from the Inspector, and
 **Exit Safe Mode** unmutes everything and restarts every approved plugin.
 
 ## Docked DevTools in plugin viewports

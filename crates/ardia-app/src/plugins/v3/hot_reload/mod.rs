@@ -4,13 +4,9 @@ pub mod plan;
 pub mod settle;
 
 #[cfg(test)]
-mod mixed_tests;
-#[cfg(test)]
 mod recover_tests;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod timing_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -27,7 +23,7 @@ use fingerprint::Fingerprint;
 use plan::Plan;
 use settle::Settle;
 
-pub use apply::{Applied, AppliedDone, apply_then};
+pub use apply::apply;
 
 pub const QUIET: Duration = Duration::from_millis(20);
 pub const LONGEST_WAIT: Duration = Duration::from_millis(250);
@@ -51,9 +47,6 @@ struct Watched {
     manifest: Option<ManifestV3>,
     prints: Option<Fingerprint>,
     epoch: u64,
-    scanning: bool,
-    dirty: bool,
-    suspect: bool,
 }
 
 struct State {
@@ -170,9 +163,6 @@ impl HotReloader {
                             manifest: tracked.manifest,
                             prints: None,
                             epoch: state.epochs,
-                            scanning: false,
-                            dirty: false,
-                            suspect: false,
                         }
                     }
                 };
@@ -251,11 +241,6 @@ impl HotReloader {
                 .collect();
             for id in &ids {
                 state.settle.note(id, now);
-                if let Some(watched) = state.watched.get_mut(id)
-                    && (watched.scanning || watched.prints.is_none())
-                {
-                    watched.dirty = true;
-                }
             }
             if ids.is_empty() || state.armed || !self.auto {
                 return;
@@ -287,19 +272,12 @@ impl HotReloader {
             .watched
             .get_mut(id)
             .filter(|watched| watched.dir == dir)?;
-        if watched.scanning || watched.prints.is_none() {
-            watched.dirty = true;
-            return None;
-        }
         let older = watched.prints.replace(fresh)?;
         let changed = watched.prints.as_ref()?.changed_since(&older);
-        let mut plan = match &watched.manifest {
+        let plan = match &watched.manifest {
             Some(manifest) => plan::plan(manifest, &changed),
             None => plan::unparsed(&changed),
         };
-        if std::mem::take(&mut watched.suspect) {
-            plan::restart(&mut plan, watched.manifest.is_some());
-        }
         (!plan.is_empty()).then_some(plan)
     }
 
@@ -315,23 +293,17 @@ impl HotReloader {
                 return;
             };
             watched.shown = Some(seen);
-            watched.scanning = true;
         }
         self.rewatch();
         let prints = (self.scanner)(dir);
-        let mut state = self.state.lock();
-        let Some(watched) = state
+        if let Some(watched) = self
+            .state
+            .lock()
             .watched
             .get_mut(id)
             .filter(|watched| watched.epoch == epoch)
-        else {
-            return;
-        };
-        watched.prints = Some(prints);
-        watched.scanning = false;
-        if std::mem::take(&mut watched.dirty) && !self.stopped() {
-            watched.suspect = true;
-            state.queue.insert(id.to_owned());
+        {
+            watched.prints = Some(prints);
         }
     }
 
@@ -435,20 +407,14 @@ impl HotReloader {
         let Some(manager) = self.manager.upgrade().filter(|_| !self.stopped()) else {
             return;
         };
-        let files = plan.files.len();
-        apply_then(
-            &manager,
-            id,
-            plan,
-            Box::new(move |applied| match &applied.outcome {
-                Ok(()) => {
-                    log::info!(target: "ardia_app::plugins::v3", "{} hot-reloaded {files} file(s) in {:.1} ms", applied.id, applied.took.as_secs_f64() * 1000.0)
-                }
-                Err(problem) => {
-                    log::warn!(target: "ardia_app::plugins::v3", "{} didn't hot-reload: {problem}", applied.id)
-                }
-            }),
-        );
+        match apply(&manager, id, plan) {
+            Ok(()) => {
+                log::info!(target: "ardia_app::plugins::v3", "{id} hot-reloaded {} file(s)", plan.files.len())
+            }
+            Err(problem) => {
+                log::warn!(target: "ardia_app::plugins::v3", "{id} didn't hot-reload: {problem}")
+            }
+        }
     }
 
     pub fn working(&self) -> bool {

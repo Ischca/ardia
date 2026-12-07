@@ -152,9 +152,10 @@ fn a_journal_write_over_the_load_cap_is_refused_and_nothing_is_lost() {
             expected_id: None,
             path: long.clone(),
             crx: false,
+            discard: false,
             since_ms: 0,
             digest: String::new(),
-            ..Default::default()
+            landed: false,
         };
         if let Err(problem) = journal.begin(entry) {
             refused = Some((index, problem));

@@ -5,14 +5,11 @@ use serde::{Deserialize, Serialize};
 
 use super::contributions::{SCRIPTS_NAME, valid_name};
 use super::manifest::valid_id;
-use super::provenance::Installed;
 use super::staging::{
     JOURNAL_FILE, MAX_JOURNAL_BYTES, MAX_JOURNAL_ENTRIES, MAX_PENDING_PATH, PENDING_TTL_MS,
     clean_profile, root, valid_extension_id, write_atomic,
 };
 
-pub const MAX_VERSION_BYTES: usize = 64;
-pub const MAX_PROOF_BYTES: usize = 64;
 pub const TOO_LARGE: &str = "the plugin extension journal would grow past its size limit";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,10 +23,6 @@ pub struct Owned {
     pub digest: String,
     #[serde(default)]
     pub crx: bool,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub version: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub manifest: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,10 +45,6 @@ pub struct Pending {
     pub digest: String,
     #[serde(default)]
     pub landed: bool,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub version: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub manifest: String,
 }
 
 impl Pending {
@@ -67,8 +56,6 @@ impl Pending {
             && (self.expected_id.is_some() || !self.discard)
             && self.path.len() <= MAX_PENDING_PATH
             && self.digest.len() <= 64
-            && self.version.len() <= MAX_VERSION_BYTES
-            && self.manifest.len() <= MAX_PROOF_BYTES
     }
 
     pub fn same_slot(&self, other: &Pending) -> bool {
@@ -86,15 +73,6 @@ impl Pending {
     fn attempt(&self, profile: &str, path: &str) -> bool {
         !self.discard && self.profile == profile && self.path == path
     }
-
-    fn prove(&mut self, proof: &Installed) {
-        let matches = self.crx && !self.version.is_empty() && proof.version == self.version;
-        self.manifest = if matches {
-            proof.manifest.clone()
-        } else {
-            String::new()
-        };
-    }
 }
 
 impl Owned {
@@ -104,8 +82,6 @@ impl Owned {
             && clean_profile(&self.profile)
             && valid_extension_id(&self.id)
             && self.digest.len() <= 64
-            && self.version.len() <= MAX_VERSION_BYTES
-            && self.manifest.len() <= MAX_PROOF_BYTES
     }
 }
 
@@ -362,7 +338,6 @@ impl Journal {
         profile: &str,
         path: &str,
         id: Option<&str>,
-        proof: &Installed,
     ) -> Result<(), String> {
         self.land(profile, path);
         self.attempts.remove(&slot(profile, path));
@@ -373,7 +348,6 @@ impl Journal {
                 (Some(id), None) => {
                     entry.expected_id = Some(id.to_owned());
                     entry.landed = true;
-                    entry.prove(proof);
                 }
                 (Some(id), Some(expected)) if expected != id => {
                     stray = Some(Pending {
@@ -381,15 +355,10 @@ impl Journal {
                         expected_id: Some(id.to_owned()),
                         digest: String::new(),
                         landed: false,
-                        version: String::new(),
-                        manifest: String::new(),
                         ..entry.clone()
                     });
                 }
-                (Some(_), Some(_)) => {
-                    entry.landed = true;
-                    entry.prove(proof);
-                }
+                (Some(_), Some(_)) => entry.landed = true,
                 (None, _) => {}
             }
         }

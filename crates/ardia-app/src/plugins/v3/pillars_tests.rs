@@ -191,8 +191,6 @@ fn orphans_are_uninstalled_at_startup_but_unloaded_profiles_keep_their_records()
                 id,
                 digest: String::new(),
                 crx: false,
-                version: String::new(),
-                ..Default::default()
             })
             .unwrap();
     }

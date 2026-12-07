@@ -27,8 +27,6 @@ pub const STALE_REVIEW: &str =
 pub const MAX_INSTALL_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_INSTALL_FILES: usize = 4096;
 
-pub type PillarsHook = Box<dyn FnOnce(&Arc<Pillars>) + Send>;
-
 #[path = "manager_ops.rs"]
 mod ops;
 #[path = "manager_park.rs"]
@@ -83,7 +81,7 @@ pub struct Manager {
     cdp_routes: Arc<host::cdp::Routes>,
     pillar_shared: Arc<pillars::Shared>,
     safe_mode: Mutex<Option<super::safe_mode::SafeModeReason>>,
-    safe_mode_requests: super::safe_mode::Requests,
+    safe_mode_wish: Mutex<Option<super::safe_mode::SafeModeWish>>,
     reload_times: Mutex<BTreeMap<String, f64>>,
     hot: Mutex<Option<Arc<super::hot_reload::HotReloader>>>,
 }
@@ -127,7 +125,7 @@ impl Manager {
             cdp_routes: Arc::default(),
             pillar_shared,
             safe_mode: Mutex::new(None),
-            safe_mode_requests: super::safe_mode::Requests::default(),
+            safe_mode_wish: Mutex::new(None),
             reload_times: Mutex::new(BTreeMap::new()),
             hot: Mutex::new(None),
         })
@@ -325,18 +323,14 @@ impl Manager {
     }
 
     fn enable_locked(self: &Arc<Self>, id: &str) -> Result<(), String> {
-        self.enable_with(id, None)
-    }
-
-    fn enable_with(self: &Arc<Self>, id: &str, hook: Option<PillarsHook>) -> Result<(), String> {
-        let started = self.start_locked(id, hook);
+        let started = self.start_locked(id);
         if started.is_err() && !self.closing() {
             self.refresh_hot();
         }
         started
     }
 
-    fn start_locked(self: &Arc<Self>, id: &str, hook: Option<PillarsHook>) -> Result<(), String> {
+    fn start_locked(self: &Arc<Self>, id: &str) -> Result<(), String> {
         if self.closing() {
             return Err(CLOSING.into());
         }
@@ -390,9 +384,6 @@ impl Manager {
                     pillars.prime();
                     let parked = Arc::clone(&pillars);
                     ctx.teardown.on_close(Box::new(move || parked.park()));
-                    if let Some(hook) = hook {
-                        hook(&pillars);
-                    }
                     Some(pillars)
                 }
                 Err(problem) => {
@@ -544,14 +535,6 @@ impl Manager {
     }
 
     pub fn reload(self: &Arc<Self>, id: &str) -> Result<(), String> {
-        self.reload_with(id, None)
-    }
-
-    pub fn reload_with(
-        self: &Arc<Self>,
-        id: &str,
-        hook: Option<PillarsHook>,
-    ) -> Result<(), String> {
         let _serial = self.lifecycle.lock();
         if self.refuses_in_safe_mode() {
             return Err(super::safe_mode::SAFE_MODE_ON.into());
@@ -559,7 +542,7 @@ impl Manager {
         self.stop_locked(id, false);
         self.discover_locked();
         telemetry::note(Event::Reloaded);
-        self.start_or_retire_with(id, hook)
+        self.start_or_retire(id)
     }
 
     pub fn set_grant(&self, id: &str, toggle: AccessToggle, on: bool) -> Result<bool, String> {

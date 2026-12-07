@@ -63,10 +63,6 @@ pub trait V3Env: Send + Sync {
         super::lane::ENGINE_WAIT
     }
 
-    fn profile_dir(&self, _profile: &str) -> Option<std::path::PathBuf> {
-        None
-    }
-
     fn theme_overlay(&self, _overlay: Option<ardia_theme::plugin_overlay::Overlay>) {}
 
     fn webkit_scripts(&self, _owner: &str, _plan: super::webkit_bridge::WebKitPlan) {}
@@ -384,16 +380,6 @@ impl V3Env for CoordinatorV3Env {
             folders
         })
         .unwrap_or_default()
-    }
-
-    fn profile_dir(&self, profile: &str) -> Option<std::path::PathBuf> {
-        let engine = self.with(|c| c.engine()).flatten()?;
-        let id = engine.default_profile().ok()?;
-        let info = engine.profile_info(id).ok()?;
-        std::path::Path::new(&info.path)
-            .parent()
-            .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join(profile))
     }
 
     fn theme_overlay(&self, overlay: Option<ardia_theme::plugin_overlay::Overlay>) {

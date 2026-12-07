@@ -98,10 +98,9 @@ impl PluginInspectorView {
 }
 
 fn request_from_source(on: bool, cx: &mut App) {
-    let Some(seq) = source(cx).and_then(|source| source.request_safe_mode(on, cx)) else {
-        return;
-    };
-    crate::chrome_slots::acknowledge_safe_mode(on, seq, cx);
+    if let Some(source) = source(cx) {
+        source.request_safe_mode(on, cx);
+    }
 }
 
 fn collect(cx: &App) -> InspectorSnapshot {
@@ -406,17 +405,6 @@ impl Render for PluginInspectorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = &crate::alert::default_palette(window.appearance());
         let banner = self.snapshot.safe_mode.clone();
-        let warning = self.snapshot.unpaused_warning();
-        let retry = warning.is_some().then(|| {
-            button(
-                "inspector-retry-pause",
-                "Retry Pause",
-                p.destructive,
-                p,
-                cx,
-                |view, cx| view.act(InspectorAction::RetryPause, cx),
-            )
-        });
         let latched = self.snapshot.latched || banner.is_some();
         let header = div()
             .flex()
@@ -478,22 +466,6 @@ impl Render for PluginInspectorView {
                     .text_color(p.text)
                     .text_size(px(12.0))
                     .child(banner)
-            }))
-            .children(warning.zip(retry).map(|(warning, retry)| {
-                div()
-                    .id("inspector-unpaused-warning")
-                    .debug_selector(|| "inspector-unpaused-warning".into())
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .p(px(10.0))
-                    .rounded(px(8.0))
-                    .bg(p.destructive.opacity(0.12))
-                    .text_color(p.text)
-                    .text_size(px(12.0))
-                    .child(div().flex_1().child(warning))
-                    .child(retry)
             }))
             .children(empty.then(|| line("No Plugins v3 plugins are installed.", p.text_secondary)))
             .children(cards)

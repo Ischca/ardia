@@ -3095,7 +3095,7 @@
         "crates/ardia-app/src/plugins/v3/hot_reload/fingerprint.rs#pub const MAX_ENTRIES",
         "crates/ardia-app/src/plugins/v3/hot_reload/fingerprint.rs#symlink_metadata",
         "crates/ardia-app/src/plugins/v3/hot_reload/plan.rs#pub fn classify(",
-        "crates/ardia-app/src/plugins/v3/hot_reload/apply.rs#pub fn apply_then(",
+        "crates/ardia-app/src/plugins/v3/hot_reload/apply.rs#pub fn apply(",
         "crates/ardia-app/src/plugins/v3/pillars.rs#pub fn reread_page_assets(",
         "crates/ardia-app/src/plugins/v3/manager.rs#SAFE_MODE_ON"
       ],

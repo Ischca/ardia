@@ -29,10 +29,6 @@ pub const CHANGED: &str = "changed";
 pub const OVERRIDES: &str = "overrides";
 pub const PROFILE_RETRY: Duration = Duration::from_secs(2);
 pub const PROFILE_RETRIES: u32 = 30;
-pub const RETIRED: &str = "the plugin stopped before its extensions synced";
-pub const NO_PROFILE: &str = "no browser profile loaded to reload its extensions in";
-
-pub type SyncDone = Box<dyn FnOnce(Result<(), String>) + Send>;
 
 pub use super::pillars_shared::{Shared, latest_generation, next_generation, profiles_key};
 
@@ -61,7 +57,6 @@ pub struct Pillars {
     queued: AtomicBool,
     force: AtomicBool,
     forced: Mutex<BTreeSet<String>>,
-    waiting: Mutex<Vec<SyncDone>>,
     retired: AtomicBool,
     waits: AtomicU32,
     generation: u64,
@@ -110,7 +105,6 @@ impl Pillars {
             queued: AtomicBool::new(false),
             force: AtomicBool::new(false),
             forced: Mutex::new(BTreeSet::new()),
-            waiting: Mutex::new(Vec::new()),
             retired: AtomicBool::new(false),
             waits: AtomicU32::new(0),
             generation: next_generation(),
@@ -300,18 +294,9 @@ impl Pillars {
         self.schedule_sync();
     }
 
-    pub fn reload_extensions(self: &Arc<Self>, names: BTreeSet<String>, done: SyncDone) {
-        if self.is_retired() {
-            return done(Err(RETIRED.into()));
-        }
+    pub fn reload_extensions(self: &Arc<Self>, names: BTreeSet<String>) {
         self.forced.lock().extend(names);
-        self.waiting.lock().push(done);
         self.schedule_sync();
-    }
-
-    pub fn expect_reload(&self, names: BTreeSet<String>, done: SyncDone) {
-        self.forced.lock().extend(names);
-        self.waiting.lock().push(done);
     }
 
     pub fn reread_page_assets(self: &Arc<Self>) -> Result<(), String> {
@@ -323,12 +308,6 @@ impl Pillars {
         }
         self.scripts_changed();
         Ok(())
-    }
-
-    fn finish_waiting(&self, waiting: Vec<SyncDone>, outcome: &Result<(), String>) {
-        for done in waiting {
-            done(outcome.clone());
-        }
     }
 
     pub fn schedule_sync(self: &Arc<Self>) {
@@ -409,21 +388,14 @@ impl Pillars {
 
     pub fn sync_now(self: &Arc<Self>) {
         if self.is_retired() {
-            let waiting = std::mem::take(&mut *self.waiting.lock());
-            return self.finish_waiting(waiting, &Err(RETIRED.into()));
+            return;
         }
         let nothing = self.manifest.contributions.extensions.is_empty()
             && self.scripts.lock().is_empty()
             && !self.shared.journal.lock().holds(&self.id);
-        if nothing {
+        if nothing || self.shared.is_safe() {
             self.forced.lock().clear();
-            let waiting = std::mem::take(&mut *self.waiting.lock());
-            return self.finish_waiting(waiting, &Ok(()));
-        }
-        if self.shared.is_safe() {
-            self.forced.lock().clear();
-            let waiting = std::mem::take(&mut *self.waiting.lock());
-            return self.finish_waiting(waiting, &Err(super::safe_mode::SAFE_MODE_ON.into()));
+            return;
         }
         if self.shared.env.extension_profiles().is_empty() {
             if self.waits.fetch_add(1, Ordering::AcqRel) < PROFILE_RETRIES {
@@ -431,14 +403,10 @@ impl Pillars {
                 crate::counted::schedule_under("ardia-plugins-v3-sync", PROFILE_RETRY, move || {
                     me.schedule_sync()
                 });
-            } else {
-                let waiting = std::mem::take(&mut *self.waiting.lock());
-                self.finish_waiting(waiting, &Err(NO_PROFILE.into()));
             }
             return;
         }
         self.waits.store(0, Ordering::Release);
-        let waiting = std::mem::take(&mut *self.waiting.lock());
         let forced = std::mem::take(&mut *self.forced.lock());
         let mut problems = Vec::new();
         let config = self.bridge_config();
@@ -481,14 +449,8 @@ impl Pillars {
         for problem in &problems {
             log::warn!(target: "ardia_app::plugins::v3", "{}: {problem}", self.id);
         }
-        let outcome = if problems.is_empty() {
-            Ok(())
-        } else {
-            Err(problems.join("; "))
-        };
         *self.problems.lock() = problems;
         emit(&self.ctx, EXTENSIONS_MODULE, CHANGED, &self.status());
-        self.finish_waiting(waiting, &outcome);
     }
 
     pub fn owned(&self) -> Vec<Owned> {

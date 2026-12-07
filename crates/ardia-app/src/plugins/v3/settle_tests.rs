@@ -296,7 +296,7 @@ fn a_sync_during_an_unanswered_crx_refresh_waits_and_the_late_reply_is_adopted()
 
     journal
         .lock()
-        .landed_late("Default", &path, Some(&id), &Default::default())
+        .landed_late("Default", &path, Some(&id))
         .unwrap();
     let wanted = restage();
     let adopted = extensions::sync(engine.as_ref(), &journal, data.path(), "p", &wanted, &keep);
@@ -336,9 +336,10 @@ fn an_unconfirmed_crx_record_never_adopts_the_users_own_copy() {
                 expected_id: Some(id.clone()),
                 path: path_text(&target),
                 crx: true,
+                discard: false,
                 since_ms,
                 digest: "d".into(),
-                ..Default::default()
+                landed: false,
             })
             .unwrap();
         let wanted = vec![Wanted {

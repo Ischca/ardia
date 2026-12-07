@@ -9,7 +9,6 @@ use super::env::{Guard, V3Env};
 use super::extensions::{self, ExtensionHost as _};
 use super::lane::{EnvHost, Lane, LateInstall};
 use super::pillars::{PROFILE_RETRY, Pillars};
-use super::provenance::Installed;
 use super::staging::Journal;
 use super::suspension::{self, Suspensions};
 use super::themes::Themes;
@@ -47,7 +46,6 @@ pub struct Shared {
     active: Mutex<BTreeMap<String, Weak<Pillars>>>,
     deferred: Mutex<BTreeMap<String, String>>,
     retrying: Mutex<BTreeSet<String>>,
-    unpaused: Mutex<Vec<String>>,
     watch: Mutex<Option<Guard>>,
     profiles_seen: Mutex<Option<String>>,
     cleanups: AtomicU64,
@@ -89,7 +87,6 @@ impl Shared {
             active: Mutex::default(),
             deferred: Mutex::default(),
             retrying: Mutex::default(),
-            unpaused: Mutex::default(),
             watch: Mutex::new(None),
             profiles_seen: Mutex::new(None),
             cleanups: AtomicU64::new(0),
@@ -250,13 +247,8 @@ impl Shared {
             me.finish_late_install(&who, &slot, id_lane.as_deref());
         }));
         if !pushed
-            && let Err(problem) = extensions::settle_late(
-                &self.journal,
-                profile,
-                path,
-                id.as_deref(),
-                &Installed::default(),
-            )
+            && let Err(problem) =
+                extensions::settle_late(&self.journal, profile, path, id.as_deref())
         {
             log::warn!(target: "ardia_app::plugins::v3", "a late extension install: {problem}");
         }
@@ -270,13 +262,7 @@ impl Shared {
             .iter()
             .find(|entry| !entry.discard && entry.profile == profile && entry.path == path)
             .map(|entry| entry.plugin.clone());
-        let proof = id
-            .and_then(|id| {
-                let store = self.host().extension_store(profile)?;
-                super::provenance::installed(&store, id)
-            })
-            .unwrap_or_default();
-        if let Err(problem) = extensions::settle_late(&self.journal, profile, path, id, &proof) {
+        if let Err(problem) = extensions::settle_late(&self.journal, profile, path, id) {
             log::warn!(target: "ardia_app::plugins::v3", "a late extension install: {problem}");
         }
         if self.journal.lock().owes_rollback(path) {
@@ -287,9 +273,6 @@ impl Shared {
             self.after_rollback(path);
         } else {
             self.resume_deferred(path);
-        }
-        if self.is_safe() {
-            self.reconcile_suspension();
         }
         let Some(plugin) = plugin else {
             return;
@@ -369,31 +352,16 @@ impl Shared {
             .push(Box::new(move || shared.reconcile_suspension()));
     }
 
-    pub fn reconcile_suspension(self: &Arc<Self>) {
+    fn reconcile_suspension(self: &Arc<Self>) {
         let host = self.host();
-        let safe = self.is_safe();
-        let problems = if safe {
-            suspension::suspend(&host, &self.journal, &self.suspensions, &self.data_dir)
+        let problems = if self.is_safe() {
+            suspension::suspend(&host, &self.journal, &self.suspensions)
         } else {
-            suspension::resume(&host, &self.journal, &self.suspensions, &self.data_dir)
+            suspension::resume(&host, &self.suspensions)
         };
         for problem in &problems {
             log::warn!(target: "ardia_app::plugins::v3", "Safe Mode extensions: {problem}");
         }
-        let unpaused = if safe { problems } else { Vec::new() };
-        let changed = *self.unpaused.lock() != unpaused;
-        *self.unpaused.lock() = unpaused;
-        if changed {
-            self.env.changed();
-        }
-    }
-
-    pub fn unpaused(&self) -> Vec<String> {
-        self.unpaused.lock().clone()
-    }
-
-    pub fn retry_suspension(self: &Arc<Self>) {
-        self.schedule_suspension();
     }
 
     pub fn profiles_changed(self: &Arc<Self>) {

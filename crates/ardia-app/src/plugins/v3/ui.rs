@@ -77,7 +77,6 @@ pub enum UiOp {
     },
     SafeMode {
         on: bool,
-        seq: u64,
     },
 }
 
@@ -350,8 +349,8 @@ impl UiState {
             UiOp::Release { owner } => {
                 self.release(&owner, cx);
             }
-            UiOp::SafeMode { on, seq } => {
-                chrome_slots::acknowledge_safe_mode(on, seq, cx);
+            UiOp::SafeMode { on } => {
+                chrome_slots::acknowledge_safe_mode(on, cx);
             }
         }
     }

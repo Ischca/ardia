@@ -56,10 +56,6 @@ impl ExtensionHost for Scripted {
         }
         Ok(reply)
     }
-
-    fn extension_store(&self, profile: &str) -> Option<PathBuf> {
-        self.engine.extension_store(profile)
-    }
 }
 
 fn write(path: &Path, text: &str) {
@@ -272,11 +268,7 @@ fn crx_wanted(data: &Path) -> (Wanted, String) {
         .unwrap()
         .with_extension("crx");
     std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-    std::fs::write(
-        &target,
-        crx::package(&raw, &super::fake_engine::packed_body("1.0")),
-    )
-    .unwrap();
+    std::fs::write(&target, crx::package(&raw, b"zip")).unwrap();
     let wanted = Wanted {
         name: "tool".into(),
         digest: staging::digest(&target),
@@ -294,10 +286,9 @@ fn finish_late(engine: &FakeEngine, journal: &Mutex<Journal>, id: &str, wanted: 
         .entry("Default".into())
         .or_default()
         .push((id.to_owned(), path.clone()));
-    let landed = engine.land_packed("Default", id, "1.0");
     journal
         .lock()
-        .landed_late("Default", &path, Some(id), &landed)
+        .landed_late("Default", &path, Some(id))
         .unwrap();
 }
 

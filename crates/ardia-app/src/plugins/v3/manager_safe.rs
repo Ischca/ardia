@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use super::super::host::PluginCtx;
 use super::super::hot_reload::Tracked;
 use super::super::manifest::ManifestV3;
-use super::super::safe_mode::SafeModeReason;
+use super::super::safe_mode::{SafeModeReason, SafeModeWish};
 use super::super::ui::UiOp;
 use super::Manager;
 
@@ -35,12 +35,46 @@ impl Manager {
     }
 
     pub fn enter_safe_mode(self: &Arc<Self>, reason: SafeModeReason) -> bool {
-        let seq = self.safe_mode_requests.latest();
-        self.enter_safe_mode_as(reason, seq)
+        let _serial = self.lifecycle.lock();
+        self.enter_locked(reason)
     }
 
-    fn enter_safe_mode_as(self: &Arc<Self>, reason: SafeModeReason, seq: u64) -> bool {
+    pub fn exit_safe_mode(self: &Arc<Self>) -> Result<usize, String> {
         let _serial = self.lifecycle.lock();
+        self.exit_locked()
+    }
+
+    pub fn request_safe_mode(self: &Arc<Self>, wish: Option<SafeModeReason>) {
+        *self.safe_mode_wish.lock() = Some(wish.map_or(SafeModeWish::Exit, SafeModeWish::Enter));
+        let manager = Arc::clone(self);
+        let spawned = crate::counted::thread_under(
+            "ardia-plugins-v3-safe-mode",
+            crate::counted::token(),
+            move || manager.settle_safe_mode(),
+        );
+        if spawned.is_err() {
+            log::warn!(target: "ardia_app::plugins::v3", "couldn't change Safe Mode");
+        }
+    }
+
+    pub fn settle_safe_mode(self: &Arc<Self>) {
+        let _serial = self.lifecycle.lock();
+        let Some(wish) = self.safe_mode_wish.lock().take() else {
+            return;
+        };
+        match wish {
+            SafeModeWish::Enter(reason) => {
+                self.enter_locked(reason);
+            }
+            SafeModeWish::Exit => {
+                if let Err(problem) = self.exit_locked() {
+                    log::warn!(target: "ardia_app::plugins::v3", "plugins didn't all resume: {problem}");
+                }
+            }
+        }
+    }
+
+    fn enter_locked(self: &Arc<Self>, reason: SafeModeReason) -> bool {
         {
             let mut on = self.safe_mode.lock();
             if on.is_some() {
@@ -48,7 +82,7 @@ impl Manager {
             }
             *on = Some(reason);
         }
-        self.ui.send(UiOp::SafeMode { on: true, seq });
+        self.ui.send(UiOp::SafeMode { on: true });
         let paused = self
             .ids()
             .iter()
@@ -64,17 +98,11 @@ impl Manager {
         true
     }
 
-    pub fn exit_safe_mode(self: &Arc<Self>) -> Result<usize, String> {
-        let seq = self.safe_mode_requests.latest();
-        self.exit_safe_mode_as(seq)
-    }
-
-    fn exit_safe_mode_as(self: &Arc<Self>, seq: u64) -> Result<usize, String> {
-        let _serial = self.lifecycle.lock();
+    fn exit_locked(self: &Arc<Self>) -> Result<usize, String> {
         if self.safe_mode.lock().take().is_none() {
             return Ok(0);
         }
-        self.ui.send(UiOp::SafeMode { on: false, seq });
+        self.ui.send(UiOp::SafeMode { on: false });
         self.pillar_shared.set_safe(false);
         let mut started = 0;
         let mut problems = Vec::new();
@@ -98,57 +126,6 @@ impl Manager {
         } else {
             Err(problems.join("; "))
         }
-    }
-
-    pub fn safe_mode_unpaused(&self) -> Vec<String> {
-        if self.refuses_in_safe_mode() {
-            self.pillar_shared.unpaused()
-        } else {
-            Vec::new()
-        }
-    }
-
-    pub fn retry_safe_pause(&self) -> Result<(), String> {
-        if !self.refuses_in_safe_mode() {
-            return Err("Safe Mode is off, so there's nothing to pause".into());
-        }
-        self.pillar_shared.retry_suspension();
-        Ok(())
-    }
-
-    pub fn safe_mode_stamp(&self) -> u64 {
-        self.safe_mode_requests.stamp()
-    }
-
-    pub fn answer_safe_mode(self: &Arc<Self>, stamp: u64, wish: Option<SafeModeReason>) -> bool {
-        self.safe_mode_requests
-            .run_if_latest(stamp, || match wish {
-                Some(reason) => {
-                    self.enter_safe_mode_as(reason, stamp);
-                }
-                None => {
-                    if let Err(problem) = self.exit_safe_mode_as(stamp) {
-                        log::warn!(target: "ardia_app::plugins::v3", "plugins didn't all resume: {problem}");
-                    }
-                }
-            })
-            .is_some()
-    }
-
-    pub fn request_safe_mode(self: &Arc<Self>, wish: Option<SafeModeReason>) -> u64 {
-        let stamp = self.safe_mode_stamp();
-        let manager = Arc::clone(self);
-        let spawned = crate::counted::thread_under(
-            "ardia-plugins-v3-safe-mode",
-            crate::counted::token(),
-            move || {
-                manager.answer_safe_mode(stamp, wish);
-            },
-        );
-        if spawned.is_err() {
-            log::warn!(target: "ardia_app::plugins::v3", "couldn't change Safe Mode");
-        }
-        stamp
     }
 
     pub fn reload_timed(self: &Arc<Self>, id: &str) -> Result<Duration, String> {

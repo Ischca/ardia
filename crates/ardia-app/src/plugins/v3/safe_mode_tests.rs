@@ -12,12 +12,12 @@ use super::safe_mode::{self, LaunchAsk, SafeModeReason};
 use super::ui::{UiOp, UiSink};
 
 #[derive(Default)]
-struct Acks(Mutex<Vec<(bool, u64)>>);
+struct Acks(Mutex<Vec<bool>>);
 
 impl UiSink for Acks {
     fn send(&self, op: UiOp) {
-        if let UiOp::SafeMode { on, seq } = op {
-            self.0.lock().push((on, seq));
+        if let UiOp::SafeMode { on } = op {
+            self.0.lock().push(on);
         }
     }
 }
@@ -33,7 +33,7 @@ fn started(manager: &Arc<Manager>) {
 }
 
 #[test]
-fn every_safe_mode_acknowledgement_carries_the_request_it_answers() {
+fn the_chrome_hears_each_safe_mode_change_once_and_in_order() {
     let data = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
     plugin(data.path(), json!({}));
@@ -52,19 +52,13 @@ fn every_safe_mode_acknowledgement_carries_the_request_it_answers() {
         Arc::clone(&acks) as Arc<dyn UiSink>,
     );
     started(&manager);
-    let enter = manager.safe_mode_stamp();
-    assert!(manager.answer_safe_mode(enter, Some(SafeModeReason::Chord)));
-    let exit = manager.safe_mode_stamp();
-    assert!(manager.answer_safe_mode(exit, None));
-    assert_eq!(*acks.0.lock(), vec![(true, enter), (false, exit)]);
-    assert!(enter < exit);
-
+    manager.request_safe_mode(Some(SafeModeReason::Chord));
+    manager.settle_safe_mode();
+    manager.request_safe_mode(None);
+    manager.settle_safe_mode();
     assert!(manager.enter_safe_mode(SafeModeReason::Inspector));
-    assert_eq!(
-        acks.0.lock().last(),
-        Some(&(true, exit)),
-        "a direct change is stamped with the newest request"
-    );
+    assert!(!manager.enter_safe_mode(SafeModeReason::Chord));
+    assert_eq!(*acks.0.lock(), vec![true, false, true]);
     manager.shutdown();
 }
 
