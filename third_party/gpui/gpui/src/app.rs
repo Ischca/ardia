@@ -188,6 +188,7 @@ impl AppCell {
             if self.work_after_borrow.borrow().is_empty() {
                 return;
             }
+            let _wake_after_release = gpui_util::defer(|| self.wake_tasks_waiting_for_borrow());
             let Ok(mut app) = self.app.try_borrow_mut() else {
                 return;
             };
@@ -197,8 +198,6 @@ impl AppCell {
             self.borrow_origin
                 .set(Some((std::panic::Location::caller(), "mutable")));
             app.update(work);
-            drop(app);
-            self.wake_tasks_waiting_for_borrow();
         }
     }
 
@@ -316,15 +315,21 @@ impl BorrowWait {
             self.forget();
             return false;
         }
+        let waker = waker.clone();
         let mut waiting = app.tasks_waiting_for_borrow.borrow_mut();
-        match self
+        let replaced = match self
             .registration
             .get()
             .and_then(|registration| waiting.get_mut(registration))
         {
-            Some(registered) => registered.clone_from(waker),
-            None => self.registration.set(Some(waiting.insert(waker.clone()))),
-        }
+            Some(registered) => Some(std::mem::replace(registered, waker)),
+            None => {
+                self.registration.set(Some(waiting.insert(waker)));
+                None
+            }
+        };
+        drop(waiting);
+        drop(replaced);
         true
     }
 
@@ -4388,6 +4393,33 @@ mod test {
                 cx.background_executor().run_until_parked();
                 assert_eq!(app.tasks_waiting_for_borrow.borrow().len(), 1);
                 panic!("the update panicked");
+            })
+        }));
+        assert!(panicked.is_err());
+        assert!(app.tasks_waiting_for_borrow.borrow().is_empty());
+        cx.run_until_parked();
+        assert!(ran.get());
+    }
+
+    #[gpui::test]
+    fn a_task_waiting_on_a_panicked_deferred_callback_runs_once_the_panic_is_caught(
+        cx: &mut TestAppContext,
+    ) {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let app = cx.app.clone();
+        let ran = Rc::new(Cell::new(false));
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            app.update_when_unborrowed({
+                let app = app.clone();
+                let ran = ran.clone();
+                move |cx| {
+                    cx.spawn(async move |cx| cx.update(|_| ran.set(true)))
+                        .detach();
+                    cx.background_executor().run_until_parked();
+                    assert_eq!(app.tasks_waiting_for_borrow.borrow().len(), 1);
+                    panic!("the deferred callback panicked");
+                }
             })
         }));
         assert!(panicked.is_err());
