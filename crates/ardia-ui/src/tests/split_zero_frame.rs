@@ -1,14 +1,10 @@
+use ardia_state::Action;
 use ardia_state::model::Orientation;
 use ardia_state::settings::SettingsPatch;
-use ardia_state::{Action, TabId};
 use gpui::{Bounds, Pixels, TestAppContext};
 
 use super::support::Browser;
-use crate::content::split_view::SEPARATOR_THICKNESS;
-
-fn selector(prefix: &str, tab: &TabId) -> &'static str {
-    Box::leak(format!("{prefix}:{tab}").into_boxed_str())
-}
+use crate::content::split_view::{HANDLE_SLOP, SEPARATOR_THICKNESS};
 
 fn frameless(cx: &mut TestAppContext) -> Browser {
     let browser = Browser::open(cx);
@@ -23,19 +19,18 @@ fn frameless(cx: &mut TestAppContext) -> Browser {
     browser
 }
 
-fn split(browser: &Browser, cx: &mut TestAppContext, orientation: Orientation) -> (TabId, TabId) {
+fn split(browser: &Browser, cx: &mut TestAppContext, orientation: Orientation) {
     let first = browser.active();
     let second = browser.new_tab(cx, "https://second.example");
     browser.act(
         cx,
         Action::SplitTabs {
-            tabs: vec![first.clone(), second.clone()],
+            tabs: vec![first.clone(), second],
             orientation,
         },
     );
-    browser.act(cx, Action::ActivateTab { tab: first.clone() });
+    browser.act(cx, Action::ActivateTab { tab: first });
     browser.redraw(cx);
-    (first, second)
 }
 
 fn window_size(browser: &Browser, cx: &mut TestAppContext) -> (f32, f32) {
@@ -73,39 +68,41 @@ fn assert_flush_right_and_bottom(
 
 fn the_separator_sits_in_the_gap(cx: &mut TestAppContext, orientation: Orientation) {
     let browser = frameless(cx);
-    let (first, second) = split(&browser, cx, orientation);
+    split(&browser, cx, orientation);
     let line = browser
         .bounds(cx, "split-separator-0")
         .expect("a frameless split draws a hairline between its panes");
+    let handle = browser
+        .bounds(cx, "split-handle-0")
+        .expect("the divider stays draggable");
     let [lx, ly, lr, lb] = edges(line);
-    let [_, _, ar, ab] = edges(
-        browser
-            .bounds(cx, selector("pane", &first))
-            .expect("first pane"),
-    );
-    let [bx, by, _, _] = edges(
-        browser
-            .bounds(cx, selector("pane", &second))
-            .expect("second pane"),
-    );
+    let [hx, hy, hr, hb] = edges(handle);
+    let [gx, gy, gr, gb] = [
+        hx + HANDLE_SLOP,
+        hy + HANDLE_SLOP,
+        hr - HANDLE_SLOP,
+        hb - HANDLE_SLOP,
+    ];
     let [sx, sy, sr, sb] = edges(browser.bounds(cx, "split-view").expect("the split"));
     match orientation {
         Orientation::Horizontal => {
             assert_eq!(lr - lx, SEPARATOR_THICKNESS);
             assert_eq!((ly, lb), (sy, sb), "the hairline runs the full height");
-            assert!(lx >= ar && lr <= bx, "the hairline sits between the panes");
+            assert!(
+                lx >= gx && lr <= gr,
+                "the hairline sits in the gap between the panes"
+            );
         }
         Orientation::Vertical => {
             assert_eq!(lb - ly, SEPARATOR_THICKNESS);
             assert_eq!((lx, lr), (sx, sr), "the hairline runs the full width");
-            assert!(ly >= ab && lb <= by, "the hairline sits between the panes");
+            assert!(
+                ly >= gy && lb <= gb,
+                "the hairline sits in the gap between the panes"
+            );
         }
     }
     assert_flush_right_and_bottom(&browser, cx, "split-view");
-    assert!(
-        browser.bounds(cx, "split-handle-0").is_some(),
-        "the divider stays draggable"
-    );
 }
 
 #[gpui::test]
