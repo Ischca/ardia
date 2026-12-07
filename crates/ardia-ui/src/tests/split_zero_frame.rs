@@ -82,10 +82,14 @@ struct Painted {
     device: f32,
 }
 
-fn painted_separator(browser: &Browser, cx: &mut TestAppContext, vertical: bool) -> Painted {
+fn painted_quad(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    selector: &'static str,
+) -> (gpui::Quad, f32) {
     let bounds = browser
-        .bounds(cx, SEPARATOR)
-        .expect("a frameless split draws a hairline between its panes");
+        .bounds(cx, selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"));
     let (quads, device) = browser
         .handle
         .update(cx, |_, window, _| {
@@ -94,7 +98,7 @@ fn painted_separator(browser: &Browser, cx: &mut TestAppContext, vertical: bool)
         .expect("the window is open");
     let near = |a: gpui::ScaledPixels, b: Pixels| (a.0 - f32::from(b) * device).abs() < 0.5;
     let quad = quads
-        .iter()
+        .into_iter()
         .find(|quad| {
             near(quad.bounds.origin.x, bounds.origin.x)
                 && near(quad.bounds.origin.y, bounds.origin.y)
@@ -102,7 +106,12 @@ fn painted_separator(browser: &Browser, cx: &mut TestAppContext, vertical: bool)
                 && near(quad.bounds.size.height, bounds.size.height)
                 && quad.background.as_solid().is_some_and(|fill| fill.a > 0.0)
         })
-        .unwrap_or_else(|| panic!("the hairline at {bounds:?} paints a visible fill"));
+        .unwrap_or_else(|| panic!("{selector} at {bounds:?} paints a visible fill"));
+    (quad, device)
+}
+
+fn painted_separator(browser: &Browser, cx: &mut TestAppContext, vertical: bool) -> Painted {
+    let (quad, device) = painted_quad(browser, cx, SEPARATOR);
     let thickness = if vertical {
         quad.bounds.size.width.0
     } else {
@@ -222,6 +231,75 @@ fn the_hairline_keeps_one_steady_device_width_at_every_interface_size(cx: &mut T
             painted.device
         );
         assert_light_hairline(&painted);
+    }
+}
+
+fn leaked(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
+
+#[gpui::test]
+fn three_panes_keep_their_hairlines_clear_at_110_percent_on_a_125_display(cx: &mut TestAppContext) {
+    let browser = frameless(cx);
+    let first = browser.active();
+    let tabs = [
+        first.clone(),
+        browser.new_tab(cx, "https://second.example"),
+        browser.new_tab(cx, "https://third.example"),
+    ];
+    browser.act(
+        cx,
+        Action::SplitTabs {
+            tabs: tabs.to_vec(),
+            orientation: Orientation::Horizontal,
+        },
+    );
+    browser.act(cx, Action::ActivateTab { tab: first.clone() });
+    VisualTestContext::from_window(browser.handle.into(), cx).simulate_scale_factor_change(1.25);
+    setting(&browser, cx, "interfaceScale", serde_json::json!(1.1));
+    assert!((f64::from(crate::scale::current()) - 1.1).abs() < 1e-4);
+    let split = browser
+        .state()
+        .split_of(first.as_str())
+        .expect("the split")
+        .id
+        .clone();
+    for step in 0..24 {
+        let lead = 0.30 + 0.004 * f64::from(step);
+        let middle = 0.36 - 0.002 * f64::from(step);
+        browser.act(
+            cx,
+            Action::ResizeSplit {
+                split: split.clone(),
+                sizes: vec![lead, middle, 1.0 - lead - middle],
+            },
+        );
+        browser.redraw(cx);
+        let mut panes: Vec<[f32; 4]> = tabs
+            .iter()
+            .map(|tab| {
+                let bounds = browser
+                    .bounds(cx, leaked(format!("pane:{tab}")))
+                    .expect("each pane is laid out");
+                edges(bounds).map(|edge| (edge * 1.25).round())
+            })
+            .collect();
+        panes.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        for index in 0..2 {
+            let (quad, device) =
+                painted_quad(&browser, cx, leaked(format!("split-separator-{index}")));
+            assert_eq!(device, 1.25);
+            let line = [
+                quad.bounds.origin.x.0,
+                quad.bounds.origin.x.0 + quad.bounds.size.width.0,
+            ];
+            let case = format!("step {step} gap {index}: line {line:?} panes {panes:?}");
+            assert!(line[1] - line[0] >= 1.0, "{case}");
+            assert!(
+                line[0] >= panes[index][2] && line[1] <= panes[index + 1][0],
+                "the hairline stays between its panes {case}"
+            );
+        }
     }
 }
 

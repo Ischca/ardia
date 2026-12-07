@@ -174,23 +174,34 @@ impl Raster {
         }
     }
 
-    pub fn dots_per_point(self) -> f32 {
-        let dots = self.interface * self.device;
-        if dots.is_finite() && dots > 0.0 {
-            dots
-        } else {
-            1.0
+    fn sane(self) -> Self {
+        let usable = |scale: f32| {
+            if scale.is_finite() && scale > 0.0 {
+                scale
+            } else {
+                1.0
+            }
+        };
+        Raster {
+            interface: usable(self.interface),
+            device: usable(self.device),
         }
+    }
+
+    pub fn dots_per_point(self) -> f32 {
+        let sane = self.sane();
+        sane.interface * sane.device
+    }
+
+    pub fn device_dots(self, points: f32) -> f32 {
+        let sane = self.sane();
+        let dots = points * sane.interface * sane.device;
+        (dots.abs() - 0.5).ceil().copysign(dots)
     }
 }
 
-fn device_dots(points: f32, dots: f32) -> f32 {
-    crate::scale::snap_to_device(points, dots) * dots
-}
-
 pub fn separator_dots(raster: Raster) -> f32 {
-    let dots = raster.dots_per_point();
-    device_dots(SEPARATOR_THICKNESS, dots).round().max(1.0)
+    raster.device_dots(SEPARATOR_THICKNESS).max(1.0)
 }
 
 fn cross_span(divider: &Divider) -> (f32, f32) {
@@ -211,8 +222,8 @@ fn along_span(divider: &Divider) -> (f32, f32) {
     }
 }
 
-fn laid_out_gap(divider: &Divider, panes: &[(TabId, Rect)], dots: f32) -> (f32, f32) {
-    let snap = |points: f32| device_dots(points, dots).round();
+fn laid_out_gap(divider: &Divider, panes: &[(TabId, Rect)], raster: Raster) -> (f32, f32) {
+    let snap = |points: f32| raster.device_dots(points);
     let (near, far) = cross_span(divider);
     let (from, to) = along_span(divider);
     let across = |rect: &Rect| {
@@ -255,11 +266,11 @@ pub fn separator_rects(
     }
     let dots = raster.dots_per_point();
     let thickness = separator_dots(raster);
-    let snap = |points: f32| device_dots(points, dots).round();
+    let snap = |points: f32| raster.device_dots(points);
     let strokes: Vec<(f32, f32)> = dividers
         .iter()
         .map(|divider| {
-            let (near, far) = laid_out_gap(divider, panes, dots);
+            let (near, far) = laid_out_gap(divider, panes, raster);
             let stroke = thickness.min((far - near).max(1.0));
             let origin = near + ((far - near - stroke) / 2.0).floor();
             (origin, origin + stroke)
@@ -1583,6 +1594,10 @@ pub fn split_view(
             let focus = tab.clone();
             div()
                 .id(SharedString::from(format!("pane:{tab}")))
+                .debug_selector({
+                    let tab = tab.clone();
+                    move || format!("pane:{tab}")
+                })
                 .group(PANE_GROUP)
                 .absolute()
                 .left(px(rect.x))
@@ -1693,7 +1708,7 @@ mod tests {
         assert_eq!(handles, vec![(0, Rect::new(494.0, 0.0, 13.0, 600.0))]);
     }
 
-    const RASTERS: [(f32, f32); 9] = [
+    const RASTERS: [(f32, f32); 10] = [
         (0.8, 1.0),
         (1.0, 1.0),
         (1.5, 1.0),
@@ -1703,6 +1718,7 @@ mod tests {
         (0.8, 2.0),
         (1.0, 2.0),
         (1.5, 2.0),
+        (1.1, 1.25),
     ];
 
     fn raster((interface, device): (f32, f32)) -> Raster {
@@ -1774,6 +1790,7 @@ mod tests {
         rows.push((1000.0, vec![1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0]));
         rows.push((1003.0, vec![0.25, 0.4, 0.35]));
         rows.push((997.0, vec![0.31, 0.29, 0.4]));
+        rows.push((1000.0, vec![346.0 / 996.0, 348.0 / 996.0, 302.0 / 996.0]));
         rows
     }
 
@@ -1834,22 +1851,35 @@ mod tests {
         }
     }
 
+    fn second_gap(widths: [f32; 3], scales: (f32, f32)) -> ([f32; 4], [f32; 4], [f32; 4]) {
+        let gap = ardia_theme::layout::PageFrame::default_window(0.0).split_gap;
+        let free: f32 = widths.iter().sum();
+        let shares: Vec<f64> = widths.iter().map(|w| f64::from(*w / free)).collect();
+        let split = shared(&shares, Orientation::Horizontal);
+        let (panes, dividers) = split_geometry(&split, free + 2.0 * gap, 600.0, gap);
+        let laid: Vec<f32> = panes.iter().map(|(_, rect)| rect.w).collect();
+        assert_eq!(laid, widths.to_vec());
+        let raster = raster(scales);
+        let lines = separator_rects(&panes, &dividers, false, raster);
+        (
+            dots_of(panes[1].1, raster),
+            dots_of(lines[1].1, raster),
+            dots_of(panes[2].1, raster),
+        )
+    }
+
     #[test]
     fn the_hairline_clears_a_middle_pane_whose_edges_round_apart_at_80_percent() {
-        let gap = ardia_theme::layout::PageFrame::default_window(0.0).split_gap;
-        let raster = raster((0.8, 1.0));
-        let split = shared(
-            &[330.0 / 996.0, 332.0 / 996.0, 334.0 / 996.0],
-            Orientation::Horizontal,
-        );
-        let (panes, dividers) = split_geometry(&split, 1000.0, 600.0, gap);
-        let widths: Vec<f32> = panes.iter().map(|(_, rect)| rect.w).collect();
-        assert_eq!(widths, vec![330.0, 332.0, 334.0]);
-        let middle = dots_of(panes[1].1, raster);
-        assert_eq!((middle[0], middle[2]), (266.0, 532.0));
-        let lines = separator_rects(&panes, &dividers, false, raster);
-        let second = dots_of(lines[1].1, raster);
-        assert_eq!((second[0], second[2]), (532.0, 533.0));
+        let (middle, line, last) = second_gap([330.0, 332.0, 334.0], (0.8, 1.0));
+        assert_eq!((middle[0], middle[2], last[0]), (266.0, 532.0, 533.0));
+        assert_eq!((line[0], line[2]), (532.0, 533.0));
+    }
+
+    #[test]
+    fn the_hairline_scales_points_by_interface_then_display_like_gpui() {
+        let (middle, line, last) = second_gap([346.0, 348.0, 302.0], (1.1, 1.25));
+        assert_eq!((middle[2], last[0]), (958.0, 960.0));
+        assert_eq!((line[0], line[2]), (958.0, 959.0));
     }
 
     #[test]
