@@ -107,6 +107,7 @@ impl Shared {
     pub fn host(&self) -> EnvHost {
         EnvHost {
             env: Arc::clone(&self.env),
+            journal: Arc::clone(&self.journal),
         }
     }
 

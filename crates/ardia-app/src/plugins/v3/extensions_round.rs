@@ -45,7 +45,7 @@ pub fn in_crx_store(loaded: &str, id: &str) -> bool {
         .any(|pair| pair[0] == "Extensions" && pair[1] == id)
 }
 
-fn installed_id(reply: &Value) -> Result<String, String> {
+pub(super) fn installed_id(reply: &Value) -> Result<String, String> {
     if reply.get("canceled").and_then(Value::as_bool) == Some(true) {
         return Err("the install was canceled".into());
     }
@@ -184,12 +184,14 @@ impl<'a> Round<'a> {
         let args = json!({ "path": path_text(&wanted.path) });
         match self
             .host
-            .call(profile, service, args)
+            .call_pending(profile, service, args, &slot)
             .and_then(|reply| installed_id(&reply))
         {
             Ok(id) => Ok((slot, id)),
             Err(problem) => {
-                self.settle(&slot);
+                if problem != super::lane::TIMED_OUT {
+                    self.settle(&slot);
+                }
                 Err(problem)
             }
         }

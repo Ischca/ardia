@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::crx;
 use super::extensions_round::{Round, under};
-use super::staging::{self, Journal, Owned, valid_extension_id};
+use super::staging::{self, Journal, Owned, Pending, valid_extension_id};
 
 pub const LIST: &str = "ac_extensions_list";
 pub const INSTALL: &str = "ac_extensions_install";
@@ -20,6 +20,17 @@ pub trait ExtensionHost: Send + Sync {
     fn profiles(&self) -> Vec<String>;
 
     fn call(&self, profile: &str, service: &str, args: Value) -> Result<Value, String>;
+
+    fn call_pending(
+        &self,
+        profile: &str,
+        service: &str,
+        args: Value,
+        slot: &Pending,
+    ) -> Result<Value, String> {
+        let _ = slot;
+        self.call(profile, service, args)
+    }
 }
 
 pub fn reload_args(id: &str, path: &str) -> Value {

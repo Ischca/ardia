@@ -246,7 +246,86 @@ fn an_older_journal_with_landed_crx_still_proves_ownership() {
         )],
     );
     let journal = parking_lot::Mutex::new(loaded);
+    let suspensions = parking_lot::Mutex::new(super::suspension::Suspensions::in_memory());
+    let problems = super::suspension::suspend(engine.as_ref(), &journal, &suspensions);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(suspensions.lock().held().len(), 1);
     super::extensions::remove_all(engine.as_ref(), &journal, data.path(), "p");
     assert!(engine.ids("Default").is_empty());
     assert!(journal.lock().pending().is_empty());
+}
+
+#[test]
+fn a_late_install_reply_after_timeout_marks_the_pending_record_landed() {
+    struct DelayedEnv {
+        callback: parking_lot::Mutex<Option<super::env::Done>>,
+    }
+    impl super::env::V3Env for DelayedEnv {
+        fn state(&self) -> Option<std::sync::Arc<ardia_state::BrowserState>> {
+            None
+        }
+        fn watch(&self, _changed: super::env::Watcher) -> Option<super::env::Guard> {
+            None
+        }
+        fn dispatch(
+            &self,
+            _action: ardia_state::Action,
+        ) -> Result<Option<ardia_state::TabId>, String> {
+            Ok(None)
+        }
+        fn control(&self, _method: &str, _params: serde_json::Value, done: super::env::Done) {
+            done(Ok(serde_json::Value::Null));
+        }
+        fn devtools(&self, _op: super::env::DevtoolsOp, done: super::env::Done) {
+            done(Ok(serde_json::Value::Null));
+        }
+        fn changed(&self) {}
+        fn toast(&self, _title: &str, _message: &str) {}
+        fn engine_call(
+            &self,
+            _profile: &str,
+            _service: &str,
+            _args: serde_json::Value,
+            done: super::env::Done,
+        ) {
+            *self.callback.lock() = Some(done);
+        }
+    }
+    let env = std::sync::Arc::new(DelayedEnv {
+        callback: parking_lot::Mutex::new(None),
+    });
+    let journal =
+        std::sync::Arc::new(parking_lot::Mutex::new(super::journal::Journal::in_memory()));
+    let id = "b".repeat(32);
+    let slot = super::journal::Pending {
+        plugin: "p".into(),
+        name: "tool".into(),
+        profile: "Default".into(),
+        expected_id: Some(id.clone()),
+        path: "/tmp/tool.crx".into(),
+        crx: true,
+        discard: false,
+        landed: false,
+        since_ms: super::extensions_round::now_ms(),
+    };
+    journal.lock().begin(slot.clone()).unwrap();
+    let host = super::lane::EnvHost {
+        env: env.clone(),
+        journal: std::sync::Arc::clone(&journal),
+    };
+    let timed_out = host.call_pending_within(
+        "Default",
+        super::extensions::INSTALL_CRX,
+        serde_json::json!({ "path": "/tmp/tool.crx" }),
+        &slot,
+        std::time::Duration::from_millis(10),
+    );
+    assert_eq!(timed_out, Err(super::lane::TIMED_OUT.to_owned()));
+    assert!(!journal.lock().pending()[0].landed);
+    let done = env.callback.lock().take().unwrap();
+    done(Ok(serde_json::json!({ "id": id })));
+    let pending = journal.lock().pending().to_vec();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].landed);
+    assert_eq!(pending[0].expected_id.as_deref(), Some(id.as_str()));
 }

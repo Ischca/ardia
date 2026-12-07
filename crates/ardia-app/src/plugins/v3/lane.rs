@@ -8,6 +8,8 @@ use serde_json::Value;
 
 use super::env::V3Env;
 use super::extensions::ExtensionHost;
+use super::extensions_round::installed_id;
+use super::journal::{Journal, Pending as JournalPending};
 
 pub type Job = Box<dyn FnOnce() + Send>;
 
@@ -102,6 +104,62 @@ pub const TIMED_OUT: &str = "the engine didn't answer in time";
 
 pub struct EnvHost {
     pub env: Arc<dyn V3Env>,
+    pub journal: Arc<Mutex<Journal>>,
+}
+
+impl EnvHost {
+    pub(super) fn call_pending_within(
+        &self,
+        profile: &str,
+        service: &str,
+        args: Value,
+        slot: &JournalPending,
+        wait: Duration,
+    ) -> Result<Value, String> {
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        let waiting = Arc::new(Mutex::new(Some(reply)));
+        let late_waiting = Arc::clone(&waiting);
+        let journal = Arc::clone(&self.journal);
+        let slot = slot.clone();
+        self.env.engine_call(
+            profile,
+            service,
+            args,
+            Box::new(move |outcome| {
+                if let Some(reply) = late_waiting.lock().take() {
+                    let _ = reply.send(outcome);
+                    return;
+                }
+                let landed = outcome.ok().and_then(|reply| installed_id(&reply).ok());
+                let mut journal = journal.lock();
+                match landed {
+                    Some(id) => {
+                        let confirmed = JournalPending {
+                            expected_id: Some(id),
+                            landed: true,
+                            ..slot.clone()
+                        };
+                        let _ = journal.swap_pending(&slot, confirmed);
+                    }
+                    None => {
+                        let _ = journal.settle(|known| !known.same_slot(&slot));
+                    }
+                }
+            }),
+        );
+        match answer.recv_timeout(wait) {
+            Ok(outcome) => outcome,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if waiting.lock().take().is_none()
+                    && let Ok(outcome) = answer.try_recv()
+                {
+                    return outcome;
+                }
+                Err(TIMED_OUT.into())
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(DROPPED.into()),
+        }
+    }
 }
 
 impl ExtensionHost for EnvHost {
@@ -124,5 +182,15 @@ impl ExtensionHost for EnvHost {
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(TIMED_OUT.into()),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(DROPPED.into()),
         }
+    }
+
+    fn call_pending(
+        &self,
+        profile: &str,
+        service: &str,
+        args: Value,
+        slot: &JournalPending,
+    ) -> Result<Value, String> {
+        self.call_pending_within(profile, service, args, slot, ENGINE_WAIT)
     }
 }
