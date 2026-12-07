@@ -449,7 +449,21 @@ impl WheelBurst {
         streaming
     }
 
+    pub fn keep_holding(&mut self, now: Instant) {
+        self.holding(now);
+    }
+
     pub fn read(&mut self, delta: f32, threshold: f32, now: Instant) -> Option<i32> {
+        self.read_toward(delta, threshold, now, |_| true)
+    }
+
+    pub fn read_toward(
+        &mut self,
+        delta: f32,
+        threshold: f32,
+        now: Instant,
+        accept: impl FnOnce(i32) -> bool,
+    ) -> Option<i32> {
         if self.holding(now) {
             return None;
         }
@@ -473,13 +487,25 @@ impl WheelBurst {
         let step = if self.sum > 0.0 { -1 } else { 1 };
         self.sum = 0.0;
         self.trigger = Some(now);
+        if !accept(step) {
+            return None;
+        }
         self.held = self.hold_until_quiet.is_some();
         Some(step)
     }
 
     pub fn read_line(&mut self, delta: f32, now: Instant) -> Option<i32> {
+        self.read_line_toward(delta, now, |_| true)
+    }
+
+    pub fn read_line_toward(
+        &mut self,
+        delta: f32,
+        now: Instant,
+        accept: impl FnOnce(i32) -> bool,
+    ) -> Option<i32> {
         self.sum = 0.0;
-        self.read(delta, 0.0, now)
+        self.read_toward(delta, 0.0, now, accept)
     }
 
     pub fn cooling(&self, now: Instant) -> bool {
