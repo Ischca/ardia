@@ -36,6 +36,9 @@ mod safe;
 
 pub use safe::Inspected;
 
+#[path = "manager_catalog.rs"]
+mod catalog;
+
 pub use ops::theme_info;
 
 pub struct ManagerConfig {
@@ -84,6 +87,7 @@ pub struct Manager {
     safe_mode_wish: Mutex<Option<super::safe_mode::SafeModeWish>>,
     reload_times: Mutex<BTreeMap<String, f64>>,
     hot: Mutex<Option<Arc<super::hot_reload::HotReloader>>>,
+    programs: Arc<super::programs::Linker>,
 }
 
 struct WorkGuard(Arc<Manager>);
@@ -110,6 +114,10 @@ impl Manager {
         };
         let pillar_shared =
             pillars::Shared::new(&config.data_dir, Arc::clone(&env), config.persist_grants);
+        let programs = Arc::new(super::programs::Linker::new(
+            &config.data_dir,
+            config.isolated,
+        ));
         Arc::new(Manager {
             config,
             env,
@@ -128,6 +136,7 @@ impl Manager {
             safe_mode_wish: Mutex::new(None),
             reload_times: Mutex::new(BTreeMap::new()),
             hot: Mutex::new(None),
+            programs,
         })
     }
 
@@ -397,7 +406,8 @@ impl Manager {
         } else {
             None
         };
-        let modules = host::modules(&ctx, pillars.as_ref());
+        let mut modules = host::modules(&ctx, pillars.as_ref());
+        modules.extend(self.programs_module(&ctx));
         let widgets = plugin_widgets(&WidgetPolicy {
             tab_viewport: effective.tab_viewport,
             webview_origins: if effective.webview_origins {
@@ -493,6 +503,7 @@ impl Manager {
             pillars.start();
         }
         self.refresh_hot();
+        self.link_programs(id);
         telemetry::note(Event::Enabled);
         telemetry::took(Timing::Enable, started.elapsed());
         Ok(())

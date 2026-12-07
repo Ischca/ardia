@@ -75,6 +75,7 @@ impl Manager {
 
     pub(super) fn disable_locked(&self, id: &str) -> bool {
         let stopped = self.stop_locked(id, true);
+        self.unlink_programs(id, false);
         if !stopped {
             self.retire_leftovers(id);
         }
