@@ -487,7 +487,60 @@ void TestLiveGeometryRefreshAndClassicScrollbars() {
   wc.view.copy_handler = nullptr;
 
   refresh_calls = 0;
+  live_present = true;
+  live_box = gfx::RectF(10, 150, 80, 30);
+  content::RenderFrameHost ad_frame;
+  ad_frame.primary_main = false;
+  ad_frame.token = "AD-IFRAME";
+  int churn_budget = 1;
+  ardia::g_refresh_geometry =
+      [&](content::WebContents* contents,
+          const ardia::ScreenshotOptions& opts)
+      -> base::expected<ardia::RefreshedScreenshotGeometry, std::string> {
+    ++refresh_calls;
+    if (churn_budget > 0) {
+      --churn_budget;
+      contents->NotifyRenderFrameCreated(&ad_frame);
+      contents->NotifyRenderFrameDeleted(&ad_frame);
+    }
+    ardia::RefreshedScreenshotGeometry geo;
+    geo.main_nav_seq = ardia::RefStore::MainNavSeqOf(contents);
+    geo.viewport = gfx::SizeF(1265.0f, 705.0f);
+    if (!opts.ref.empty()) geo.ref_box = live_box;
+    if (opts.marks) {
+      ardia::PageSnapshotItem moved;
+      moved.ref = "e1";
+      moved.interactive = true;
+      moved.box = live_box;
+      moved.visible = live_box;
+      geo.som_items.push_back(moved);
+    }
+    return geo;
+  };
+  ardia::ScreenshotOptions churn_once_opts;
+  churn_once_opts.marks = true;
+  churn_once_opts.format = ardia::ScreenshotFormat::kPng;
+  auto churn_once_res = run_capture(std::move(churn_once_opts));
+  CHECK(churn_once_res.has_value());
+  CHECK(refresh_calls == 2);
+
+  refresh_calls = 0;
+  churn_budget = 3;
+  ardia::ScreenshotOptions churn_twice_opts;
+  churn_twice_opts.marks = true;
+  churn_twice_opts.format = ardia::ScreenshotFormat::kPng;
+  auto churn_twice_res = run_capture(std::move(churn_twice_opts));
+  CHECK(!churn_twice_res.has_value());
+  CHECK(refresh_calls == 2);
+
+  refresh_calls = 0;
   live_present = false;
+  ardia::g_refresh_geometry =
+      [&](content::WebContents*, const ardia::ScreenshotOptions&)
+      -> base::expected<ardia::RefreshedScreenshotGeometry, std::string> {
+    ++refresh_calls;
+    return base::unexpected("unknown or stale ref; take a new snapshot");
+  };
   ardia::ScreenshotOptions gone_opts;
   gone_opts.ref = "e1";
   auto gone_res = run_capture(std::move(gone_opts));

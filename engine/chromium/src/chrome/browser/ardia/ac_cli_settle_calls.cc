@@ -26,8 +26,7 @@ SettleRequests::SettleRequests() = default;
 SettleRequests::~SettleRequests() = default;
 
 bool SettleRequests::Attach(const std::string& parent,
-                            const std::string& child,
-                            const std::string& target_id) {
+                            const std::string& child) {
   if (child.empty() || (!parent.empty() && !parents_.contains(parent))) {
     return false;
   }
@@ -35,50 +34,7 @@ bool SettleRequests::Attach(const std::string& parent,
     return false;
   }
   parents_[child] = parent;
-  if (!target_id.empty()) {
-    targets_[child] = target_id;
-  }
   return true;
-}
-
-std::string SettleRequests::ExternalKey(const std::string& session,
-                                        const std::string& request) const {
-  if (session.empty()) {
-    return request;
-  }
-  auto target = targets_.find(session);
-  if (target == targets_.end() || target->second.empty()) {
-    return std::string();
-  }
-  return "target:" + target->second + ":" + request;
-}
-
-std::string SettleRequests::CanonicalKey(const std::string& session,
-                                         const std::string& request) const {
-  if (session.empty()) {
-    return request;
-  }
-  const std::string ext = ExternalKey(session, request);
-  if (!ext.empty()) {
-    return ext;
-  }
-  return "session:" + session + ":" + request;
-}
-
-void SettleRequests::MarkCompleted(const std::string& key) {
-  if (key.empty() || !completed_.insert(key).second) {
-    return;
-  }
-  completed_order_.push_back(key);
-  if (completed_order_.size() > kMaxSettleCompleted) {
-    completed_.erase(completed_order_.front());
-    completed_order_.pop_front();
-  }
-}
-
-bool SettleRequests::WasCompleted(const std::string& session,
-                                  const std::string& request) const {
-  return completed_.contains(CanonicalKey(session, request));
 }
 
 size_t SettleRequests::Detach(const std::string& session) {
@@ -97,37 +53,11 @@ size_t SettleRequests::Detach(const std::string& session) {
     }
     parents_.erase(current);
     purged += setup_pending_.erase(current);
-    auto target = targets_.find(current);
-    if (target != targets_.end()) {
-      const std::string prefix = "target:" + target->second + ":";
-      auto root = by_session_.find(std::string());
-      if (root != by_session_.end()) {
-        for (auto it = root->second.begin(); it != root->second.end();) {
-          if (it->first.starts_with(prefix)) {
-            MarkCompleted(it->first);
-            it = root->second.erase(it);
-            --size_;
-            ++purged;
-          } else {
-            ++it;
-          }
-        }
-        if (root->second.empty()) {
-          by_session_.erase(root);
-        }
-      }
-    }
     auto requests = by_session_.find(current);
     if (requests != by_session_.end()) {
-      for (const auto& [req, _] : requests->second) {
-        MarkCompleted(CanonicalKey(current, req));
-      }
       purged += requests->second.size();
       size_ -= requests->second.size();
       by_session_.erase(requests);
-    }
-    if (target != targets_.end()) {
-      targets_.erase(target);
     }
   }
   return purged;
@@ -139,27 +69,17 @@ bool SettleRequests::Add(const std::string& session,
   if (!session.empty() && !parents_.contains(session)) {
     return false;
   }
-  if (Contains(session, request) || WasCompleted(session, request)) {
+  auto& requests = by_session_[session];
+  if (requests.contains(request)) {
     return false;
   }
   if (size_ >= kMaxSettleRequests) {
     overflowed_ = true;
     return false;
   }
-  by_session_[session][request] = now;
+  requests[request] = now;
   ++size_;
   return true;
-}
-
-size_t SettleRequests::Seed(
-    const std::map<std::string, base::TimeTicks>& initial) {
-  size_t added = 0;
-  for (const auto& [request, since] : initial) {
-    if (Add(std::string(), request, since)) {
-      ++added;
-    }
-  }
-  return added;
 }
 
 void SettleRequests::SetupStarted(const std::string& session, int steps) {
@@ -183,78 +103,20 @@ bool SettleRequests::SetupAnswered(const std::string& session,
 bool SettleRequests::Contains(const std::string& session,
                               const std::string& request) const {
   auto requests = by_session_.find(session);
-  if (requests != by_session_.end() && requests->second.contains(request)) {
-    return true;
-  }
-  if (!session.empty()) {
-    const std::string ext = ExternalKey(session, request);
-    if (!ext.empty()) {
-      auto root = by_session_.find(std::string());
-      if (root != by_session_.end() && root->second.contains(ext)) {
-        return true;
-      }
-    }
-    return false;
-  }
-  if (request.starts_with("target:")) {
-    for (const auto& [child, tid] : targets_) {
-      const std::string prefix = "target:" + tid + ":";
-      if (request.starts_with(prefix)) {
-        auto child_reqs = by_session_.find(child);
-        if (child_reqs != by_session_.end() &&
-            child_reqs->second.contains(request.substr(prefix.size()))) {
-          return true;
-        }
-      }
-    }
-  }
-  return false;
+  return requests != by_session_.end() && requests->second.contains(request);
 }
 
 bool SettleRequests::Finish(const std::string& session,
                             const std::string& request) {
   auto requests = by_session_.find(session);
-  if (requests != by_session_.end() && requests->second.erase(request)) {
-    --size_;
-    if (requests->second.empty()) {
-      by_session_.erase(requests);
-    }
-    MarkCompleted(CanonicalKey(session, request));
-    return true;
-  }
-  if (!session.empty()) {
-    const std::string ext = ExternalKey(session, request);
-    if (!ext.empty()) {
-      auto root = by_session_.find(std::string());
-      if (root != by_session_.end() && root->second.erase(ext)) {
-        --size_;
-        if (root->second.empty()) {
-          by_session_.erase(root);
-        }
-        MarkCompleted(ext);
-        return true;
-      }
-    }
+  if (requests == by_session_.end() || !requests->second.erase(request)) {
     return false;
   }
-  if (request.starts_with("target:")) {
-    for (const auto& [child, tid] : targets_) {
-      const std::string prefix = "target:" + tid + ":";
-      if (request.starts_with(prefix)) {
-        auto child_reqs = by_session_.find(child);
-        if (child_reqs != by_session_.end() &&
-            child_reqs->second.erase(request.substr(prefix.size()))) {
-          --size_;
-          if (child_reqs->second.empty()) {
-            by_session_.erase(child_reqs);
-          }
-          MarkCompleted(request);
-          return true;
-        }
-      }
-    }
+  --size_;
+  if (requests->second.empty()) {
+    by_session_.erase(requests);
   }
-  return false;
+  return true;
 }
 
 int SettleRequests::Count(base::TimeDelta long_request,
@@ -294,9 +156,7 @@ bool AttachSettleChild(CdpSession* cdp,
   const std::string* child = params.FindString("sessionId");
   const base::DictValue* info = params.FindDict("targetInfo");
   const std::string* type = info ? info->FindString("type") : nullptr;
-  const std::string* target_id = info ? info->FindString("targetId") : nullptr;
-  if (child && type && *type == "iframe" &&
-      requests.Attach(session, *child, target_id ? *target_id : std::string())) {
+  if (child && type && *type == "iframe" && requests.Attach(session, *child)) {
     requests.SetupStarted(*child, 2);
     const auto report = [](SettleStepDone done, std::string session,
                            CdpResult result) {

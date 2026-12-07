@@ -48,7 +48,7 @@ struct TabOpArgs {
   int modifiers = 0;
   bool allow_file_pages = true;
   bool geometry_only = false;
-  base::RepeatingClosure on_input_dispatched;
+  base::RepeatingCallback<void(bool)> on_input_dispatched;
 };
 
 void StartTabOp(content::WebContents* contents, TabOpArgs args, Reply out);

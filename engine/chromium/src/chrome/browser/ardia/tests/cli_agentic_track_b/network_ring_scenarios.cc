@@ -30,6 +30,7 @@
 #include "chrome/browser/ardia/ac_cli_tab_ops.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/devtools/devtools_availability_checker.h"
+#include "cli_policy_shim.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "net/base/net_errors.h"

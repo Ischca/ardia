@@ -337,6 +337,25 @@ void TestPageDeltaCacheAndFinalizeTabSnapshot() {
   CHECK(delta.FindList("changed") && delta.FindList("changed")->size() == 1);
   CHECK(delta.FindList("refs") == nullptr);
 
+  content::RenderFrameHost sub_old;
+  sub_old.primary_main = false;
+  sub_old.token = "SUB-OLD";
+  content::RenderFrameHost sub_new;
+  sub_new.primary_main = false;
+  sub_new.token = "SUB-NEW";
+  content::NavigationHandle sub_nav;
+  sub_nav.same_doc = false;
+  sub_nav.committed = true;
+  sub_nav.primary_main = false;
+  sub_nav.frame = &sub_new;
+  wc.NotifyDidFinishNavigation(&sub_nav);
+  wc.NotifyRenderFrameHostChanged(&sub_old, &sub_new);
+  CHECK(ardia::RefStore::MainNavSeqOf(&wc) == 1);
+  base::DictValue after_sub = ardia::FinalizeTabSnapshot(
+      &wc, m2, refs_store, occluded, render, gen1, true, 65536);
+  CHECK(!after_sub.FindBool("fullRequired").value_or(true));
+  CHECK(after_sub.FindList("changed") && after_sub.FindList("changed")->size() == 1);
+
   content::NavigationHandle nav;
   nav.same_doc = false;
   nav.committed = true;
@@ -420,6 +439,11 @@ void TestPageDeltaCacheAndFinalizeTabSnapshot() {
   const uint64_t ab_gen =
       static_cast<uint64_t>(ab_full.FindDouble("snapshotGen").value_or(0));
 
+  const auto* ab_refs = ab_full.FindList("refs");
+  CHECK(ab_refs && ab_refs->size() == 2);
+  const std::string ref_a = *(*ab_refs)[0].GetDict().FindString("ref");
+  const std::string ref_b = *(*ab_refs)[1].GetDict().FindString("ref");
+
   auto m_acb = MakeModel(
       "MAIN-A",
       {MakeItem(21, 0, "button", "A", gfx::RectF(10, 10, 80, 30)),
@@ -427,8 +451,23 @@ void TestPageDeltaCacheAndFinalizeTabSnapshot() {
        MakeItem(22, 0, "button", "B", gfx::RectF(10, 50, 80, 30))});
   base::DictValue acb_delta = ardia::FinalizeTabSnapshot(
       &wc, m_acb, refs_store, occluded, render, ab_gen, true, 65536);
-  CHECK(acb_delta.FindBool("fullRequired").value_or(false));
-  CHECK(*acb_delta.FindString("reason") == "reordered");
+  CHECK(!acb_delta.FindBool("fullRequired").value_or(true));
+  const auto* acb_added = acb_delta.FindList("added");
+  CHECK(acb_added && acb_added->size() == 1);
+  CHECK(*(*acb_added)[0].GetDict().FindString("after") == ref_a);
+
+  auto m_cab = MakeModel(
+      "MAIN-A",
+      {MakeItem(25, 0, "button", "Toast", gfx::RectF(10, 0, 80, 20)),
+       MakeItem(21, 0, "button", "A", gfx::RectF(10, 10, 80, 30)),
+       MakeItem(22, 0, "button", "B", gfx::RectF(10, 50, 80, 30))});
+  base::DictValue cab_delta = ardia::FinalizeTabSnapshot(
+      &wc, m_cab, refs_store, occluded, render, ab_gen, true, 65536);
+  CHECK(!cab_delta.FindBool("fullRequired").value_or(true));
+  const auto* cab_added = cab_delta.FindList("added");
+  CHECK(cab_added && cab_added->size() == 1);
+  const base::Value* cab_after = (*cab_added)[0].GetDict().Find("after");
+  CHECK(cab_after && cab_after->type() == base::Value::Type::NONE);
 
   auto m_abc = MakeModel(
       "MAIN-A",
@@ -438,7 +477,9 @@ void TestPageDeltaCacheAndFinalizeTabSnapshot() {
   base::DictValue abc_delta = ardia::FinalizeTabSnapshot(
       &wc, m_abc, refs_store, occluded, render, ab_gen, true, 65536);
   CHECK(!abc_delta.FindBool("fullRequired").value_or(true));
-  CHECK(abc_delta.FindList("added") && abc_delta.FindList("added")->size() == 1);
+  const auto* abc_added = abc_delta.FindList("added");
+  CHECK(abc_added && abc_added->size() == 1);
+  CHECK(*(*abc_added)[0].GetDict().FindString("after") == ref_b);
 
   auto m_trunc = m_ab;
   m_trunc.items_truncated = true;

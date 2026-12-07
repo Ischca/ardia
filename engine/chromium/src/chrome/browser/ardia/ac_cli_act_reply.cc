@@ -176,9 +176,10 @@ ActDialog ParseActDialog(content::WebContents* contents,
   return dialog;
 }
 
-TabOpArgs BuildActClickArgs(const ActArgs& args,
-                            bool final_action,
-                            base::RepeatingClosure on_input_dispatched) {
+TabOpArgs BuildActClickArgs(
+    const ActArgs& args,
+    bool final_action,
+    base::RepeatingCallback<void(bool)> on_input_dispatched) {
   TabOpArgs click;
   click.kind = TabOpKind::kClick;
   click.owner = args.owner;
@@ -191,91 +192,6 @@ TabOpArgs BuildActClickArgs(const ActArgs& args,
   click.allow_file_pages = args.allow_file_pages;
   click.on_input_dispatched = std::move(on_input_dispatched);
   return click;
-}
-
-base::DictValue ActAutoAttachParams() {
-  return base::DictValue()
-      .Set("autoAttach", true)
-      .Set("waitForDebuggerOnStart", false)
-      .Set("flatten", true)
-      .Set("filter",
-           base::ListValue().Append(
-               base::DictValue().Set("type", "iframe").Set("exclude", false)));
-}
-
-std::string ActRequestKey(
-    const std::string& session,
-    const std::map<std::string, std::string>& child_targets,
-    const std::string& id) {
-  if (session.empty()) {
-    return id;
-  }
-  auto it = child_targets.find(session);
-  if (it != child_targets.end() && !it->second.empty()) {
-    return "target:" + it->second + ":" + id;
-  }
-  return "oopif:" + session + ":" + id;
-}
-
-bool TrackActRequestStart(
-    const base::DictValue& params,
-    const std::string& session,
-    const std::map<std::string, std::string>& child_targets,
-    std::map<std::string, base::TimeTicks>* in_flight,
-    int* seen,
-    const base::RepeatingCallback<void(const std::string&, base::TimeTicks)>&
-        start_cb) {
-  const std::string* type = params.FindString("type");
-  if (type && (*type == "EventSource" || *type == "WebSocket")) {
-    return false;
-  }
-  if (!session.empty() && !child_targets.contains(session)) {
-    return false;
-  }
-  const std::string* id = params.FindString("requestId");
-  if (!id || id->empty()) {
-    return false;
-  }
-  const std::string key = ActRequestKey(session, child_targets, *id);
-  if (in_flight->contains(key) || in_flight->size() >= 256) {
-    return false;
-  }
-  const base::TimeTicks now = base::TimeTicks::Now();
-  in_flight->emplace(key, now);
-  ++*seen;
-  if (start_cb) {
-    start_cb.Run(key, now);
-  }
-  return true;
-}
-
-bool HandleActTargetDetach(
-    const base::DictValue& params,
-    std::map<std::string, std::string>* child_targets,
-    std::map<std::string, base::TimeTicks>* in_flight,
-    const base::RepeatingCallback<void(const std::string&)>& finish_cb) {
-  const std::string* child = params.FindString("sessionId");
-  if (!child) {
-    return false;
-  }
-  auto entry = child_targets->find(*child);
-  if (entry == child_targets->end()) {
-    return false;
-  }
-  const std::string prefix = !entry->second.empty()
-                                 ? ("target:" + entry->second + ":")
-                                 : ("oopif:" + *child + ":");
-  child_targets->erase(entry);
-  for (auto it = in_flight->begin(); it != in_flight->end();) {
-    if (it->first.starts_with(prefix)) {
-      std::string key = it->first;
-      it = in_flight->erase(it);
-      if (finish_cb) finish_cb.Run(key);
-    } else {
-      ++it;
-    }
-  }
-  return true;
 }
 
 TabOpArgs BuildActPageDeltaArgs(const ActArgs& args,
@@ -301,7 +217,12 @@ std::deque<base::DictValue> BuildActClearKeys() {
   const int select_all_mod = 2;
 #endif
   std::deque<base::DictValue> keys;
-  keys.push_back(KeyEventParams("rawKeyDown", "a", "KeyA", select_all_mod));
+  base::DictValue select_down =
+      KeyEventParams("rawKeyDown", "a", "KeyA", select_all_mod);
+#if BUILDFLAG(IS_MAC)
+  select_down.Set("commands", base::ListValue().Append("selectAll"));
+#endif
+  keys.push_back(std::move(select_down));
   keys.push_back(KeyEventParams("keyUp", "a", "KeyA", select_all_mod));
   keys.push_back(KeyEventParams("rawKeyDown", "Backspace", "Backspace", 0));
   keys.push_back(KeyEventParams("keyUp", "Backspace", "Backspace", 0));
@@ -318,57 +239,6 @@ std::deque<base::DictValue> BuildActPressKeys(std::string_view key,
   }
   keys.push_back(KeyEventParams("keyUp", key, code, modifiers));
   return keys;
-}
-
-int CountActInflight(const std::map<std::string, base::TimeTicks>& inflight,
-                     base::TimeDelta long_request,
-                     int* long_lived,
-                     std::optional<base::TimeTicks>* next_expiry) {
-  const base::TimeTicks now = base::TimeTicks::Now();
-  int counted = 0;
-  *long_lived = 0;
-  for (const auto& [key, since] : inflight) {
-    if (now - since >= long_request) {
-      ++*long_lived;
-    } else {
-      ++counted;
-      if (next_expiry) {
-        const base::TimeTicks expiry = since + long_request;
-        if (!*next_expiry || expiry < **next_expiry) {
-          *next_expiry = expiry;
-        }
-      }
-    }
-  }
-  return counted;
-}
-
-base::DictValue BuildActTimeoutSettle(int64_t waited_ms,
-                                      int inflight,
-                                      int long_lived,
-                                      int requests_seen,
-                                      bool allow_file_pages) {
-  base::DictValue out;
-  out.Set("settled", false);
-  out.Set("timedOut", true);
-  out.Set("waitingOn", "network");
-  out.Set("waitedMs", static_cast<double>(waited_ms));
-  out.Set("navigations", base::DictValue().Set("pending", 0).Set("seen", 0));
-  out.Set("network", base::DictValue()
-                         .Set("inflight", inflight)
-                         .Set("longLived", long_lived)
-                         .Set("seen", requests_seen)
-                         .Set("tracked", true)
-                         .Set("eventsDropped", 0.0));
-  out.Set("idle", "pending");
-  out.Set("frame", "pending");
-  out.Set("loops", 0);
-  out.Set("idleMs", 0.0);
-  out.Set("frameMs", 0.0);
-  if (!allow_file_pages) {
-    out.Set("allowFilePages", false);
-  }
-  return out;
 }
 
 base::expected<base::DictValue, std::string> BuildFinalActOutcome(

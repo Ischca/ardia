@@ -14,6 +14,7 @@
 #include "chrome/browser/ardia/ac_cli_ops.h"
 #include "chrome/browser/ardia/ac_cli_tab_ops.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "url/gurl.h"
 
@@ -36,18 +37,16 @@ bool SameSize(const gfx::SizeF& a, const gfx::SizeF& b) {
          std::round(a.height()) == std::round(b.height());
 }
 
-bool OrderMatchesForAppendDelta(const PageSnapshotRecord& prev,
-                                const PageSnapshotRecord& curr) {
+bool SurvivingOrderMatches(const PageSnapshotRecord& prev,
+                           const PageSnapshotRecord& curr) {
   size_t last_prev = 0;
   bool have_surviving = false;
-  bool saw_added = false;
   for (const PageSnapshotItem& item : curr.items) {
     auto found = prev.by_ref.find(item.ref);
     if (found == prev.by_ref.end()) {
-      saw_added = true;
       continue;
     }
-    if (saw_added || (have_surviving && found->second <= last_prev)) {
+    if (have_surviving && found->second <= last_prev) {
       return false;
     }
     last_prev = found->second;
@@ -445,7 +444,7 @@ base::DictValue PageDeltaHistory::BuildDelta(
       baseline->max_text != current.max_text) {
     return FullRequiredDelta(current, since_gen, "options_changed");
   }
-  if (!OrderMatchesForAppendDelta(*baseline, current)) {
+  if (!SurvivingOrderMatches(*baseline, current)) {
     return FullRequiredDelta(current, since_gen, "reordered");
   }
 
@@ -453,15 +452,23 @@ base::DictValue PageDeltaHistory::BuildDelta(
   base::ListValue removed;
   base::ListValue changed;
 
+  std::string last_surviving;
   for (const PageSnapshotItem& item : current.items) {
     auto found = baseline->by_ref.find(item.ref);
     if (found == baseline->by_ref.end()) {
       if (added.size() + changed.size() >= kMaxPageDeltaEntries) {
         return FullRequiredDelta(current, since_gen, "oversized");
       }
-      added.Append(SerializeSnapshotItem(item));
+      base::DictValue row = SerializeSnapshotItem(item);
+      if (last_surviving.empty()) {
+        row.Set("after", base::Value());
+      } else {
+        row.Set("after", last_surviving);
+      }
+      added.Append(std::move(row));
       continue;
     }
+    last_surviving = item.ref;
     const PageSnapshotItem& prev = baseline->items[found->second];
     if (std::optional<base::DictValue> diff = DiffItem(prev, item)) {
       if (added.size() + changed.size() >= kMaxPageDeltaEntries) {
@@ -569,7 +576,8 @@ std::vector<PageSnapshotItem> PageDeltaCache::LatestVisibleInteractiveOf(
 
 void PageDeltaCache::DidFinishNavigation(
     content::NavigationHandle* navigation) {
-  if (navigation->HasCommitted() && !navigation->IsSameDocument()) {
+  if (navigation->HasCommitted() && !navigation->IsSameDocument() &&
+      navigation->IsInPrimaryMainFrame()) {
     Invalidate();
   }
 }
@@ -578,9 +586,13 @@ void PageDeltaCache::PrimaryPageChanged(content::Page&) {
   Invalidate();
 }
 
-void PageDeltaCache::RenderFrameHostChanged(content::RenderFrameHost*,
-                                            content::RenderFrameHost*) {
-  Invalidate();
+void PageDeltaCache::RenderFrameHostChanged(
+    content::RenderFrameHost* old_host,
+    content::RenderFrameHost* new_host) {
+  if ((old_host && old_host->IsInPrimaryMainFrame()) ||
+      (new_host && new_host->IsInPrimaryMainFrame())) {
+    Invalidate();
+  }
 }
 
 WEB_CONTENTS_USER_DATA_KEY_IMPL(PageDeltaCache);

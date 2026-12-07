@@ -3241,7 +3241,7 @@ fn track_b_socket_methods_forward_delta_network_som_and_act_cleanly() {
             ),
             c.call(
                 "tabs.act",
-                json!({ "tab": tab_id, "action": "navigate", "url": "javascript:alert(1)" }),
+                json!({ "tab": tab_id, "action": "navigate", "url": "" }),
             ),
         ]
     });

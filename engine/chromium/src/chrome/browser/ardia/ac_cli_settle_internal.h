@@ -5,11 +5,9 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <map>
 #include <optional>
 #include <string>
-#include <unordered_set>
 
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
@@ -35,11 +33,8 @@ struct SettleArgs {
   bool idle = true;
   bool frame = true;
   bool allow_file_pages = true;
-  std::map<std::string, base::TimeTicks> initial_inflight;
-  base::RepeatingCallback<void(const std::string&, base::TimeTicks)>*
-      start_inflight_out = nullptr;
-  base::RepeatingCallback<void(const std::string&)>* finish_inflight_out =
-      nullptr;
+  base::OnceClosure on_armed;
+  base::OnceCallback<void(base::TimeDelta)>* release_out = nullptr;
 };
 
 struct SettleSummary {
@@ -64,7 +59,6 @@ struct SettleSummary {
 
 inline constexpr size_t kMaxSettleRequests = 1024;
 inline constexpr size_t kMaxSettleSessions = 32;
-inline constexpr size_t kMaxSettleCompleted = 4096;
 
 class SettleRequests {
  public:
@@ -73,17 +67,12 @@ class SettleRequests {
   SettleRequests& operator=(const SettleRequests&) = delete;
   ~SettleRequests();
 
-  bool Attach(const std::string& parent,
-              const std::string& child,
-              const std::string& target_id = std::string());
+  bool Attach(const std::string& parent, const std::string& child);
   size_t Detach(const std::string& session);
   bool Add(const std::string& session,
            const std::string& request,
            base::TimeTicks now);
-  size_t Seed(const std::map<std::string, base::TimeTicks>& initial);
   bool Contains(const std::string& session, const std::string& request) const;
-  bool WasCompleted(const std::string& session,
-                    const std::string& request) const;
   bool Tracks(const std::string& session) const {
     return session.empty() || parents_.contains(session);
   }
@@ -99,18 +88,9 @@ class SettleRequests {
   bool SetupPending() const { return !setup_pending_.empty(); }
 
  private:
-  std::string ExternalKey(const std::string& session,
-                          const std::string& request) const;
-  std::string CanonicalKey(const std::string& session,
-                           const std::string& request) const;
-  void MarkCompleted(const std::string& key);
-
   std::map<std::string, std::map<std::string, base::TimeTicks>> by_session_;
   std::map<std::string, std::string> parents_;
-  std::map<std::string, std::string> targets_;
   std::map<std::string, int> setup_pending_;
-  std::unordered_set<std::string> completed_;
-  std::deque<std::string> completed_order_;
   size_t size_ = 0;
   bool overflowed_ = false;
 };

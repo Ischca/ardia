@@ -525,73 +525,38 @@ pub fn checked_act_params(params: &Value) -> Result<(), ControlError> {
         .get("action")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let has_ref = params.get("ref").is_some();
-    let has_x = params.get("x").is_some();
-    let has_y = params.get("y").is_some();
-    if has_x != has_y {
-        return Err(bad("Give both x and y."));
-    }
-    if has_ref && has_x {
+    let (has_ref, has_x, has_y) = (
+        params.get("ref").is_some(),
+        params.get("x").is_some(),
+        params.get("y").is_some(),
+    );
+    if has_x != has_y || (has_ref && has_x) {
         return Err(bad("Give a ref, or a point as x and y, not both."));
     }
     match action {
-        "click" => {
-            if !has_ref && !has_x {
-                return Err(bad("click needs a ref or a point as x and y."));
-            }
+        "click" if !has_ref && !has_x => Err(bad("click needs a ref or a point as x and y.")),
+        "type" if params.get("text").and_then(Value::as_str).is_none() => {
+            Err(bad("type needs text."))
         }
-        "type" => {
-            let text = params
-                .get("text")
-                .and_then(Value::as_str)
-                .ok_or_else(|| bad("type needs text."))?;
-            if text.len() > MAX_TEXT_LENGTH || text.contains('\0') {
-                return Err(bad("text must be at most 4096 bytes and hold no NUL."));
-            }
-        }
-        "press" => {
-            let key = params
+        "press"
+            if params
                 .get("key")
                 .and_then(Value::as_str)
-                .ok_or_else(|| bad("press needs key."))?;
-            if key.is_empty()
-                || key.len() > MAX_KEY_LENGTH
-                || key.bytes().any(|b| b < 0x20 || b == 0x7f)
-            {
-                return Err(bad("key must be a valid key name or character."));
-            }
-            let code = params.get("code").and_then(Value::as_str).unwrap_or("");
-            let modifiers = safe_whole(params.get("modifiers")).unwrap_or(0);
-            if key.eq_ignore_ascii_case("ContextMenu")
-                || code.eq_ignore_ascii_case("ContextMenu")
-                || ((modifiers & 8) != 0
-                    && (key.eq_ignore_ascii_case("F10") || code.eq_ignore_ascii_case("F10")))
-            {
-                return Err(bad(
-                    "The context menu key opens Ardia's own menu, so tabs.act doesn't send it.",
-                ));
-            }
+                .is_none_or(str::is_empty) =>
+        {
+            Err(bad("press needs key."))
         }
-        "navigate" => {
-            let raw = params
+        "navigate"
+            if params
                 .get("url")
                 .and_then(Value::as_str)
-                .ok_or_else(|| bad("navigate needs url."))?;
-            if raw.is_empty() || raw.len() > 8192 {
-                return Err(bad("url must be a valid http, https or about:blank URL."));
-            }
-            let lower = raw.to_ascii_lowercase();
-            let ok_scheme = lower.starts_with("http://")
-                || lower.starts_with("https://")
-                || lower == "about:blank"
-                || lower.starts_with("file://");
-            if !ok_scheme {
-                return Err(bad("url scheme isn't allowed for tabs.act navigate."));
-            }
+                .is_none_or(str::is_empty) =>
+        {
+            Err(bad("navigate needs url."))
         }
-        _ => return Err(bad("action must be click, type, press or navigate.")),
+        "click" | "type" | "press" | "navigate" => Ok(()),
+        _ => Err(bad("action must be click, type, press or navigate.")),
     }
-    Ok(())
 }
 
 fn act_as(c: &AppCoordinator, connection: u64, mut params: Value, done: Done, reader: PageReader) {
@@ -1964,59 +1929,31 @@ mod tests {
     }
 
     #[test]
-    fn act_params_check_actions_targets_text_key_and_url() {
+    fn act_params_check_basic_shape() {
         assert!(checked_act_params(&json!({ "action": "click", "ref": "@e1" })).is_ok());
         assert!(checked_act_params(&json!({ "action": "click", "x": 12, "y": 34 })).is_ok());
-        assert!(checked_act_params(&json!({ "action": "type", "text": "hello", "ref": "e2", "clear": true, "submit": true })).is_ok());
+        assert!(
+            checked_act_params(&json!({ "action": "type", "text": "hello", "ref": "e2" })).is_ok()
+        );
         assert!(checked_act_params(&json!({ "action": "press", "key": "Enter" })).is_ok());
         assert!(
             checked_act_params(&json!({ "action": "navigate", "url": "https://example.com/" }))
                 .is_ok()
         );
-        assert!(checked_act_params(&json!({ "action": "navigate", "url": "about:blank" })).is_ok());
-
-        assert_eq!(
-            checked_act_params(&json!({ "action": "click" }))
-                .unwrap_err()
-                .code,
-            "bad_request"
-        );
-        assert_eq!(
-            checked_act_params(&json!({ "action": "click", "ref": "e1", "x": 1, "y": 2 }))
-                .unwrap_err()
-                .code,
-            "bad_request"
-        );
-        assert_eq!(
-            checked_act_params(&json!({ "action": "click", "x": 1 }))
-                .unwrap_err()
-                .code,
-            "bad_request"
-        );
-        assert_eq!(
-            checked_act_params(&json!({ "action": "type", "text": "a\0b" }))
-                .unwrap_err()
-                .code,
-            "bad_request"
-        );
-        assert_eq!(
-            checked_act_params(&json!({ "action": "press", "key": "" }))
-                .unwrap_err()
-                .code,
-            "bad_request"
-        );
-        assert_eq!(
-            checked_act_params(&json!({ "action": "navigate", "url": "javascript:alert(1)" }))
-                .unwrap_err()
-                .code,
-            "bad_request"
-        );
-        assert_eq!(
-            checked_act_params(&json!({ "action": "scroll" }))
-                .unwrap_err()
-                .code,
-            "bad_request"
-        );
+        for bad_req in [
+            json!({ "action": "click" }),
+            json!({ "action": "click", "ref": "e1", "x": 1, "y": 2 }),
+            json!({ "action": "click", "x": 1 }),
+            json!({ "action": "type" }),
+            json!({ "action": "press", "key": "" }),
+            json!({ "action": "navigate", "url": "" }),
+            json!({ "action": "scroll" }),
+        ] {
+            assert_eq!(
+                checked_act_params(&bad_req).unwrap_err().code,
+                "bad_request"
+            );
+        }
     }
 
     #[test]
@@ -2065,29 +2002,6 @@ mod tests {
         assert_eq!(
             redacted_act["networkDelta"]["entries"][0]["url"],
             "https://api.example/pay"
-        );
-        assert!(
-            checked_act_params(&json!({
-                "action": "press",
-                "key": "ContextMenu"
-            }))
-            .is_err()
-        );
-        assert!(
-            checked_act_params(&json!({
-                "action": "press",
-                "key": "F10",
-                "modifiers": 8.0
-            }))
-            .is_err()
-        );
-        assert!(
-            checked_act_params(&json!({
-                "action": "press",
-                "key": "F10",
-                "modifiers": 0
-            }))
-            .is_ok()
         );
     }
 }

@@ -6,9 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
-#include <map>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
 
@@ -110,31 +108,10 @@ ActCursors CaptureActCursors(content::WebContents* contents,
 ActDialog ParseActDialog(content::WebContents* contents,
                          const base::DictValue& params);
 
-TabOpArgs BuildActClickArgs(const ActArgs& args,
-                            bool final_action,
-                            base::RepeatingClosure on_input_dispatched = {});
-
-base::DictValue ActAutoAttachParams();
-
-std::string ActRequestKey(
-    const std::string& session,
-    const std::map<std::string, std::string>& child_targets,
-    const std::string& id);
-
-bool TrackActRequestStart(
-    const base::DictValue& params,
-    const std::string& session,
-    const std::map<std::string, std::string>& child_targets,
-    std::map<std::string, base::TimeTicks>* in_flight,
-    int* seen,
-    const base::RepeatingCallback<void(const std::string&, base::TimeTicks)>&
-        start_cb);
-
-bool HandleActTargetDetach(
-    const base::DictValue& params,
-    std::map<std::string, std::string>* child_targets,
-    std::map<std::string, base::TimeTicks>* in_flight,
-    const base::RepeatingCallback<void(const std::string&)>& finish_cb);
+TabOpArgs BuildActClickArgs(
+    const ActArgs& args,
+    bool final_action,
+    base::RepeatingCallback<void(bool)> on_input_dispatched = {});
 
 TabOpArgs BuildActPageDeltaArgs(const ActArgs& args, const ActCursors& cursors);
 
@@ -143,17 +120,6 @@ std::deque<base::DictValue> BuildActClearKeys();
 std::deque<base::DictValue> BuildActPressKeys(std::string_view key,
                                               std::string_view code,
                                               int modifiers);
-
-int CountActInflight(const std::map<std::string, base::TimeTicks>& inflight,
-                     base::TimeDelta long_request,
-                     int* long_lived,
-                     std::optional<base::TimeTicks>* next_expiry);
-
-base::DictValue BuildActTimeoutSettle(int64_t waited_ms,
-                                      int inflight,
-                                      int long_lived,
-                                      int requests_seen,
-                                      bool allow_file_pages);
 
 base::expected<base::DictValue, std::string> BuildFinalActOutcome(
     content::WebContents* contents,

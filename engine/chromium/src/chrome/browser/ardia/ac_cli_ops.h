@@ -91,6 +91,8 @@ bool CliShowsLocalFile(content::WebContents* contents);
 
 bool CliPluginRefusedUrl(const GURL& url);
 
+bool CliFramePluginRestricted(content::RenderFrameHost* frame);
+
 bool CliShowsPluginRefusedUrl(content::WebContents* contents);
 
 inline constexpr char kCliLocalFilePage[] =

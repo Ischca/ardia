@@ -16,6 +16,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "base/types/expected.h"
+#include "chrome/browser/ardia/ac_cli_ops.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/devtools/devtools_availability_checker.h"
 #include "chrome/browser/profiles/profile.h"
@@ -30,7 +31,6 @@
 #include "content/public/browser/web_contents_user_data.h"
 #include "third_party/blink/public/mojom/devtools/console_message.mojom-shared.h"
 #include "url/gurl.h"
-#include "url/origin.h"
 
 namespace ardia {
 namespace {
@@ -93,90 +93,6 @@ uint64_t& LastGeneration() {
   return generation;
 }
 
-bool FrameInspectable(content::RenderFrameHost* frame) {
-  if (!frame) {
-    return false;
-  }
-  for (content::RenderFrameHost* cur = frame; cur;
-       cur = cur->GetParentOrOuterDocument()) {
-    Profile* profile = Profile::FromBrowserContext(cur->GetBrowserContext());
-    if (profile && !IsInspectionAllowed(profile, cur)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool ConsolePluginRefusedUrl(const GURL& url) {
-  GURL current = url;
-  for (int depth = 0; depth < 8; ++depth) {
-    if (current.SchemeIs("blob") && current.spec().size() > 5) {
-      current = GURL(current.spec().substr(5));
-      if (current.SchemeIsFile()) {
-        return true;
-      }
-      continue;
-    }
-    if (current.SchemeIs("filesystem") && current.spec().size() > 11) {
-      current = GURL(current.spec().substr(11));
-      if (current.SchemeIsFile()) {
-        return true;
-      }
-      continue;
-    }
-    return current.SchemeIsFile() || current.SchemeIs("chrome") ||
-           current.SchemeIs("chrome-untrusted") ||
-           current.SchemeIs("devtools") || current.SchemeIs("chrome-search") ||
-           current.SchemeIs("ardia") || current.SchemeIs("chrome-native") ||
-           current.SchemeIs("chrome-extension") ||
-           current.SchemeIs("view-source");
-  }
-  return true;
-}
-
-bool ConsoleOriginPluginRestricted(const url::Origin& origin) {
-  const url::SchemeHostPort& tuple = origin.GetTupleOrPrecursorTupleIfOpaque();
-  if (tuple.IsValid() && ConsolePluginRefusedUrl(tuple.GetURL())) {
-    return true;
-  }
-  const GURL url = origin.GetURL();
-  return url.is_valid() && ConsolePluginRefusedUrl(url);
-}
-
-bool ConsoleFramePluginRestricted(content::RenderFrameHost* frame) {
-  for (content::RenderFrameHost* cur = frame; cur;
-       cur = cur->GetParentOrOuterDocument()) {
-    if (ConsolePluginRefusedUrl(cur->GetLastCommittedURL()) ||
-        ConsoleOriginPluginRestricted(cur->GetLastCommittedOrigin())) {
-      return true;
-    }
-  }
-  return false;
-}
-
-bool ConsoleTabPluginRefused(content::WebContents* contents) {
-  if (!contents || contents->IsBeingDestroyed()) {
-    return true;
-  }
-  if (ConsolePluginRefusedUrl(contents->GetLastCommittedURL()) ||
-      ConsolePluginRefusedUrl(contents->GetVisibleURL())) {
-    return true;
-  }
-  bool refused = false;
-  if (content::RenderFrameHost* main = contents->GetPrimaryMainFrame()) {
-    main->ForEachRenderFrameHostWithAction(
-        [&](content::RenderFrameHost* frame) {
-          if (ConsolePluginRefusedUrl(frame->GetLastCommittedURL()) ||
-              ConsoleOriginPluginRestricted(frame->GetLastCommittedOrigin())) {
-            refused = true;
-            return content::RenderFrameHost::FrameIterationAction::kStop;
-          }
-          return content::RenderFrameHost::FrameIterationAction::kContinue;
-        });
-  }
-  return refused;
-}
-
 struct ConsoleEntry {
   uint64_t seq = 0;
   bool error = false;
@@ -214,14 +130,15 @@ class ConsoleRing : public content::WebContentsObserver,
     entry.exception = entry.error && entry.text.starts_with(kUncaught);
     entry.main_frame =
         source_frame && !source_frame->GetParentOrOuterDocument();
-    entry.withheld = !source_frame || !FrameInspectable(source_frame);
+    entry.withheld = !source_frame || CliFrameRefused(source_frame);
     const GURL& page_url = web_contents()->GetLastCommittedURL();
     entry.source = Truncated(source_id, kMaxSource);
     const GURL source_url(entry.source);
     entry.plugin_restricted =
-        ConsoleFramePluginRestricted(source_frame) ||
-        ConsolePluginRefusedUrl(page_url) ||
-        (source_url.is_valid() && ConsolePluginRefusedUrl(source_url));
+        CliFramePluginRestricted(source_frame) || page_url.SchemeIsFile() ||
+        CliPluginRefusedUrl(page_url) ||
+        (source_url.is_valid() &&
+         (source_url.SchemeIsFile() || CliPluginRefusedUrl(source_url)));
     if (source_frame) {
       entry.frame_url = ClipConsolePolicyUrl(source_frame->GetLastCommittedURL());
     }
@@ -269,8 +186,10 @@ class ConsoleRing : public content::WebContentsObserver,
           !allow_file_pages &&
           (entry.plugin_restricted ||
            (entry.frame_url.is_valid() &&
-            ConsolePluginRefusedUrl(entry.frame_url)) ||
-           (source_url.is_valid() && ConsolePluginRefusedUrl(source_url)));
+            (entry.frame_url.SchemeIsFile() ||
+             CliPluginRefusedUrl(entry.frame_url))) ||
+           (source_url.is_valid() &&
+            (source_url.SchemeIsFile() || CliPluginRefusedUrl(source_url))));
       const bool now_withheld =
           entry.withheld || plugin_blocked ||
           (profile && entry.frame_url.is_valid() &&
@@ -398,12 +317,12 @@ void WatchConsoleOf(content::WebContents* contents) {
 
 bool ContentsInspectable(content::WebContents* contents) {
   return contents && !contents->IsBeingDestroyed() &&
-         FrameInspectable(contents->GetPrimaryMainFrame());
+         !CliFrameRefused(contents->GetPrimaryMainFrame());
 }
 
 ConsoleRingCursor CurrentConsoleCursor(content::WebContents* contents) {
   ConsoleRingCursor cursor;
-  if (!ContentsInspectable(contents)) {
+  if (CliReadRefusal(contents, true).has_value()) {
     return cursor;
   }
   WatchConsoleOf(contents);
@@ -420,12 +339,9 @@ base::expected<base::DictValue, std::string> ConsoleDelta(
     std::optional<double> generation,
     size_t limit,
     bool allow_file_pages) {
-  if (!ContentsInspectable(contents)) {
-    return base::unexpected("ardia: DevTools can't inspect this tab");
-  }
-  if (!allow_file_pages && ConsoleTabPluginRefused(contents)) {
-    return base::unexpected(
-        "ardia: plugins can't read local-file or privileged tabs");
+  if (std::optional<std::string> refused =
+          CliReadRefusal(contents, allow_file_pages)) {
+    return base::unexpected("ardia: " + *refused);
   }
   ++Counts().reads;
   WatchConsoleOf(contents);

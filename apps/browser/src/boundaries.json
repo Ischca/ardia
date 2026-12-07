@@ -605,7 +605,7 @@
         "engine/ardiacore/src/ardia/core/ac_page_channel.mm#ArdiaIsCurrentDocument",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_page_script_id.h#PageScriptIdReply",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_console_ring.cc#ContentsInspectable",
-        "engine/chromium/src/chrome/browser/ardia/ac_cli_console_ring.cc#FrameInspectable",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_ops.cc#CliFrameRefused",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_console_ring.cc#Truncated",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_hit_probe.cc#kMaxProbesInFlight",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_hit_probe_helpers.cc#FrameInspectable"
@@ -940,13 +940,14 @@
     {
       "id": "engine-cli-page-data:network-ring",
       "source": "page",
-      "guard": "The per-tab network-error ring (Ardia.networkDelta and ac_cli_network_delta) observes WebContentsObserver::ResourceLoadComplete with zero CDP overhead, skips off-the-record tabs, holds at most kNetworkRingSize (200) failed (net_error != net::OK or HTTP >= 400) or slow (>= 2000 ms) loads, strips username, password, query and fragment via GURL::Replacements (SanitizeNetworkUrl; blob/filesystem keep only scheme + origin, other schemes only scheme:) and redacts URLs in Rust (redact_network_delta), never logs headers or cookies, enforces RemoteDebuggingAllowed, privileged-page refusal, DevTools policy and per-entry plugin file/privileged URL isolation (checking frame_url, page_url and raw_url) on read (NetworkTabRefusal, FrameInspectable, IsInspectionAllowed, PluginRefusedUrl)",
+      "guard": "The per-tab network-error ring (Ardia.networkDelta and ac_cli_network_ring) observes WebContentsObserver::ResourceLoadComplete with zero CDP overhead, skips off-the-record tabs, holds at most kNetworkRingSize (200) failed (net_error != net::OK or HTTP >= 400) or slow (>= 2000 ms) loads, strips username, password, query and fragment via GURL::Replacements (SanitizeNetworkUrl; blob/filesystem keep only scheme + origin, other schemes only scheme:) and redacts URLs in Rust (redact_network_delta), never logs headers or cookies, enforces CliRemoteDebuggingAllowed, privileged-page refusal, DevTools policy and per-entry plugin file/privileged URL isolation (checking frame_url, page_url and chosen URL) on read (CliReadRefusal, CliFrameRefused, IsInspectionAllowed, CliFramePluginRestricted, CliPluginRefusedUrl)",
       "checks": [
         "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.h#kNetworkRingSize",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.h#kSlowNetworkRequestMs",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.cc#SanitizeNetworkUrl",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.cc#ShouldRecordNetworkLoad",
-        "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.cc#NetworkTabRefusal",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_ops.h#CliReadRefusal",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_ops.cc#CliFrameRefused",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.cc#NetworkDelta",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_page_signals.cc#ReadNetwork",
         "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn redact_network_delta"

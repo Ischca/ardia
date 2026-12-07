@@ -118,8 +118,14 @@ class SettleOp : public content::WebContentsObserver {
     policy_ = std::make_unique<CliPolicyWatch>(
         contents, base::BindRepeating(&SettleOp::PolicyChanged,
                                       weak_factory_.GetWeakPtr()));
-    deadline_.Start(FROM_HERE, args_.timeout,
-                    base::BindOnce(&SettleOp::TimedOut, base::Unretained(this)));
+    armed_ = args_.release_out != nullptr;
+    if (armed_) {
+      *args_.release_out =
+          base::BindOnce(&SettleOp::Release, weak_factory_.GetWeakPtr());
+    } else {
+      deadline_.Start(FROM_HERE, args_.timeout,
+                      base::BindOnce(&SettleOp::TimedOut, base::Unretained(this)));
+    }
     std::string error;
     const CdpAccess access{.allow_file_pages = args_.allow_file_pages};
     cdp_ = CdpSession::Attach(contents, access, &error);
@@ -128,13 +134,6 @@ class SettleOp : public content::WebContentsObserver {
     }
     cdp_->SetEventSink(
         base::BindRepeating(&SettleOp::Event, weak_factory_.GetWeakPtr()));
-    requests_seen_ += static_cast<int>(requests_.Seed(args_.initial_inflight));
-    if (args_.start_inflight_out)
-      *args_.start_inflight_out = base::BindRepeating(
-          &SettleOp::StartExternalRequest, weak_factory_.GetWeakPtr());
-    if (args_.finish_inflight_out)
-      *args_.finish_inflight_out = base::BindRepeating(
-          &SettleOp::FinishExternalRequest, weak_factory_.GetWeakPtr());
     requests_.SetupStarted(std::string());
     cdp_->Send("Target.setAutoAttach", SettleAutoAttachParams(),
                base::BindOnce(&SettleOp::TrackingStep,
@@ -177,16 +176,21 @@ class SettleOp : public content::WebContentsObserver {
     EvalIdle(attempt_, idle_began_, *context, true);
   }
 
-  void StartExternalRequest(const std::string& req, base::TimeTicks since) {
-    if (finished_ || (network_ready_ && !requests_.SetupPending())) return;
-    if (requests_.Add(std::string(), req, since)) {
-      ++requests_seen_;
-      ResetToQuiet();
-      ScheduleQuiet();
+  void CheckArmed() {
+    if (armed_ && network_ready_ && !requests_.SetupPending() &&
+        args_.on_armed) {
+      std::move(args_.on_armed).Run();
     }
   }
-  void FinishExternalRequest(const std::string& request) {
-    if (!finished_ && requests_.Finish(std::string(), request)) ScheduleQuiet();
+
+  void Release(base::TimeDelta timeout) {
+    if (finished_ || !armed_) return;
+    armed_ = false;
+    started_ = base::TimeTicks::Now();
+    if (timeout <= base::TimeDelta()) return TimedOut();
+    deadline_.Start(FROM_HERE, timeout,
+                    base::BindOnce(&SettleOp::TimedOut, base::Unretained(this)));
+    ScheduleQuiet();
   }
 
   void PolicyChanged() {
@@ -196,11 +200,13 @@ class SettleOp : public content::WebContentsObserver {
 
   void TrackingStep(std::string session, CdpResult result) {
     network_incomplete_ |= !requests_.SetupAnswered(session, result.has_value());
+    if (armed_) return CheckArmed();
     ScheduleQuiet();
   }
   void NetworkOn(CdpResult result) {
     if (!result.has_value()) network_incomplete_ = true;
     network_ready_ = true;
+    if (armed_) return CheckArmed();
     ScheduleQuiet();
   }
 
@@ -231,6 +237,7 @@ class SettleOp : public content::WebContentsObserver {
       const std::string* child = params.FindString("sessionId");
       network_incomplete_ |= !child || child->empty();
       if ((child && requests_.Detach(*child) > 0) || dropped) {
+        if (armed_) return CheckArmed();
         ScheduleQuiet(retried ? kRetryBackoff : base::TimeDelta());
       }
       return;
@@ -250,8 +257,7 @@ class SettleOp : public content::WebContentsObserver {
         }
         return;
       }
-      if (!requests_.Contains(session, *request) &&
-          !requests_.WasCompleted(session, *request)) {
+      if (!requests_.Contains(session, *request)) {
         ++requests_seen_;
         requests_.Add(session, *request, base::TimeTicks::Now());
         if (!dropped && phase_ == Phase::kQuiet && !quiet_since_ &&
@@ -266,12 +272,8 @@ class SettleOp : public content::WebContentsObserver {
     } else if (method == "Network.loadingFinished" ||
                method == "Network.loadingFailed") {
       if (!requests_.Finish(session, *request)) {
-        if (!requests_.WasCompleted(session, *request)) {
-          if (ResetToQuiet()) retried = true;
-          ScheduleQuiet(retried ? kRetryBackoff : base::TimeDelta());
-        } else if (dropped) {
-          ScheduleQuiet(retried ? kRetryBackoff : base::TimeDelta());
-        }
+        if (ResetToQuiet()) retried = true;
+        ScheduleQuiet(retried ? kRetryBackoff : base::TimeDelta());
       } else {
         const bool still_busy =
             !dropped && phase_ == Phase::kQuiet && !quiet_since_ &&
@@ -311,7 +313,7 @@ class SettleOp : public content::WebContentsObserver {
   }
 
   void ScheduleQuiet(base::TimeDelta min_delay = base::TimeDelta()) {
-    if (finished_ || !network_ready_) {
+    if (finished_ || !network_ready_ || armed_) {
       return;
     }
     if (std::optional<std::string> refused = CliTabRefusal(web_contents())) {
@@ -549,6 +551,7 @@ class SettleOp : public content::WebContentsObserver {
   SettleDone done_;
   int op_id_ = 0;
   bool finished_ = false;
+  bool armed_ = false;
   Phase phase_ = Phase::kQuiet;
   base::TimeTicks started_;
   base::TimeTicks frame_began_;

@@ -286,6 +286,10 @@ class WebContents {
   }
   void NotifyDestroyed();
   void NotifyDidFinishNavigation(NavigationHandle* nav);
+  void NotifyRenderFrameCreated(RenderFrameHost* rfh);
+  void NotifyRenderFrameDeleted(RenderFrameHost* rfh);
+  void NotifyRenderFrameHostChanged(RenderFrameHost* old_host,
+                                    RenderFrameHost* new_host);
   void NotifyResourceLoadComplete(RenderFrameHost* rfh,
                                   const GlobalRequestID& id,
                                   const GURL& original_url,
@@ -351,6 +355,35 @@ inline void WebContents::NotifyDidFinishNavigation(NavigationHandle* nav) {
   for (WebContentsObserver* o : copy) {
     if (std::find(observers.begin(), observers.end(), o) != observers.end()) {
       o->DidFinishNavigation(nav);
+    }
+  }
+}
+
+inline void WebContents::NotifyRenderFrameCreated(RenderFrameHost* rfh) {
+  auto copy = observers;
+  for (WebContentsObserver* o : copy) {
+    if (std::find(observers.begin(), observers.end(), o) != observers.end()) {
+      o->RenderFrameCreated(rfh);
+    }
+  }
+}
+
+inline void WebContents::NotifyRenderFrameDeleted(RenderFrameHost* rfh) {
+  auto copy = observers;
+  for (WebContentsObserver* o : copy) {
+    if (std::find(observers.begin(), observers.end(), o) != observers.end()) {
+      o->RenderFrameDeleted(rfh);
+    }
+  }
+}
+
+inline void WebContents::NotifyRenderFrameHostChanged(
+    RenderFrameHost* old_host,
+    RenderFrameHost* new_host) {
+  auto copy = observers;
+  for (WebContentsObserver* o : copy) {
+    if (std::find(observers.begin(), observers.end(), o) != observers.end()) {
+      o->RenderFrameHostChanged(old_host, new_host);
     }
   }
 }

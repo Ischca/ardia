@@ -14,13 +14,10 @@
 #include "base/strings/string_util.h"
 #include "base/time/time.h"
 #include "base/types/expected.h"
-#include "chrome/browser/ardia/ac_cli_console_ring.h"
+#include "chrome/browser/ardia/ac_cli_ops.h"
 #include "chrome/browser/ardia/ac_engine.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/devtools/devtools_availability_checker.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/common/pref_names.h"
-#include "components/prefs/pref_service.h"
 #include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
@@ -92,126 +89,6 @@ uint64_t& LastGeneration() {
   return generation;
 }
 
-bool RemoteDebuggingAllowed() {
-  PrefService* local_state =
-      g_browser_process ? g_browser_process->local_state() : nullptr;
-  return local_state &&
-         local_state->GetBoolean(prefs::kDevToolsRemoteDebuggingAllowed);
-}
-
-bool RefusedUrl(const GURL& url) {
-  return url.SchemeIs("chrome") || url.SchemeIs("chrome-untrusted") ||
-         url.SchemeIs("devtools") || url.SchemeIs("chrome-search");
-}
-
-bool PluginRefusedUrl(const GURL& url) {
-  GURL current = url;
-  for (int depth = 0; depth < 8; ++depth) {
-    if (current.SchemeIs("blob") && current.spec().size() > 5) {
-      current = GURL(current.spec().substr(5));
-      if (current.SchemeIsFile()) {
-        return true;
-      }
-      continue;
-    }
-    if (current.SchemeIs("filesystem") && current.spec().size() > 11) {
-      current = GURL(current.spec().substr(11));
-      if (current.SchemeIsFile()) {
-        return true;
-      }
-      continue;
-    }
-    return RefusedUrl(current) || current.SchemeIsFile() ||
-           current.SchemeIs("ardia") || current.SchemeIs("chrome-native") ||
-           current.SchemeIs("chrome-extension") ||
-           current.SchemeIs("view-source");
-  }
-  return true;
-}
-
-bool OriginPluginRestricted(const url::Origin& origin) {
-  const url::SchemeHostPort& tuple = origin.GetTupleOrPrecursorTupleIfOpaque();
-  if (tuple.IsValid() && PluginRefusedUrl(tuple.GetURL())) {
-    return true;
-  }
-  const GURL url = origin.GetURL();
-  return url.is_valid() && PluginRefusedUrl(url);
-}
-
-bool FrameInspectable(content::RenderFrameHost* frame) {
-  if (!frame || frame->GetBrowserContext()->IsOffTheRecord()) {
-    return false;
-  }
-  for (content::RenderFrameHost* cur = frame; cur;
-       cur = cur->GetParentOrOuterDocument()) {
-    if (cur->GetWebUI() || RefusedUrl(cur->GetLastCommittedURL())) {
-      return false;
-    }
-    const url::SchemeHostPort& tuple =
-        cur->GetLastCommittedOrigin().GetTupleOrPrecursorTupleIfOpaque();
-    if (tuple.IsValid() && RefusedUrl(tuple.GetURL())) {
-      return false;
-    }
-    Profile* profile = Profile::FromBrowserContext(cur->GetBrowserContext());
-    if (profile && !IsInspectionAllowed(profile, cur)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool FramePluginRestricted(content::RenderFrameHost* frame) {
-  for (content::RenderFrameHost* cur = frame; cur;
-       cur = cur->GetParentOrOuterDocument()) {
-    if (cur->GetWebUI() || PluginRefusedUrl(cur->GetLastCommittedURL()) ||
-        OriginPluginRestricted(cur->GetLastCommittedOrigin())) {
-      return true;
-    }
-  }
-  return false;
-}
-
-std::optional<std::string> NetworkTabRefusal(content::WebContents* contents,
-                                             bool allow_file_pages) {
-  if (!contents || contents->IsBeingDestroyed()) {
-    return "ardia: no such tab";
-  }
-  if (contents->GetBrowserContext()->IsOffTheRecord()) {
-    return "ardia: private tabs keep no network ring";
-  }
-  if (contents->GetWebUI() || RefusedUrl(contents->GetLastCommittedURL()) ||
-      RefusedUrl(contents->GetVisibleURL())) {
-    return "ardia: Ardia's own and chrome:// pages can't be read";
-  }
-  Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
-  if (!RemoteDebuggingAllowed() || !ContentsInspectable(contents) ||
-      (profile && !IsInspectionAllowed(profile, contents)) ||
-      !FrameInspectable(contents->GetPrimaryMainFrame())) {
-    return "ardia: DevTools is turned off for this tab by your administrator";
-  }
-  if (!allow_file_pages) {
-    if (PluginRefusedUrl(contents->GetLastCommittedURL()) ||
-        PluginRefusedUrl(contents->GetVisibleURL())) {
-      return "ardia: plugins can't read local-file or privileged tabs";
-    }
-    bool refused = false;
-    if (content::RenderFrameHost* main = contents->GetPrimaryMainFrame()) {
-      main->ForEachRenderFrameHostWithAction(
-          [&](content::RenderFrameHost* frame) {
-            if (PluginRefusedUrl(frame->GetLastCommittedURL())) {
-              refused = true;
-              return content::RenderFrameHost::FrameIterationAction::kStop;
-            }
-            return content::RenderFrameHost::FrameIterationAction::kContinue;
-          });
-    }
-    if (refused) {
-      return "ardia: plugins can't read local-file or privileged tabs";
-    }
-  }
-  return std::nullopt;
-}
-
 std::string ResourceTypeName(network::mojom::RequestDestination destination) {
   const std::string name = network::RequestDestinationToString(destination);
   return ClipBytes(name.empty() ? std::string("fetch") : name,
@@ -268,7 +145,7 @@ class NetworkRing : public content::WebContentsObserver,
         render_frame_host && !render_frame_host->GetParentOrOuterDocument();
     entry.failed = info.net_error != net::OK || info.http_status_code >= 400;
     entry.slow = duration_ms >= kSlowNetworkRequestMs;
-    entry.withheld = !render_frame_host || !FrameInspectable(render_frame_host);
+    entry.withheld = !render_frame_host || CliFrameRefused(render_frame_host);
     if (!entry.withheld) {
       const GURL& frame_url = render_frame_host->GetLastCommittedURL();
       const GURL& page_url = web_contents()->GetLastCommittedURL();
@@ -278,8 +155,9 @@ class NetworkRing : public content::WebContentsObserver,
       const GURL& chosen =
           info.final_url.is_valid() ? info.final_url : original_url;
       entry.plugin_restricted =
-          FramePluginRestricted(render_frame_host) ||
-          PluginRefusedUrl(page_url) || PluginRefusedUrl(chosen);
+          CliFramePluginRestricted(render_frame_host) ||
+          page_url.SchemeIsFile() || CliPluginRefusedUrl(page_url) ||
+          chosen.SchemeIsFile() || CliPluginRefusedUrl(chosen);
       entry.frame_url = ClipPolicyUrl(frame_url);
       entry.url = SanitizeNetworkUrl(chosen);
       entry.status = info.http_status_code;
@@ -330,7 +208,9 @@ class NetworkRing : public content::WebContentsObserver,
       const bool plugin_blocked =
           !allow_file_pages &&
           (entry.plugin_restricted ||
-           (entry.frame_url.is_valid() && PluginRefusedUrl(entry.frame_url)));
+           (entry.frame_url.is_valid() &&
+            (entry.frame_url.SchemeIsFile() ||
+             CliPluginRefusedUrl(entry.frame_url))));
       const bool now_withheld =
           entry.withheld || plugin_blocked ||
           (profile && entry.frame_url.is_valid() &&
@@ -489,7 +369,7 @@ void WatchNetworkOf(content::WebContents* contents) {
 
 NetworkRingCursor CurrentNetworkCursor(content::WebContents* contents) {
   NetworkRingCursor cursor;
-  if (NetworkTabRefusal(contents, true).has_value()) {
+  if (CliReadRefusal(contents, true).has_value()) {
     return cursor;
   }
   WatchNetworkOf(contents);
@@ -507,8 +387,8 @@ base::expected<base::DictValue, std::string> NetworkDelta(
     size_t limit,
     bool allow_file_pages) {
   if (std::optional<std::string> refused =
-          NetworkTabRefusal(contents, allow_file_pages)) {
-    return base::unexpected(*refused);
+          CliReadRefusal(contents, allow_file_pages)) {
+    return base::unexpected("ardia: " + *refused);
   }
   ++Counts().reads;
   WatchNetworkOf(contents);

@@ -11,6 +11,8 @@
 #include <utility>
 #include <vector>
 
+#include "base/containers/span.h"
+#include "base/hash/hash.h"
 #include "base/strings/strcat.h"
 #include "base/strings/stringprintf.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
@@ -87,43 +89,6 @@ void DrawDigit(SkCanvas* canvas,
       }
     }
   }
-}
-
-uint64_t Mix64(uint64_t x) {
-  x ^= x >> 30;
-  x *= 0xbf58476d1ce4e5b9ULL;
-  x ^= x >> 27;
-  x *= 0x94d049bb133111ebULL;
-  x ^= x >> 31;
-  return x;
-}
-
-void HashBytes(const uint8_t* data,
-               size_t len,
-               uint64_t* lane_a,
-               uint64_t* lane_b) {
-  uint64_t a = *lane_a;
-  uint64_t b = *lane_b;
-  size_t i = 0;
-  while (i + 8 <= len) {
-    uint64_t word = 0;
-    for (size_t k = 0; k < 8; ++k) {
-      word |= static_cast<uint64_t>(data[i + k]) << (k * 8);
-    }
-    a ^= word;
-    a *= 0x100000001b3ULL;
-    b = (b ^ Mix64(word + i)) * 0x9e3779b97f4a7c15ULL;
-    i += 8;
-  }
-  while (i < len) {
-    a ^= static_cast<uint64_t>(data[i]);
-    a *= 0x100000001b3ULL;
-    b ^= static_cast<uint64_t>(data[i]) + 0x9e3779b97f4a7c15ULL + (b << 6) +
-         (b >> 2);
-    ++i;
-  }
-  *lane_a = a;
-  *lane_b = b;
 }
 
 }
@@ -388,28 +353,31 @@ std::string ComputeBitmapHash(const SkBitmap& bitmap) {
   if (bitmap.drawsNothing()) {
     return std::string();
   }
-  uint64_t lane_a = 0xcbf29ce484222325ULL;
-  uint64_t lane_b = 0x517cc1b727220a95ULL;
   const uint32_t dims[3] = {static_cast<uint32_t>(bitmap.width()),
                             static_cast<uint32_t>(bitmap.height()),
                             static_cast<uint32_t>(bitmap.bytesPerPixel())};
-  HashBytes(reinterpret_cast<const uint8_t*>(dims), sizeof(dims), &lane_a,
-            &lane_b);
-  const uint8_t* base = static_cast<const uint8_t*>(bitmap.getPixels());
+  uint64_t h1 = base::FastHash(base::span<const uint8_t>(
+      reinterpret_cast<const uint8_t*>(dims), sizeof(dims)));
+  uint64_t h2 = h1 ^ 0x9e3779b97f4a7c15ULL;
+  const uint8_t* base_ptr = static_cast<const uint8_t*>(bitmap.getPixels());
   const size_t row_len =
       static_cast<size_t>(bitmap.width()) * bitmap.bytesPerPixel();
   const size_t stride = bitmap.rowBytes();
-  if (base && row_len > 0 && stride >= row_len) {
+  if (base_ptr && row_len > 0 && stride >= row_len) {
     for (int y = 0; y < bitmap.height(); ++y) {
-      HashBytes(base + static_cast<size_t>(y) * stride, row_len, &lane_a,
-                &lane_b);
+      const uint64_t row_hash = base::FastHash(base::span<const uint8_t>(
+          base_ptr + static_cast<size_t>(y) * stride, row_len));
+      const uint64_t mix1[2] = {h1, row_hash};
+      const uint64_t mix2[2] = {h2, row_hash ^ static_cast<uint64_t>(y + 1)};
+      h1 = base::FastHash(base::span<const uint8_t>(
+          reinterpret_cast<const uint8_t*>(mix1), sizeof(mix1)));
+      h2 = base::FastHash(base::span<const uint8_t>(
+          reinterpret_cast<const uint8_t*>(mix2), sizeof(mix2)));
     }
   }
-  lane_a = Mix64(lane_a ^ static_cast<uint64_t>(bitmap.width()));
-  lane_b = Mix64(lane_b ^ static_cast<uint64_t>(bitmap.height()));
   return base::StringPrintf("%016llx%016llx",
-                            static_cast<unsigned long long>(lane_a),
-                            static_cast<unsigned long long>(lane_b));
+                            static_cast<unsigned long long>(h1),
+                            static_cast<unsigned long long>(h2));
 }
 
 base::ListValue SerializeSomBoxes(const std::vector<SomMark>& marks) {

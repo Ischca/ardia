@@ -161,7 +161,7 @@ base::ScopedClosureRunner RefreshScreenshotGeometry(
   args.ref = options.ref;
   args.interactive_only = true;
   args.occlusion = false;
-  args.max_refs = 500;
+  args.max_refs = 2000;
   args.max_text = 64 * 1024;
   args.allow_file_pages = options.allow_file_pages;
   args.geometry_only = true;

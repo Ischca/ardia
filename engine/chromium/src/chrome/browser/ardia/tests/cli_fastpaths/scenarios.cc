@@ -3649,193 +3649,47 @@ void TestSettleTrackingFailsClosed() {
     finish();
   }
   {
-    base::RepeatingCallback<void(const std::string&, base::TimeTicks)> start_ext;
-    base::RepeatingCallback<void(const std::string&)> finish_ext;
-    ardia::SettleArgs seeded_args;
-    seeded_args.timeout = base::Milliseconds(2000);
-    seeded_args.quiet = base::Milliseconds(200);
-    seeded_args.long_request = base::Milliseconds(5000);
-    seeded_args.max_inflight = 0;
-    seeded_args.idle = false;
-    seeded_args.frame = false;
-    seeded_args.initial_inflight["seeded-1"] = base::TimeTicks::Now();
-    seeded_args.start_inflight_out = &start_ext;
-    seeded_args.finish_inflight_out = &finish_ext;
-    std::optional<base::DictValue> seeded_out;
+    bool armed_notified = false;
+    base::OnceCallback<void(base::TimeDelta)> release;
+    ardia::SettleArgs armed_args;
+    armed_args.timeout = base::Milliseconds(2000);
+    armed_args.quiet = base::Milliseconds(200);
+    armed_args.long_request = base::Milliseconds(5000);
+    armed_args.max_inflight = 0;
+    armed_args.idle = false;
+    armed_args.frame = false;
+    armed_args.on_armed = base::BindOnce([](bool* f) { *f = true; }, &armed_notified);
+    armed_args.release_out = &release;
+    std::optional<base::DictValue> armed_out;
     auto cancel = ardia::StartSettleOpCallback(
-        &wc, std::move(seeded_args),
+        &wc, std::move(armed_args),
         base::BindOnce([](std::optional<base::DictValue>* out,
                           base::expected<base::DictValue, std::string> res) {
           CHECK(res.has_value());
           *out = std::move(*res);
-        }, &seeded_out));
-    CHECK(start_ext && finish_ext);
-    start_ext.Run("gap-1", base::TimeTicks::Now());
-    for (auto& step : cdp_state.sent) std::move(step.done).Run(base::DictValue());
-    cdp_state.sent.clear();
-    start_ext.Run("post-arm-ignored", base::TimeTicks::Now());
-    finish_ext.Run("seeded-1");
-    base::OneShotTimer::AdvanceAndRun(base::Milliseconds(500));
-    CHECK(!seeded_out.has_value());
-    finish_ext.Run("gap-1");
-    base::OneShotTimer::AdvanceAndRun(base::Milliseconds(250));
-    CHECK(seeded_out.has_value());
-    CHECK(seeded_out->FindBool("settled").value_or(false));
-    CHECK(seeded_out->FindDict("network")->FindInt("seen").value_or(-1) == 2);
-    std::ignore = cancel.Release();
-    finish();
-  }
-  {
-    base::RepeatingCallback<void(const std::string&, base::TimeTicks)> start_ext;
-    base::RepeatingCallback<void(const std::string&)> finish_ext;
-    ardia::SettleArgs dedup_args;
-    dedup_args.timeout = base::Milliseconds(2000);
-    dedup_args.quiet = base::Milliseconds(200);
-    dedup_args.long_request = base::Milliseconds(5000);
-    dedup_args.max_inflight = 1;
-    dedup_args.idle = false;
-    dedup_args.frame = false;
-    dedup_args.start_inflight_out = &start_ext;
-    dedup_args.finish_inflight_out = &finish_ext;
-    std::optional<base::DictValue> dedup_out;
-    auto cancel = ardia::StartSettleOpCallback(
-        &wc, std::move(dedup_args),
-        base::BindOnce([](std::optional<base::DictValue>* out,
-                          base::expected<base::DictValue, std::string> res) {
-          CHECK(res.has_value());
-          *out = std::move(*res);
-        }, &dedup_out));
-    CHECK(start_ext && finish_ext);
-    start_ext.Run("target:T_HANDOFF:r9", base::TimeTicks::Now());
+        }, &armed_out));
+    CHECK(static_cast<bool>(release));
+    CHECK(!armed_notified);
     cdp_state.event_sink.Run("Target.attachedToTarget",
-                             IframeAttached("S_HANDOFF", "T_HANDOFF"), "", 10, false);
+                             IframeAttached("S_ARM", "T_ARM"), "", 10, false);
     auto steps = std::move(cdp_state.sent);
     cdp_state.sent.clear();
     for (auto& step : steps) std::move(step.done).Run(base::DictValue());
+    CHECK(armed_notified);
     cdp_state.event_sink.Run("Network.requestWillBeSent",
-                             base::DictValue().Set("requestId", "r9"), "S_HANDOFF", 10, false);
-    base::OneShotTimer::AdvanceAndRun(base::Milliseconds(250));
-    CHECK(dedup_out.has_value());
-    CHECK(dedup_out->FindBool("settled").value_or(false));
-    CHECK(dedup_out->FindDict("network")->FindInt("inflight").value_or(-1) == 1);
-    CHECK(dedup_out->FindDict("network")->FindInt("seen").value_or(-1) == 1);
-    std::ignore = cancel.Release();
-    finish();
-  }
-  {
-    base::RepeatingCallback<void(const std::string&, base::TimeTicks)> start_ext;
-    base::RepeatingCallback<void(const std::string&)> finish_ext;
-    ardia::SettleArgs rev_args;
-    rev_args.timeout = base::Milliseconds(2000);
-    rev_args.quiet = base::Milliseconds(200);
-    rev_args.long_request = base::Milliseconds(5000);
-    rev_args.max_inflight = 0;
-    rev_args.idle = false;
-    rev_args.frame = false;
-    rev_args.start_inflight_out = &start_ext;
-    rev_args.finish_inflight_out = &finish_ext;
-    std::optional<base::DictValue> rev_out;
-    auto cancel = ardia::StartSettleOpCallback(
-        &wc, std::move(rev_args),
-        base::BindOnce([](std::optional<base::DictValue>* out,
-                          base::expected<base::DictValue, std::string> res) {
-          CHECK(res.has_value());
-          *out = std::move(*res);
-        }, &rev_out));
-    cdp_state.event_sink.Run("Target.attachedToTarget",
-                             IframeAttached("S_REV", "T_REV"), "", 10, false);
-    cdp_state.event_sink.Run("Network.requestWillBeSent",
-                             base::DictValue().Set("requestId", "r11"), "S_REV", 10, false);
-    start_ext.Run("target:T_REV:r11", base::TimeTicks::Now());
-    auto steps = std::move(cdp_state.sent);
-    cdp_state.sent.clear();
-    for (auto& step : steps) std::move(step.done).Run(base::DictValue());
-    finish_ext.Run("target:T_REV:r11");
-    base::OneShotTimer::AdvanceAndRun(base::Milliseconds(250));
-    CHECK(rev_out.has_value());
-    CHECK(rev_out->FindBool("settled").value_or(false));
-    CHECK(rev_out->FindDict("network")->FindInt("inflight").value_or(-1) == 0);
-    CHECK(rev_out->FindDict("network")->FindInt("seen").value_or(-1) == 1);
-    std::ignore = cancel.Release();
-    finish();
-  }
-  {
-    base::RepeatingCallback<void(const std::string&, base::TimeTicks)> start_ext;
-    base::RepeatingCallback<void(const std::string&)> finish_ext;
-    ardia::SettleArgs dup_fin_args;
-    dup_fin_args.timeout = base::Milliseconds(260);
-    dup_fin_args.quiet = base::Milliseconds(200);
-    dup_fin_args.long_request = base::Milliseconds(5000);
-    dup_fin_args.max_inflight = 0;
-    dup_fin_args.idle = false;
-    dup_fin_args.frame = false;
-    dup_fin_args.initial_inflight["target:T_DUPFIN:r1"] = base::TimeTicks::Now();
-    dup_fin_args.start_inflight_out = &start_ext;
-    dup_fin_args.finish_inflight_out = &finish_ext;
-    std::optional<base::DictValue> dup_fin_out;
-    auto cancel = ardia::StartSettleOpCallback(
-        &wc, std::move(dup_fin_args),
-        base::BindOnce([](std::optional<base::DictValue>* out,
-                          base::expected<base::DictValue, std::string> res) {
-          CHECK(res.has_value());
-          *out = std::move(*res);
-        }, &dup_fin_out));
-    cdp_state.event_sink.Run("Target.attachedToTarget",
-                             IframeAttached("S_DUPFIN", "T_DUPFIN"), "", 10, false);
-    auto steps = std::move(cdp_state.sent);
-    cdp_state.sent.clear();
-    for (auto& step : steps) std::move(step.done).Run(base::DictValue());
-    finish_ext.Run("target:T_DUPFIN:r1");
-    base::OneShotTimer::AdvanceAndRun(base::Milliseconds(100));
-    CHECK(!dup_fin_out.has_value());
+                             base::DictValue().Set("requestId", "r_arm"), "S_ARM", 10, false);
+    base::OneShotTimer::AdvanceAndRun(base::Milliseconds(1000));
+    CHECK(!armed_out.has_value());
+    std::move(release).Run(base::Milliseconds(2000));
+    base::OneShotTimer::AdvanceAndRun(base::Milliseconds(300));
+    CHECK(!armed_out.has_value());
     cdp_state.event_sink.Run("Network.loadingFinished",
-                             base::DictValue().Set("requestId", "r1"), "S_DUPFIN", 10, false);
-    base::OneShotTimer::AdvanceAndRun(base::Milliseconds(100));
-    CHECK(dup_fin_out.has_value());
-    CHECK(dup_fin_out->FindBool("settled").value_or(false));
-    CHECK(dup_fin_out->FindDouble("waitedMs").value_or(-1.0) == 200.0);
-    std::ignore = cancel.Release();
-    finish();
-  }
-  {
-    base::RepeatingCallback<void(const std::string&, base::TimeTicks)> start_ext;
-    base::RepeatingCallback<void(const std::string&)> finish_ext;
-    ardia::SettleArgs late_start_args;
-    late_start_args.timeout = base::Milliseconds(2000);
-    late_start_args.quiet = base::Milliseconds(200);
-    late_start_args.long_request = base::Milliseconds(5000);
-    late_start_args.max_inflight = 0;
-    late_start_args.idle = false;
-    late_start_args.frame = false;
-    late_start_args.start_inflight_out = &start_ext;
-    late_start_args.finish_inflight_out = &finish_ext;
-    std::optional<base::DictValue> late_out;
-    auto cancel = ardia::StartSettleOpCallback(
-        &wc, std::move(late_start_args),
-        base::BindOnce([](std::optional<base::DictValue>* out,
-                          base::expected<base::DictValue, std::string> res) {
-          CHECK(res.has_value());
-          *out = std::move(*res);
-        }, &late_out));
-    start_ext.Run("target:T_LATE_DUP:r2", base::TimeTicks::Now());
-    finish_ext.Run("target:T_LATE_DUP:r2");
-    cdp_state.event_sink.Run("Target.attachedToTarget",
-                             IframeAttached("S_LATE_DUP", "T_LATE_DUP"), "", 10, false);
-    cdp_state.event_sink.Run("Network.requestWillBeSent",
-                             base::DictValue().Set("requestId", "r3"), "S_LATE_DUP", 10, false);
-    cdp_state.event_sink.Run("Network.loadingFinished",
-                             base::DictValue().Set("requestId", "r3"), "S_LATE_DUP", 10, false);
-    start_ext.Run("target:T_LATE_DUP:r3", base::TimeTicks::Now());
-    auto steps = std::move(cdp_state.sent);
-    cdp_state.sent.clear();
-    for (auto& step : steps) std::move(step.done).Run(base::DictValue());
-    cdp_state.event_sink.Run("Network.requestWillBeSent",
-                             base::DictValue().Set("requestId", "r2"), "S_LATE_DUP", 10, false);
+                             base::DictValue().Set("requestId", "r_arm"), "S_ARM", 10, false);
     base::OneShotTimer::AdvanceAndRun(base::Milliseconds(200));
-    CHECK(late_out.has_value());
-    CHECK(late_out->FindBool("settled").value_or(false));
-    CHECK(late_out->FindDict("network")->FindInt("inflight").value_or(-1) == 0);
-    CHECK(late_out->FindDict("network")->FindInt("seen").value_or(-1) == 2);
+    CHECK(armed_out.has_value());
+    CHECK(armed_out->FindBool("settled").value_or(false));
+    CHECK(armed_out->FindDict("network")->FindInt("seen").value_or(-1) == 1);
+    CHECK(armed_out->FindDouble("waitedMs").value_or(-1.0) == 500.0);
     std::ignore = cancel.Release();
     finish();
   }
