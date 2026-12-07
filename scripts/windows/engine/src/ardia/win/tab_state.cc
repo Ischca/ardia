@@ -10,7 +10,6 @@
 #include "ardia/win/tab_events.h"
 #include "base/functional/bind.h"
 #include "base/process/kill.h"
-#include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
@@ -133,16 +132,40 @@ void TabState::SendNavigation() {
   if (http_status_) {
     data.Set("httpStatus", http_status_);
   }
-  if (std::optional<SkColor> color = contents->GetThemeColor()) {
-    data.Set("themeColor",
-             base::StringPrintf("#%02x%02x%02x", SkColorGetR(*color),
-                                SkColorGetG(*color), SkColorGetB(*color)));
-    data.Set("themeColorSource", "meta");
+  if (std::optional<page_theme::Sample> theme = page_theme::Shown(
+          contents->GetThemeColor(), SampledTheme(contents))) {
+    data.Set("themeColor", theme->color);
+    data.Set("themeColorSource", theme->source);
   } else {
     data.Set("themeColor", base::Value());
     data.Set("themeColorSource", base::Value());
   }
   Send("navigation", std::move(data));
+}
+
+void TabState::SetSampledTheme(std::optional<page_theme::Sample> sample,
+                               content::WeakDocumentPtr document) {
+  content::WebContents* contents = web_contents();
+  content::RenderFrameHost* frame = document.AsRenderFrameHostIfValid();
+  if (!contents || !frame || frame != contents->GetPrimaryMainFrame()) {
+    return;
+  }
+  if (sample == SampledTheme(contents)) {
+    return;
+  }
+  sampled_theme_ = std::move(sample);
+  sampled_document_ = std::move(document);
+  NoteNavigation();
+}
+
+std::optional<page_theme::Sample> TabState::SampledTheme(
+    content::WebContents* contents) const {
+  if (!sampled_theme_ ||
+      sampled_document_.AsRenderFrameHostIfValid() !=
+          contents->GetPrimaryMainFrame()) {
+    return std::nullopt;
+  }
+  return sampled_theme_;
 }
 
 void TabState::SendMedia() {

@@ -10,6 +10,7 @@
 #include "ardia/win/host.h"
 #include "ardia/win/main.h"
 #include "ardia/win/page_links_internal.h"
+#include "ardia/win/page_theme.h"
 #include "ardia/win/tab_calls.h"
 #include "ardia/win/tab_state.h"
 #include "base/containers/span.h"
@@ -291,6 +292,12 @@ void PageLinks::Heard(int context, const std::string& payload) {
     PeekLink(*data, context, frame->IsInPrimaryMainFrame());
   } else if (*kind == "newTabLink") {
     NoteNewTabLink(*data);
+  } else if (*kind == "theme" && frame->IsInPrimaryMainFrame()) {
+    if (TabState* tab = TabState::FromWebContents(&GetWebContents())) {
+      tab->SetSampledTheme(page_theme::Read(data->FindString("color"),
+                                            data->FindString("source")),
+                           frame->GetWeakDocumentPtr());
+    }
   }
 }
 
