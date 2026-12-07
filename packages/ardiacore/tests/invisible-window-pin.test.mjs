@@ -49,8 +49,8 @@ const keywordsOf = (shape, open, close) => {
     if ("([{".includes(char)) depth += 1;
     if (")]}".includes(char)) depth -= 1;
     if (depth !== 0 || char !== ":" || shape[at + 1] === ":" || shape[at - 1] === ":") continue;
-    const name = /[A-Za-z_]\w*$/.exec(shape.slice(open + 1, at));
-    if (name) keywords.push({ name: name[0], start: open + 1 + name.index, end: at + 1 });
+    const name = /([A-Za-z_]\w*)\s*$/.exec(shape.slice(open + 1, at));
+    if (name) keywords.push({ name: name[1], start: open + 1 + name.index, end: at + 1 });
   }
   return keywords;
 };
@@ -59,9 +59,13 @@ const keyValueSends = (source) => {
   const { shape, sends } = enclosingSends(source);
   const found = [];
   const unparsed = [];
-  for (const match of shape.matchAll(/\b(add|remove)Observer:/g)) {
-    const open = [...sends.keys()].filter((start) => start < match.index && sends.get(start) > match.index).at(-1);
-    const keywords = open === undefined ? [] : keywordsOf(shape, open, sends.get(open));
+  for (const match of shape.matchAll(/\b(add|remove)Observer\s*:/g)) {
+    const open = Math.max(...[...sends.keys()].filter((start) => start < match.index && sends.get(start) > match.index));
+    if (open === -Infinity) {
+      unparsed.push(match.index);
+      continue;
+    }
+    const keywords = keywordsOf(shape, open, sends.get(open));
     const verb = match[1];
     if (!keywords.some((keyword) => keyword.name === "forKeyPath")) {
       if (!keywords.length || keywords[0].start !== match.index) unparsed.push(match.index);
@@ -133,7 +137,13 @@ test("closing a pinned window unregisters its alphaValue observer", { skip: !cla
 
 test("Picture in Picture hides windows through the pin that unregisters on close", () => {
   assert.match(pictureInPicture, /#include "ardia\/core\/ac_invisible_window\.h"/);
-  assert.doesNotMatch(pictureInPicture, /ACInvisibleWindowPin|forKeyPath:/);
+  assert.doesNotMatch(pictureInPicture, /ACInvisibleWindowPin|forKeyPath\s*:/);
+  assert.equal(pictureInPicture.split("MakeInvisible(").length, 2);
+  assert.match(
+    pictureInPicture,
+    /void HideInProcessWindow\(gfx::NativeWindow window\) \{\n\s+auto\* host = views::NativeWidgetMacNSWindowHost::GetFromNativeWindow\(window\);\n\s+if \(host && host->GetInProcessNSWindowBridge\(\)\) \{\n\s+MakeInvisible\(window\.GetNativeNSWindow\(\)\);/,
+  );
+  assert.equal(pictureInPicture.split("HideInProcessWindow(").length, 4);
   assert.match(pin, /name:NSWindowWillCloseNotification/);
   assert.match(pin, /\[window removeObserver:self forKeyPath:@"alphaValue" context:kInvisibleAlphaContext\]/);
   assert.match(pin, /- \(void\)dealloc \{\n\s+\[self detach\];/);
@@ -166,6 +176,23 @@ test("the KVO guard pairs each registration with its own removal, through nested
   assert.deepEqual(unmatchedRegistrations(nestedArgument), ["[a addObserver:[Pin pinFor:a] forKeyPath:Path([b keyPath])]"]);
   const hidden = `auto add = @selector(addObserver:forKeyPath:options:context:);`;
   assert.equal(unmatchedRegistrations(hidden).length, 1);
+  const spaced = `[w addObserver :pin forKeyPath :@"x" options:0 context:c];
+[w removeObserver: pin forKeyPath : @"x" context : c];`;
+  assert.deepEqual(unmatchedRegistrations(spaced), []);
+  assert.deepEqual(keyValueSends(spaced).found.map((send) => [send.verb, send.receiver, send.observer, send.keyPath, send.context]), [
+    ["add", "w", "pin", '@"x"', "c"],
+    ["remove", "w", "pin", '@"x"', "c"],
+  ]);
+  assert.equal(unmatchedRegistrations(`[w addObserver :pin forKeyPath :@"x" options:0 context:c];`).length, 1);
+  const insideArgument = `[outer foo:[w addObserver:pin forKeyPath:@"x" options:0 context:c] bar:[w removeObserver:pin forKeyPath:@"x" context:c]];`;
+  assert.deepEqual(keyValueSends(insideArgument).found.map((send) => [send.verb, send.receiver, send.observer]), [
+    ["add", "w", "pin"],
+    ["remove", "w", "pin"],
+  ]);
+  assert.deepEqual(unmatchedRegistrations(insideArgument), []);
+  assert.deepEqual(unmatchedRegistrations(`[outer foo:[w addObserver:pin forKeyPath:@"x" options:0 context:c]];`), [
+    '[w addObserver:pin forKeyPath:@"x"]',
+  ]);
   const commented = `/* [a addObserver:p forKeyPath:@"x" options:0 context:c]; */`;
   assert.deepEqual(unmatchedRegistrations(commented), []);
 });

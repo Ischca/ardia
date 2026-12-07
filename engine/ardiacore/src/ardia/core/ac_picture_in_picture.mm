@@ -33,6 +33,7 @@
 #include "content/public/browser/web_contents.h"
 #include "ui/base/base_window.h"
 #include "ui/gfx/native_ui_types.h"
+#include "ui/views/cocoa/native_widget_mac_ns_window_host.h"
 #include "ardia/core/ac_browser.h"
 #include "ardia/core/ac_host_visibility.h"
 #include "ardia/core/ac_invisible_window.h"
@@ -137,13 +138,20 @@ void RecordClose(content::WebContents* opener, NSString* kind, bool entered_auto
   }
 }
 
+void HideInProcessWindow(gfx::NativeWindow window) {
+  auto* host = views::NativeWidgetMacNSWindowHost::GetFromNativeWindow(window);
+  if (host && host->GetInProcessNSWindowBridge()) {
+    MakeInvisible(window.GetNativeNSWindow());
+  }
+}
+
 void HideVideoOverlay(content::WebContents* opener) {
   auto* overlay = static_cast<VideoOverlayWindowViews*>(
       content::PictureInPictureWindowController::GetOrCreateVideoPictureInPictureController(
           opener)
           ->GetWindowForTesting());
   if (overlay) {
-    MakeInvisible(overlay->GetNativeWindow().GetNativeNSWindow());
+    HideInProcessWindow(overlay->GetNativeWindow());
   }
 }
 
@@ -156,7 +164,7 @@ class DocumentPipBrowsers : public BrowserCollectionObserver {
         WindowHost::ForBrowser(browser) || !browser->GetWindow()) {
       return;
     }
-    MakeInvisible(browser->GetWindow()->GetNativeWindow().GetNativeNSWindow());
+    HideInProcessWindow(browser->GetWindow()->GetNativeWindow());
   }
 
  private:
