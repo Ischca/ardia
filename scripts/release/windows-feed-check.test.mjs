@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_PUBLIC_KEY, windowsEnvelope } from "../windows/sign-update.mjs";
-import { checkWindowsFeed, parseWindowsManifest, verifyWindowsManifest, WindowsFeedError } from "./windows-feed-check.mjs";
+import { checkWindowsFeed, isAppVersion, parseWindowsManifest, verifyWindowsManifest, WindowsFeedError } from "./windows-feed-check.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./windows-feed-check.mjs", import.meta.url));
 const VECTORS = JSON.parse(readFileSync(new URL("../../packages/core-rs/tests/update-vectors.json", import.meta.url), "utf8"));
@@ -96,6 +96,16 @@ test("a signed manifest that installed apps would refuse is refused too, not onl
   ];
   for (const [what, manifest, code] of refused) {
     assert.throws(() => checkWindowsFeed(feedOf(key, manifest), { publicKey: key.publicPem }), refusal(code), what);
+  }
+});
+
+test("a feed's version must be one installed apps can compare, as ardia-update-core's Version::parse reads it", () => {
+  for (const { version } of VECTORS.versions.valid) assert.ok(isAppVersion(version), version);
+  for (const version of VECTORS.versions.ascending) assert.ok(isAppVersion(version), version);
+  for (const { version } of VECTORS.versions.invalid) assert.ok(!isAppVersion(version), JSON.stringify(version));
+  const key = releaseKey();
+  for (const version of ["1", "0.2.1000000000", "0.2.52-beta.1", "0.2.52-nightly.1000000000"]) {
+    assert.throws(() => checkWindowsFeed(feedOf(key, manifestOf({ version })), { publicKey: key.publicPem }), refusal("version"), version);
   }
 });
 

@@ -2476,7 +2476,20 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
 
     fn quit(&self) -> EngineResult<()> {
         self.require_host("quit through the host")?;
-        self.fire("app.quit", json!({}), 0)
+        self.on_owner()?;
+        let bus = self.shared.bus.clone();
+        self.transport.host_call(
+            "app.quit",
+            &json!({}),
+            0,
+            Box::new(move |result| {
+                if let Err(error) = result {
+                    log::warn!("desktop host app.quit failed, so Ardia stays open: {error}");
+                    bus.publish(EngineEvent::QuitCancelled);
+                }
+            }),
+        );
+        Ok(())
     }
 
     fn query(&self, query: EngineQuery) -> EngineResult<Value> {
@@ -5432,6 +5445,19 @@ mod tests {
         engine.answer_terminate_attempt(true, Some("3")).unwrap();
         engine.resolve_close_with_downloads(5, true).unwrap();
         assert!(engine.open_prompts().is_empty());
+    }
+
+    #[test]
+    fn a_quit_the_host_fails_to_take_ends_as_a_cancelled_quit() {
+        let (engine, host, _, _) = desktop();
+        let events = engine.subscribe();
+        engine.quit().unwrap();
+        assert!(!events.drain().contains(&EngineEvent::QuitCancelled));
+        assert_eq!(engine.events().quit_cancellations(), 0);
+        host.refuse.lock().push("app.quit".into());
+        engine.quit().unwrap();
+        assert!(events.drain().contains(&EngineEvent::QuitCancelled));
+        assert_eq!(engine.events().quit_cancellations(), 1);
     }
 
     #[test]

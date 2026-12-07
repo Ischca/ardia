@@ -210,6 +210,14 @@ test("a live stable feed that carries a nightly stops a publish", (t) => {
   refusesLiveFeed(dirs, "windows-update-stable.feed", /stable apps refuse the nightly 0\.2\.51-nightly\.3/);
 });
 
+for (const version of ["1", "0.2.1000000000"]) {
+  test(`a signed live feed whose version installed apps can't compare (${version}) stops a publish`, (t) => {
+    const dirs = world(t);
+    writeFileSync(join(dirs.releases, "v0.2.51", "windows-update-nightly.feed"), envelope(9000, version));
+    refusesLiveFeed(dirs, "windows-update-nightly.feed", new RegExp(`installed apps can't read ${version.replaceAll(".", "\\.")} as an Ardia version`));
+  });
+}
+
 test("the live feeds are checked against the pinned release key by default", (t) => {
   const dirs = world(t);
   writeFileSync(join(dirs.releases, "v0.2.51", "windows-update-stable.feed"), envelope(7000, "0.2.51"));

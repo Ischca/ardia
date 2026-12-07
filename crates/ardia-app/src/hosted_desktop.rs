@@ -424,6 +424,36 @@ mod tests {
     }
 
     #[test]
+    fn a_quit_the_engine_fails_to_take_leaves_ardia_running_with_nothing_armed() {
+        let app = held_update_app();
+        let folder = tempfile::tempdir().unwrap();
+        let attempt = app.claim_quit_attempt(false).unwrap();
+        app.bridge.lock().windows_installer =
+            Some((attempt, held_installer(folder.path(), 7414, NIGHTLY)));
+        app.continue_quit(attempt);
+        assert!(app.is_shutting_down());
+        assert!(app.bridge.lock().windows_installer.is_some());
+        app.engine()
+            .unwrap()
+            .events()
+            .publish(ardia_engine::EngineEvent::QuitCancelled);
+        for _ in 0..12 {
+            if app.pump().rounds == 0 && app.poll_parked() == 0 {
+                break;
+            }
+        }
+        assert!(
+            app.bridge.lock().windows_installer.is_none(),
+            "the installer is dropped without starting while Ardia stays open"
+        );
+        assert!(
+            !app.is_shutting_down(),
+            "Ardia leaves shutdown so the next quit works"
+        );
+        assert_eq!(start_held_update(&app, || false, NIGHTLY), None);
+    }
+
+    #[test]
     fn a_failed_update_is_told_in_a_window() {
         let app = held_update_app();
         let notice = crate::windows_updates::install_failure_notice();

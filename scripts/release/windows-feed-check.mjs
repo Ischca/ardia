@@ -12,8 +12,9 @@ when installed Windows apps would trust it: the signature verifies against --key
 (default scripts/windows/windows-update.pem), the manifest passes the strict
 schema ardia-update-core enforces (only version, build, x64 and arm64; each
 installer only url, sha256 and bytes; installer URLs under the GitHub releases
-prefix), it lists at least one installer, and on --channel stable it isn't a
-nightly. Anything else exits 1 with the reason on stderr.`;
+prefix), it lists at least one installer, its version is one installed apps
+can compare (major.minor.patch, up to 9 digits each, and -nightly.N on a
+nightly), and on --channel stable it isn't a nightly. Anything else exits 1 with the reason on stderr.`;
 
 export const MAX_WINDOWS_BUILD = 2 ** 53 - 1;
 export const MAX_WINDOWS_INSTALLER_BYTES = 2 ** 30;
@@ -40,6 +41,10 @@ const isAlphanumeric = (byte) => isDigit(byte) || (byte >= 0x41 && byte <= 0x5a)
 const isUrlPathByte = (byte) => isAlphanumeric(byte) || ".-_+/".includes(String.fromCharCode(byte));
 const isHostByte = (byte) => isAlphanumeric(byte) || byte === 0x2e || byte === 0x2d;
 const allBytes = (text, test) => [...Buffer.from(text, "latin1")].every(test);
+
+export function isAppVersion(text) {
+  return typeof text === "string" && text.length <= MAX_WINDOWS_VERSION_BYTES && /^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}(-nightly\.[0-9]{1,9})?$/.test(text);
+}
 
 export function isValidWindowsVersion(text) {
   if (text.length === 0 || text.length > MAX_WINDOWS_VERSION_BYTES || !isDigit(text.charCodeAt(0))) return false;
@@ -223,6 +228,7 @@ export function checkWindowsFeed(envelope, { publicKey, channel = null, publishe
   rawPublicKey(publicKey);
   const parsed = verifyWindowsManifest(publicKey, opened.manifest, opened.signature, publishedUnder);
   if (!CPUS.some((cpu) => parsed.installers[cpu])) refuse("kind", "the manifest lists no x64 or arm64 installer");
+  if (!isAppVersion(parsed.version)) refuse("version", `installed apps can't read ${parsed.version} as an Ardia version (major.minor.patch, up to 9 digits each, and -nightly.N on a nightly)`);
   if (channel === "stable" && parsed.version.includes("nightly")) refuse("channel", `stable apps refuse the nightly ${parsed.version}`);
   return parsed;
 }
