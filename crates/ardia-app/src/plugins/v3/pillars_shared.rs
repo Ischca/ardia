@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
@@ -9,7 +9,9 @@ use super::env::{Guard, V3Env};
 use super::extensions::{self, ExtensionHost as _};
 use super::lane::{EnvHost, Lane, LateInstall};
 use super::pillars::{PROFILE_RETRY, Pillars};
+use super::provenance::Installed;
 use super::staging::Journal;
+use super::suspension::{self, Suspensions};
 use super::themes::Themes;
 use super::webkit_bridge::WebKitPlan;
 
@@ -37,12 +39,15 @@ pub struct Shared {
     pub themes: Arc<Themes>,
     pub journal: Arc<Mutex<Journal>>,
     pub lane: Arc<Lane>,
+    pub suspensions: Arc<Mutex<Suspensions>>,
+    safe: AtomicBool,
     pending: Mutex<BTreeSet<String>>,
     live: Mutex<BTreeSet<String>>,
     kept: Mutex<BTreeSet<String>>,
     active: Mutex<BTreeMap<String, Weak<Pillars>>>,
     deferred: Mutex<BTreeMap<String, String>>,
     retrying: Mutex<BTreeSet<String>>,
+    unpaused: Mutex<Vec<String>>,
     watch: Mutex<Option<Guard>>,
     profiles_seen: Mutex<Option<String>>,
     cleanups: AtomicU64,
@@ -61,10 +66,10 @@ pub fn profiles_key(state: &ardia_state::BrowserState) -> String {
 impl Shared {
     pub fn new(data_dir: &Path, env: Arc<dyn V3Env>, persist: bool) -> Arc<Shared> {
         let sink_env = Arc::clone(&env);
-        let journal = if persist {
-            Journal::load(data_dir)
+        let (journal, suspensions) = if persist {
+            (Journal::load(data_dir), Suspensions::load(data_dir))
         } else {
-            Journal::in_memory()
+            (Journal::in_memory(), Suspensions::in_memory())
         };
         Arc::new(Shared {
             data_dir: data_dir.to_path_buf(),
@@ -76,12 +81,15 @@ impl Shared {
             env,
             journal: Arc::new(Mutex::new(journal)),
             lane: Lane::new(),
+            suspensions: Arc::new(Mutex::new(suspensions)),
+            safe: AtomicBool::new(false),
             pending: Mutex::default(),
             live: Mutex::default(),
             kept: Mutex::default(),
             active: Mutex::default(),
             deferred: Mutex::default(),
             retrying: Mutex::default(),
+            unpaused: Mutex::default(),
             watch: Mutex::new(None),
             profiles_seen: Mutex::new(None),
             cleanups: AtomicU64::new(0),
@@ -242,8 +250,13 @@ impl Shared {
             me.finish_late_install(&who, &slot, id_lane.as_deref());
         }));
         if !pushed
-            && let Err(problem) =
-                extensions::settle_late(&self.journal, profile, path, id.as_deref())
+            && let Err(problem) = extensions::settle_late(
+                &self.journal,
+                profile,
+                path,
+                id.as_deref(),
+                &Installed::default(),
+            )
         {
             log::warn!(target: "ardia_app::plugins::v3", "a late extension install: {problem}");
         }
@@ -257,7 +270,13 @@ impl Shared {
             .iter()
             .find(|entry| !entry.discard && entry.profile == profile && entry.path == path)
             .map(|entry| entry.plugin.clone());
-        if let Err(problem) = extensions::settle_late(&self.journal, profile, path, id) {
+        let proof = id
+            .and_then(|id| {
+                let store = self.host().extension_store(profile)?;
+                super::provenance::installed(&store, id)
+            })
+            .unwrap_or_default();
+        if let Err(problem) = extensions::settle_late(&self.journal, profile, path, id, &proof) {
             log::warn!(target: "ardia_app::plugins::v3", "a late extension install: {problem}");
         }
         if self.journal.lock().owes_rollback(path) {
@@ -268,6 +287,9 @@ impl Shared {
             self.after_rollback(path);
         } else {
             self.resume_deferred(path);
+        }
+        if self.is_safe() {
+            self.reconcile_suspension();
         }
         let Some(plugin) = plugin else {
             return;
@@ -331,7 +353,51 @@ impl Shared {
         self.schedule_cleanup();
     }
 
+    pub fn set_safe(self: &Arc<Self>, on: bool) {
+        self.safe.store(on, Ordering::Release);
+        self.watch_profiles();
+        self.schedule_suspension();
+    }
+
+    pub fn is_safe(&self) -> bool {
+        self.safe.load(Ordering::Acquire)
+    }
+
+    fn schedule_suspension(self: &Arc<Self>) {
+        let shared = Arc::clone(self);
+        self.lane
+            .push(Box::new(move || shared.reconcile_suspension()));
+    }
+
+    pub fn reconcile_suspension(self: &Arc<Self>) {
+        let host = self.host();
+        let safe = self.is_safe();
+        let problems = if safe {
+            suspension::suspend(&host, &self.journal, &self.suspensions, &self.data_dir)
+        } else {
+            suspension::resume(&host, &self.journal, &self.suspensions, &self.data_dir)
+        };
+        for problem in &problems {
+            log::warn!(target: "ardia_app::plugins::v3", "Safe Mode extensions: {problem}");
+        }
+        let unpaused = if safe { problems } else { Vec::new() };
+        let changed = *self.unpaused.lock() != unpaused;
+        *self.unpaused.lock() = unpaused;
+        if changed {
+            self.env.changed();
+        }
+    }
+
+    pub fn unpaused(&self) -> Vec<String> {
+        self.unpaused.lock().clone()
+    }
+
+    pub fn retry_suspension(self: &Arc<Self>) {
+        self.schedule_suspension();
+    }
+
     pub fn profiles_changed(self: &Arc<Self>) {
+        self.schedule_suspension();
         let active: Vec<Arc<Pillars>> = {
             let mut active = self.active.lock();
             active.retain(|_, known| known.strong_count() > 0);

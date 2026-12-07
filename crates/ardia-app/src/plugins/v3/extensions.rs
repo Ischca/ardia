@@ -11,6 +11,7 @@ use super::extensions_round::{Round, now_ms, path_text, under};
 pub use super::inflight::{
     RESTORE_RETRIES, RESTORED, UNRESTORED, finish_rollback, reload_settled, staged_path,
 };
+use super::provenance::Installed;
 use super::staging::{self, Journal, Owned, valid_extension_id};
 
 pub const LIST: &str = "ac_extensions_list";
@@ -43,6 +44,10 @@ pub trait ExtensionHost: Send + Sync {
     fn reload(&self, profile: &str, id: &str, path: &str) -> Result<Value, String> {
         self.call(profile, RELOAD, reload_args(id, path))
     }
+
+    fn extension_store(&self, _profile: &str) -> Option<PathBuf> {
+        None
+    }
 }
 
 pub fn reload_args(id: &str, path: &str) -> Value {
@@ -64,6 +69,7 @@ pub struct Listed {
     pub location: String,
     pub name: String,
     pub enabled: bool,
+    pub version: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -99,6 +105,7 @@ pub fn listed(host: &dyn ExtensionHost, profile: &str) -> Result<Vec<Listed>, St
                         location: text("location"),
                         name: text("name"),
                         enabled: item.get("enabled").and_then(Value::as_bool) == Some(true),
+                        version: text("version"),
                     })
                 })
                 .collect()
@@ -217,10 +224,11 @@ pub fn settle_late(
     profile: &str,
     path: &str,
     id: Option<&str>,
+    proof: &Installed,
 ) -> Result<(), String> {
     let mut journal = journal.lock();
     let attempt = journal.take_attempt(profile, path);
-    let landed = journal.landed_late(profile, path, id);
+    let landed = journal.landed_late(profile, path, id, proof);
     drop(journal);
     if let Some(attempt) = attempt {
         drop_attempt(&attempt);
@@ -301,7 +309,6 @@ pub fn remove_all(
     plugin: &str,
 ) -> Synced {
     let profiles = host.profiles();
-    let owned = journal.lock().of(plugin);
     let waiting: BTreeSet<String> = journal
         .lock()
         .pending_of(plugin)
@@ -329,6 +336,7 @@ pub fn remove_all(
                 .push(format!("{profile}: {UNLISTED} ({problem})")),
         }
     }
+    let owned = journal.lock().of(plugin);
     for entry in owned {
         if round.hold_busy(&entry, false) {
             continue;
