@@ -361,6 +361,68 @@ void ADatedCopyBeatsAnUndatedOne() {
   Expect(Count(carry, "replaced") == 1, scenario, "one replaced");
 }
 
+constexpr double kDayMs = 24.0 * 60 * 60 * 1000;
+
+base::DictValue Imported(std::string name,
+                         std::string domain,
+                         double created,
+                         double expires,
+                         int source_port) {
+  return base::DictValue()
+      .Set("name", std::move(name))
+      .Set("value", std::string("signed-in"))
+      .Set("domain", std::move(domain))
+      .Set("path", std::string("/"))
+      .Set("secure", true)
+      .Set("httpOnly", true)
+      .Set("sameSite", std::string("lax"))
+      .Set("priority", std::string("medium"))
+      .Set("sourceScheme", std::string("secure"))
+      .Set("sourcePort", source_port)
+      .Set("created", created)
+      .Set("lastAccess", base::Time::now_ms - 60'000)
+      .Set("expires", expires);
+}
+
+void ExpectSignedIn(const Carry& carry, const std::string& scenario, const std::string& name, double expires) {
+  Expect(Count(carry, "imported") == 1, scenario, "one imported, " + std::to_string(Count(carry, "imported")));
+  Expect(Count(carry, "rejected") == 0, scenario, "none rejected, " + std::to_string(Count(carry, "rejected")));
+  const CanonicalCookie* cookie = Find(carry, name);
+  Expect(cookie != nullptr, scenario, name + " is in Chromium");
+  if (!cookie) return;
+  Expect(cookie->ExpiryDate() == base::Time::FromMillisecondsSinceUnixEpoch(expires), scenario,
+         name + " keeps its expiry");
+  Expect(!cookie->IsExpired(base::Time::Now()), scenario, name + " is live");
+  Expect(cookie->CreationDate() <= base::Time::Now(), scenario, name + " isn't created in the future");
+}
+
+void AnArcSignInRefreshedForYearsStaysSignedIn() {
+  const std::string scenario = "an Arc sign-in cookie first set two years ago and refreshed since";
+  const double now = base::Time::now_ms;
+  const double expires = now + 300 * kDayMs;
+  Carry carry = CarryBack({}, Entries(Imported("user_session", ".github.com", now - 730 * kDayMs, expires, 443)),
+                          false);
+  ExpectSignedIn(carry, scenario, "user_session", expires);
+}
+
+void AZenSignInPastChromiumsCapStaysSignedIn() {
+  const std::string scenario = "a Zen host-only sign-in cookie three years old with a five-year expiry";
+  const double now = base::Time::now_ms;
+  Carry carry = CarryBack({}, Entries(Imported("sid", "github.com", now - 1095 * kDayMs, now + 1825 * kDayMs, -1)),
+                          false);
+  ExpectSignedIn(carry, scenario, "sid", now + 400 * kDayMs);
+}
+
+void AnOldCarryWithALongExpiryDoesntBeatANewerCookie() {
+  const std::string scenario = "a carried cookie created before Chromium's copy, with a long expiry";
+  const double now = base::Time::now_ms;
+  Carry carry = CarryBack({Chromium("sid", "c1", "example.com", CookieSameSite::LAX_MODE)},
+                          Entries(Imported("sid", "example.com", kChromiumCreated - kDayMs, now + 300 * kDayMs, 443)));
+  ExpectCookie(carry, scenario, "sid", "c1", "example.com", CookieSameSite::LAX_MODE);
+  Expect(Count(carry, "replaced") == 0, scenario, "none replaced");
+  Expect(Count(carry, "existing") == 1, scenario, "it counts as existing");
+}
+
 }
 
 int main() {
@@ -384,6 +446,9 @@ int main() {
   APartitionedCookieStopsWhenItsTopLevelSiteClears();
   APartitionedCookieStopsWhileItsTopLevelSiteIsClearing();
   NonCanonicalPartitionKeyIsRejected();
+  AnArcSignInRefreshedForYearsStaysSignedIn();
+  AZenSignInPastChromiumsCapStaysSignedIn();
+  AnOldCarryWithALongExpiryDoesntBeatANewerCookie();
   if (failures) {
     std::printf("%d failures\n", failures);
     return 1;

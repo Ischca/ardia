@@ -40,6 +40,7 @@ namespace {
 
 constexpr size_t kMaxCookies = 1000;
 constexpr size_t kMaxArgsBytes = 4 * 1024 * 1024;
+constexpr base::TimeDelta kMaxCookieLifetime = base::Days(400);
 
 std::optional<base::Time> TimeArg(const base::DictValue& dict,
                                   std::string_view key) {
@@ -89,9 +90,19 @@ int PortArg(const base::DictValue& dict) {
   return url::PORT_UNSPECIFIED;
 }
 
+base::Time CreationKeepingExpiry(base::Time creation,
+                                 std::optional<base::Time> expires,
+                                 base::Time now) {
+  if (!expires || *expires - kMaxCookieLifetime <= creation) {
+    return creation;
+  }
+  return std::min(*expires - kMaxCookieLifetime, now);
+}
+
 struct Imported {
   std::unique_ptr<net::CanonicalCookie> cookie;
   GURL source_url;
+  base::Time created;
   bool dated = false;
   std::string site;
   StorageClears::Mark mark;
@@ -136,9 +147,12 @@ std::optional<Imported> ToCookie(const base::Value& entry, base::Time now) {
   if (creation > now) {
     creation = now;
   }
+  const std::optional<base::Time> expires = TimeArg(*dict, "expires");
+  const base::Time stored_creation =
+      CreationKeepingExpiry(creation, expires, now);
   base::Time last_access = TimeArg(*dict, "lastAccess").value_or(creation);
-  if (last_access < creation) {
-    last_access = creation;
+  if (last_access < stored_creation) {
+    last_access = stored_creation;
   }
   if (last_access > now) {
     last_access = now;
@@ -161,8 +175,8 @@ std::optional<Imported> ToCookie(const base::Value& entry, base::Time now) {
   std::unique_ptr<net::CanonicalCookie> cookie =
       net::CanonicalCookie::CreateSanitizedCookie(
           source_url, *name, *value, domain_cookie ? *domain : std::string(),
-          *path, creation, TimeArg(*dict, "expires").value_or(base::Time()),
-          last_access, secure, dict->FindBool("httpOnly").value_or(false),
+          *path, stored_creation, expires.value_or(base::Time()), last_access,
+          secure, dict->FindBool("httpOnly").value_or(false),
           SameSiteArg(StringArg(*dict, "sameSite")),
           PriorityArg(StringArg(*dict, "priority")), std::move(partition_key),
           &status);
@@ -173,9 +187,14 @@ std::optional<Imported> ToCookie(const base::Value& entry, base::Time now) {
       cookie->Path() != *path) {
     return std::nullopt;
   }
-  return Imported{std::move(cookie), std::move(source_url),
-                  created.has_value(), std::string(), StorageClears::Mark(),
-                  std::string(), StorageClears::Mark()};
+  return Imported{std::move(cookie),
+                  std::move(source_url),
+                  creation,
+                  created.has_value(),
+                  std::string(),
+                  StorageClears::Mark(),
+                  std::string(),
+                  StorageClears::Mark()};
 }
 
 struct Counts {
@@ -215,7 +234,7 @@ bool Supersedes(const Imported& imported,
                 const net::CanonicalCookie& present,
                 net::CookieSameSite same_site) {
   return imported.dated && Changed(present, *imported.cookie, same_site) &&
-         imported.cookie->CreationDate() >
+         imported.created >
              std::max(present.CreationDate(), present.LastUpdateDate());
 }
 
@@ -292,7 +311,7 @@ bool NewerInBatch(const Imported& candidate, const Imported& held) {
   if (candidate.dated != held.dated) {
     return candidate.dated;
   }
-  return candidate.cookie->CreationDate() > held.cookie->CreationDate();
+  return candidate.created > held.created;
 }
 
 std::vector<Imported*> NewestOfEachCookie(std::vector<Imported>& cookies,
