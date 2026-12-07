@@ -193,7 +193,7 @@ mod macos {
             "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {DECLARED_DOWNLOAD_BYTES}\r\nContent-Disposition: attachment; filename=\"in-flight.bin\"\r\nConnection: close\r\n\r\n"
         );
         if stream.write_all(head.as_bytes()).is_err()
-            || stream.write_all(&[0u8; FIRST_DOWNLOAD_CHUNK]).is_err()
+            || stream.write_all(&vec![0u8; FIRST_DOWNLOAD_CHUNK]).is_err()
         {
             return;
         }
