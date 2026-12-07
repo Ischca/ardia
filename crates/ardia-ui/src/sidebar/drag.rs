@@ -441,6 +441,7 @@ pub struct DragState {
     pub tiles: Option<Bounds<Pixels>>,
     pub tiles_floor: f32,
     pub tiles_shift: Option<f32>,
+    pub grid: Option<Rc<GridTarget>>,
     pub list_top: Option<f32>,
     pub pinned_tail: Option<f32>,
     pub pin_zone: bool,
@@ -991,6 +992,7 @@ pub fn follow_page(
     }
     s.page = Some(profile.clone());
     s.tiles = None;
+    s.grid = None;
     s.over_tiles = false;
     if matches!(s.edge, EdgeHold::Armed { .. }) {
         s.edge = EdgeHold::Idle;
@@ -1255,7 +1257,7 @@ fn auto_scroll(window: &str, win: &mut Window, cx: &mut App) {
                         Some(())
                     });
                     if moved.is_some() {
-                        retarget(&key, window, cx);
+                        after_autoscroll(&key, window, cx);
                         window.refresh();
                     }
                     moved.is_some()
@@ -3440,6 +3442,29 @@ impl GridPlace {
     }
 }
 
+fn after_autoscroll(window: &str, win: &mut Window, cx: &mut App) {
+    retarget(window, win, cx);
+    reaim_grid(window, win, cx);
+}
+
+fn reaim_grid(window: &str, win: &mut Window, cx: &mut App) {
+    let aim = with_drag(window, |s| {
+        let grid = s.grid.clone().filter(|_| !s.pin_zone)?;
+        Some((grid, s.pointer?, s.dragging.clone()?))
+    });
+    if let Some((grid, pointer, dragged)) = aim {
+        grid.aim_slot(pointer, dragged, win, cx);
+    }
+}
+
+fn same_bounds(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
+    let near = |x: Pixels, y: Pixels| (f32::from(x) - f32::from(y)).abs() < 0.5;
+    near(a.origin.x, b.origin.x)
+        && near(a.origin.y, b.origin.y)
+        && near(a.size.width, b.size.width)
+        && near(a.size.height, b.size.height)
+}
+
 #[derive(Clone)]
 pub struct GridTarget {
     pub window: String,
@@ -3463,6 +3488,16 @@ fn index_head(heads: &[(TabId, bool)], gap: Option<usize>, slot: usize) -> Optio
     heads.get(index).map(|(h, _)| h.clone())
 }
 
+impl std::fmt::Debug for GridTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GridTarget")
+            .field("window", &self.window)
+            .field("cells", &self.cells)
+            .field("place", &self.place)
+            .finish_non_exhaustive()
+    }
+}
+
 impl GridTarget {
     pub fn moved(&self, event: &DragMoveEvent<TabDrag>, win: &mut Window, cx: &mut App) {
         if !self.current {
@@ -3481,7 +3516,11 @@ impl GridTarget {
                     return;
                 }
                 let resting = with_drag(&self.window, |s| {
-                    (matches!(s.lift, LiftPhase::Lifted) && s.tiles.is_none())
+                    let stale = match s.tiles_now() {
+                        None => true,
+                        Some(known) => !s.pin_zone && !same_bounds(known, bounds),
+                    };
+                    (matches!(s.lift, LiftPhase::Lifted) && stale)
                         .then(|| s.pointer.zip(s.dragging.clone()))
                         .flatten()
                 });
@@ -3506,25 +3545,31 @@ impl GridTarget {
         win: &mut Window,
         cx: &mut App,
     ) {
-        let total = self.cells + 1;
-        let fit = fitted_grid(total, self.inner, self.balanced, self.scale);
-        let width = fit.width;
+        let width = fitted_grid(self.cells + 1, self.inner, self.balanced, self.scale).width;
         with_drag(&self.window, |s| {
             s.place_grid(bounds, self.place);
             s.tile_target = Some(width);
+            s.grid = Some(Rc::new(self.clone()));
         });
         point_moved(&self.window, pointer, win, cx);
-        if !with_drag(&self.window, |s| {
-            s.lift.is_lifted() && s.kind != Some(DragKind::Group) && !drags_split(s)
-        }) {
+        self.aim_slot(pointer, dragged, win, cx);
+    }
+
+    fn aim_slot(&self, pointer: Point<Pixels>, dragged: TabId, win: &mut Window, cx: &mut App) {
+        let total = self.cells + 1;
+        let fit = fitted_grid(total, self.inner, self.balanced, self.scale);
+        let Some((bounds, was_over, over)) = with_drag(&self.window, |s| {
+            let aimable = s.lift.is_lifted() && s.kind != Some(DragKind::Group) && !drags_split(s);
+            s.tiles_now().filter(|_| aimable).map(|bounds| {
+                (
+                    bounds,
+                    s.over_tiles,
+                    s.into.is_none() && s.over_grid(pointer, s.over_tiles),
+                )
+            })
+        }) else {
             return;
-        }
-        let (was_over, over) = with_drag(&self.window, |s| {
-            (
-                s.over_tiles,
-                s.into.is_none() && s.over_grid(pointer, s.over_tiles),
-            )
-        });
+        };
         if !over {
             if was_over {
                 with_drag(&self.window, |s| {
@@ -5484,12 +5529,20 @@ mod tests {
         cx: &mut gpui::VisualTestContext,
     ) -> (bool, bool) {
         let aimed = with_drag(window, |s| {
-            s.over_tiles = false;
             s.pointer = Some(pointer);
-            s.over_grid(pointer, false)
+            s.over_grid(pointer, s.over_tiles)
         });
         cx.update(|win, cx| retarget(window, win, cx));
         (with_drag(window, |s| s.over_tiles), aimed)
+    }
+
+    fn fresh_grid_hits(
+        window: &str,
+        pointer: Point<Pixels>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (bool, bool) {
+        with_drag(window, |s| s.over_tiles = false);
+        grid_hits(window, pointer, cx)
     }
 
     #[gpui::test]
@@ -5503,40 +5556,159 @@ mod tests {
             scroll_list_to(&scroll, pre_scrolled);
             lifted_over_grid(window, &scroll);
             scroll_list_to(&scroll, pre_scrolled - 40.0);
-            let painted_top = 100.0 + pre_scrolled - 40.0;
+            let captured_bottom = 100.0 + pre_scrolled - 40.0 + 80.0;
             with_drag(window, |s| {
                 s.place_grid(
-                    Bounds::new(at(0., painted_top), size(gpui::px(200.), gpui::px(80.))),
+                    Bounds::new(
+                        at(0., captured_bottom - 80.),
+                        size(gpui::px(200.), gpui::px(80.)),
+                    ),
                     GridPlace::Scrolling,
                 )
             });
+
             scroll_list_to(&scroll, pre_scrolled - 100.0);
-            let grid_top = 100.0 + pre_scrolled - 100.0;
-            let inside = at(100., grid_top + 60.);
-            let below = at(100., grid_top + 80. + 30.);
+            let bottom = 100.0 + pre_scrolled - 100.0 + 80.0;
+            let between = (bottom + captured_bottom) / 2.0;
             assert_eq!(
-                grid_hits(window, inside, cx),
+                fresh_grid_hits(window, at(100., bottom - 20.), cx),
                 (true, true),
                 "pre-scrolled {pre_scrolled}: inside the scrolled grid"
             );
             assert_eq!(
-                grid_hits(window, below, cx),
+                fresh_grid_hits(window, at(100., between), cx),
                 (false, false),
-                "pre-scrolled {pre_scrolled}: below the scrolled grid"
+                "pre-scrolled {pre_scrolled}: between the captured and scrolled bottoms"
             );
+
             scroll_list_to(&scroll, pre_scrolled - 10.0);
-            let grid_top = 100.0 + pre_scrolled - 10.0;
+            let bottom = 100.0 + pre_scrolled - 10.0 + 80.0;
+            let between = (bottom + captured_bottom) / 2.0;
             assert_eq!(
-                grid_hits(window, at(100., grid_top + 80. + 30.), cx),
-                (false, false),
-                "pre-scrolled {pre_scrolled}: below the grid after scrolling back"
+                fresh_grid_hits(window, at(100., between), cx),
+                (true, true),
+                "pre-scrolled {pre_scrolled}: between the captured and scrolled-back bottoms"
             );
             assert_eq!(
-                grid_hits(window, at(100., grid_top + 10.), cx),
+                fresh_grid_hits(window, at(100., bottom + 20.), cx),
+                (false, false),
+                "pre-scrolled {pre_scrolled}: below the scrolled-back grid"
+            );
+
+            let inside_hysteresis = at(100., bottom + PIN_ZONE_HYSTERESIS / 2.0);
+            assert_eq!(
+                fresh_grid_hits(window, at(100., bottom - 10.), cx),
+                (true, true)
+            );
+            assert_eq!(
+                grid_hits(window, inside_hysteresis, cx),
                 (true, true),
-                "pre-scrolled {pre_scrolled}: inside the grid after scrolling back"
+                "pre-scrolled {pre_scrolled}: a held grid keeps its hysteresis edge"
+            );
+            assert_eq!(
+                fresh_grid_hits(window, inside_hysteresis, cx),
+                (false, false),
+                "pre-scrolled {pre_scrolled}: a fresh approach does not get the hysteresis"
             );
         }
+        forget_window(window);
+    }
+
+    #[gpui::test]
+    fn autoscroll_under_a_still_pointer_aims_and_drops_on_the_top_apps_tile(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let cx = cx.add_empty_window();
+        let window = "top-apps-still-pointer";
+        let tiles = ids(&["t0", "t1", "t2", "t3"]);
+        let dragged = id("dragged");
+        let scale = DeviceScale {
+            interface: 1.0,
+            backing: 2.0,
+        };
+        let inner = 200.0;
+        let fit = fitted_grid(tiles.len() + 1, inner, false, scale);
+        let rows = (tiles.len() + 1).div_ceil(fit.columns.max(1));
+        let grid_height = rows as f32 * (fit.height + fit.gap) - fit.gap;
+        let grid = GridTarget {
+            window: window.to_owned(),
+            emit: Emit::inert(),
+            sidebar: None,
+            cells: tiles.len(),
+            home: None,
+            inner,
+            balanced: false,
+            scale,
+            heads: Rc::new(tiles.iter().map(|t| (t.clone(), false)).collect()),
+            folders: false,
+            can_folder: Rc::new(HashSet::new()),
+            current: true,
+            place: GridPlace::Scrolling,
+        };
+        let grid_top_at = |offset: f32| 100.0 + offset;
+        let pointer = at(fit.width * 0.25, grid_top_at(-60.0) + fit.height / 2.0);
+
+        let scroll = gpui::ScrollHandle::new();
+        scroll_list_to(&scroll, -260.0);
+        lifted_over_grid(window, &scroll);
+        cx.update(|win, cx| {
+            grid.aim(
+                Bounds::new(
+                    at(0., grid_top_at(-260.0)),
+                    size(gpui::px(inner), gpui::px(grid_height)),
+                ),
+                pointer,
+                dragged.clone(),
+                win,
+                cx,
+            )
+        });
+        let row_spot = DropSpot::BeforeRow(id("r1"));
+        with_drag(window, |s| {
+            assert!(
+                !s.over_tiles,
+                "the pointer starts below the scrolled-away grid"
+            );
+            s.spot = Some(row_spot.clone());
+        });
+
+        scroll_list_to(&scroll, -60.0);
+        cx.update(|win, cx| after_autoscroll(window, win, cx));
+        let state = with_drag(window, |s| s.clone());
+        assert!(state.over_tiles);
+        assert_eq!(state.spot, Some(DropSpot::Tile(0)));
+
+        let mut order = tiles.clone();
+        order.extend(ids(&["r1", "dragged"]));
+        let mut pins: HashMap<TabId, Option<TabPin>> = tiles
+            .iter()
+            .map(|t| (t.clone(), Some(TabPin::TILE)))
+            .collect();
+        pins.insert(id("r1"), None);
+        pins.insert(dragged.clone(), None);
+        let drops = DropContext {
+            window: window.to_owned(),
+            emit: Emit::inert(),
+            pins: Rc::new(pins),
+            groups: Rc::new(HashMap::new()),
+            tiles: Rc::new(tiles.clone()),
+            order: Rc::new(order),
+            profile: ProfileId::default_profile(),
+            current: true,
+            selection: Rc::new(Vec::new()),
+            splits: Rc::new(HashMap::new()),
+            hold_groups: false,
+            folded: Rc::new(HashMap::new()),
+        };
+        assert_eq!(
+            drops.messages(&dragged, &state),
+            vec![Msg::DropTab {
+                tab: dragged.clone(),
+                before: Some(id("t0")),
+                group: None,
+                pin: Some(true),
+            }]
+        );
         forget_window(window);
     }
 
@@ -5552,12 +5724,12 @@ mod tests {
             with_drag(window, |s| s.place_grid(grid, GridPlace::Fixed));
             scroll_list_to(&scroll, scrolled_to);
             assert_eq!(
-                grid_hits(window, at(100., 100.), cx),
+                fresh_grid_hits(window, at(100., 100.), cx),
                 (true, true),
                 "list {pre_scrolled} -> {scrolled_to}: inside the fixed grid"
             );
             assert_eq!(
-                grid_hits(window, at(100., 150.), cx),
+                fresh_grid_hits(window, at(100., 150.), cx),
                 (false, false),
                 "list {pre_scrolled} -> {scrolled_to}: below the fixed grid"
             );
