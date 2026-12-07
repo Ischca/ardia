@@ -186,7 +186,10 @@ impl<'a> Round<'a> {
         let preexisting: BTreeSet<String> = {
             let journal = self.journal.lock();
             list.iter()
-                .filter(|item| !journal.owns(profile, &item.id))
+                .filter(|item| {
+                    !journal.owns(profile, &item.id)
+                        && (wanted.crx || !under(self.owned_root, &item.path))
+                })
                 .map(|item| item.id.clone())
                 .collect()
         };
@@ -197,8 +200,13 @@ impl<'a> Round<'a> {
         {
             Ok(id) => Ok((slot, id)),
             Err(problem) => {
-                if problem != super::lane::TIMED_OUT {
-                    self.settle(&slot);
+                if problem != super::lane::TIMED_OUT
+                    && let Err(settle_problem) = self
+                        .journal
+                        .lock()
+                        .settle(|known| !known.same_slot(&slot) || known.landed)
+                {
+                    self.out.problems.push(settle_problem);
                 }
                 Err(problem)
             }

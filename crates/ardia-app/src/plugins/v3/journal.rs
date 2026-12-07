@@ -242,7 +242,7 @@ impl Journal {
             let cleanup = Pending {
                 expected_id: Some(id.to_owned()),
                 discard: true,
-                landed: false,
+                landed: true,
                 ..slot.clone()
             };
             return if same_request {

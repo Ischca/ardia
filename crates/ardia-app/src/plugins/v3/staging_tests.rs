@@ -441,7 +441,7 @@ fn a_late_mismatched_crx_queues_discard_instead_of_adopting() {
     let pending = journal.lock().pending().to_vec();
     assert_eq!(pending.len(), 1);
     assert!(pending[0].discard);
-    assert!(!pending[0].landed);
+    assert!(pending[0].landed);
     assert_eq!(pending[0].expected_id.as_deref(), Some(mismatched.as_str()));
 }
 
