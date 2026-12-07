@@ -262,10 +262,29 @@ pub fn answer_folder_path(
     enabled_folder: Option<&str>,
     has_sync_data: impl FnOnce(&str) -> bool,
 ) -> Option<String> {
-    match path {
-        Some(path) if !path.is_empty() && enabled_folder == Some(path.as_str()) => Some(path),
+    let saved = enabled_folder.filter(|saved| !saved.trim().is_empty());
+    match path.filter(|path| !path.trim().is_empty()) {
+        Some(path)
+            if saved.is_some_and(|saved| {
+                folder_key(platform, saved) == folder_key(platform, &path)
+            }) =>
+        {
+            Some(path)
+        }
         path => ardia_ui::sync_api::chosen_folder(platform, path, has_sync_data),
     }
+}
+
+fn folder_key(platform: ardia_ui::platform_copy::Platform, path: &str) -> String {
+    let windows = matches!(platform, ardia_ui::platform_copy::Platform::Windows);
+    let (mut key, separator) = if windows {
+        (path.replace('/', "\\").to_ascii_lowercase(), '\\')
+    } else {
+        (path.to_owned(), '/')
+    };
+    let kept = key.trim_end_matches(separator).len().max(1).min(key.len());
+    key.truncate(kept);
+    key
 }
 
 pub fn this_device_details() -> DeviceDetails {
@@ -2151,9 +2170,13 @@ impl SyncEngine {
         let matches = match probe.drive_chain_exists() {
             Some(Err(drive::Problem::MarkerNotVisible)) => false,
             Some(result) => result.map_err(|_| PhraseProblem::Unavailable)?,
-            None => probe
-                .local_chain_state()
-                .map_err(|_| PhraseProblem::Unavailable)?,
+            None => probe.local_chain_state().map_err(|_| {
+                if vault::is_dir(Path::new(&folder)) {
+                    PhraseProblem::Unavailable
+                } else {
+                    PhraseProblem::FolderMissing
+                }
+            })?,
         };
         if !matches {
             let found = if let Some(account) = google_drive_account(&folder) {

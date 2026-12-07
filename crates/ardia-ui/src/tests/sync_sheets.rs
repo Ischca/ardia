@@ -486,29 +486,14 @@ fn a_locked_mac_offers_the_phrase_and_shows_why(cx: &mut TestAppContext) {
     assert!(!shown(cx, handle, "sync-phrase-change"));
 }
 
-#[gpui::test]
-fn a_locked_sheet_submits_to_its_saved_legacy_folder_while_it_is_disconnected(
-    cx: &mut TestAppContext,
-) {
-    let host = MockUiHost::fresh();
-    let handle = open(cx, &host);
-    let legacy = "/home/me/Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync";
+fn locked_on(legacy: &str, folder_info: Option<FolderInfo>) -> SyncStatus {
     let mut status = on(SyncState::Locked);
     status.folder = Some(legacy.into());
-    status.engine.folder_info = Some(FolderInfo {
-        path: legacy.into(),
-        default_path: String::new(),
-        exists: false,
-        writable: false,
-        has_sync_data: false,
-        ..folder()
-    });
-    host.set_sync_status(status);
-    cx.run_until_parked();
-    run(cx, handle, "lockedPhrase");
-    assert_eq!(sheet(cx, handle), Some("phrase"));
-    assert!(shown(cx, handle, "sync-phrase-folder"));
-    assert!(!shown(cx, handle, "sync-phrase-change"));
+    status.engine.folder_info = folder_info;
+    status
+}
+
+fn type_words(cx: &mut TestAppContext, handle: WindowHandle<SettingsWindowView>) -> String {
     let input: Entity<crate::primitives::text_input::TextInput> = handle
         .read_with(cx, |view, _| view.sync.phrase_input.clone())
         .expect("open")
@@ -516,6 +501,86 @@ fn a_locked_sheet_submits_to_its_saved_legacy_folder_while_it_is_disconnected(
     let words = ["abandon"; 24].join(" ");
     cx.update(|cx| input.update(cx, |input, cx| input.set_text(words.clone(), false, cx)));
     cx.run_until_parked();
+    words
+}
+
+fn phrase_error(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<SettingsWindowView>,
+) -> Option<String> {
+    handle
+        .read_with(cx, |view, _| match &view.sync.sheet {
+            Some(crate::settings::sync_sheets::SyncSheet::Phrase { error, .. }) => error.clone(),
+            _ => None,
+        })
+        .expect("open")
+}
+
+#[gpui::test]
+fn a_locked_sheet_submits_to_its_saved_legacy_folder_while_it_is_disconnected(
+    cx: &mut TestAppContext,
+) {
+    let host = MockUiHost::fresh();
+    let handle = open(cx, &host);
+    let legacy = "/home/me/Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync";
+    host.set_sync_status(locked_on(
+        legacy,
+        Some(FolderInfo {
+            path: legacy.into(),
+            default_path: String::new(),
+            exists: false,
+            writable: false,
+            has_sync_data: false,
+            ..folder()
+        }),
+    ));
+    cx.run_until_parked();
+    run(cx, handle, "lockedPhrase");
+    assert_eq!(sheet(cx, handle), Some("phrase"));
+    assert!(shown(cx, handle, "sync-phrase-folder"));
+    assert!(!shown(cx, handle, "sync-phrase-change"));
+    type_words(cx, handle);
+    host.queue_sync_answer(SyncAnswer::Phrase(Err(PhraseProblem::FolderMissing)));
+    run(cx, handle, "phraseConnect");
+    assert_eq!(sheet(cx, handle), Some("phrase"));
+    assert_eq!(
+        phrase_error(cx, handle).as_deref(),
+        Some(
+            "The sync folder isn’t connected. Reconnect it or wait for it to finish syncing, then try again."
+        )
+    );
+    host.queue_sync_answer(SyncAnswer::Phrase(Ok(())));
+    run(cx, handle, "phraseConnect");
+    assert_eq!(sheet(cx, handle), None);
+    let sent = host
+        .sync_actions()
+        .iter()
+        .filter(|a| matches!(a, SyncAction::EnterPhrase { folder, .. } if folder == legacy))
+        .count();
+    assert_eq!(sent, 2);
+}
+
+#[gpui::test]
+fn a_locked_sheet_opened_before_the_folder_lookup_answers_uses_the_saved_folder(
+    cx: &mut TestAppContext,
+) {
+    let host = MockUiHost::fresh();
+    let handle = open(cx, &host);
+    let legacy = "/home/me/Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync";
+    host.set_sync_status(locked_on(legacy, None));
+    cx.run_until_parked();
+    run(cx, handle, "lockedPhrase");
+    assert_eq!(sheet(cx, handle), Some("phrase"));
+    let folder = handle
+        .read_with(cx, |view, _| match &view.sync.sheet {
+            Some(crate::settings::sync_sheets::SyncSheet::Phrase { folder, .. }) => {
+                folder.as_ref().map(|info| info.path.clone())
+            }
+            _ => None,
+        })
+        .expect("open");
+    assert_eq!(folder.as_deref(), Some(legacy));
+    type_words(cx, handle);
     host.queue_sync_answer(SyncAnswer::Phrase(Ok(())));
     run(cx, handle, "phraseConnect");
     assert!(host.sync_actions().iter().any(|a| matches!(
