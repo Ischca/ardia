@@ -22,11 +22,13 @@ use x11rb::{
 type HitTestCallback = Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>;
 type FocusedCallback = Box<dyn FnMut(NativeViewId)>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct NativeViewPlacement {
     pub(crate) container: [i32; 4],
     pub(crate) view: [i32; 4],
     pub(crate) round_visible: bool,
+    pub(crate) layout: [f32; 2],
+    pub(crate) scales: [f32; 2],
 }
 
 impl NativeViewPlacement {
@@ -50,6 +52,11 @@ impl NativeViewPlacement {
                 height.max(1),
             ],
             round_visible: native_view.round_visible_clip,
+            layout: [
+                native_view.layout_size.width.0,
+                native_view.layout_size.height.0,
+            ],
+            scales: [native_view.scales().x, native_view.scales().y],
         })
     }
 
@@ -60,7 +67,33 @@ impl NativeViewPlacement {
             self.view
         }
     }
+
+    fn radius_limit(&self) -> f64 {
+        let [width, height] = if self.round_visible {
+            [self.container[2] as f32, self.container[3] as f32]
+        } else {
+            self.layout
+        };
+        f64::from(width.min(height).max(0.)) / 2.
+    }
+
+    fn screen_scales(&self) -> [f64; 2] {
+        let finite = |value: f32| {
+            if value.is_finite() && value > 0. {
+                f64::from(value)
+            } else {
+                1.
+            }
+        };
+        if self.round_visible {
+            [1., 1.]
+        } else {
+            self.scales.map(finite)
+        }
+    }
 }
+
+type CornerRadii = [(f64, f64); 4];
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct ContainerShape {
@@ -71,6 +104,16 @@ struct ContainerShape {
 impl ContainerShape {
     fn is_unshaped(&self) -> bool {
         self.mirrored_view_offset.is_none() && self.rounded.is_none()
+    }
+
+    fn keeps(&self, placement: NativeViewPlacement, [x, y]: [i32; 2]) -> bool {
+        let Some(rounded) = &self.rounded else {
+            return true;
+        };
+        let (x, y) = (x - placement.container[0], y - placement.container[1]);
+        rounded.iter().any(|&[left, top, width, height]| {
+            (left..left + width).contains(&x) && (top..top + height).contains(&y)
+        })
     }
 }
 
@@ -84,14 +127,24 @@ fn rounded_container_shape(
     } else {
         1.
     };
-    let device = |radius: Pixels| f64::from(f32::from(radius) * scale);
+    let limit = placement.radius_limit();
+    let [scale_x, scale_y] = placement.screen_scales();
+    let screen = |radius: Pixels| {
+        let layout = f64::from(f32::from(radius) * scale);
+        let layout = if layout.is_finite() {
+            layout.clamp(0., limit)
+        } else {
+            0.
+        };
+        (layout * scale_x, layout * scale_y)
+    };
     let bands = rounded_rect_bands(
         placement.rounded_rect(),
         [
-            device(radii.top_left),
-            device(radii.top_right),
-            device(radii.bottom_right),
-            device(radii.bottom_left),
+            screen(radii.top_left),
+            screen(radii.top_right),
+            screen(radii.bottom_right),
+            screen(radii.bottom_left),
         ],
     )?;
     let [_, _, width, height] = placement.container;
@@ -121,21 +174,28 @@ fn x11_rectangle([x, y, width, height]: [i32; 4]) -> xproto::Rectangle {
     }
 }
 
-fn rounded_rect_bands(rect: [i32; 4], radii: [f64; 4]) -> Option<Vec<[i32; 4]>> {
+fn rounded_rect_bands(rect: [i32; 4], radii: CornerRadii) -> Option<Vec<[i32; 4]>> {
     let [x, y, width, height] = rect;
     if width <= 0 || height <= 0 {
         return None;
     }
     let (w, h) = (f64::from(width), f64::from(height));
-    let limit = w.min(h) / 2.;
-    let radii = radii.map(|radius| {
-        if radius.is_finite() {
-            radius.clamp(0., limit)
+    let fit = |value: f64, limit: f64| {
+        if value.is_finite() {
+            value.clamp(0., limit)
         } else {
             0.
         }
+    };
+    let radii = radii.map(|(rx, ry)| {
+        let (rx, ry) = (fit(rx, w / 2.), fit(ry, h / 2.));
+        if rx > 0. && ry > 0. {
+            (rx, ry)
+        } else {
+            (0., 0.)
+        }
     });
-    if radii.iter().all(|radius| *radius <= 0.) {
+    if radii.iter().all(|(rx, _)| *rx <= 0.) {
         return None;
     }
     let [top_left, top_right, bottom_right, bottom_left] = radii;
@@ -155,15 +215,19 @@ fn rounded_rect_bands(rect: [i32; 4], radii: [f64; 4]) -> Option<Vec<[i32; 4]>> 
     (bands != whole).then_some(bands)
 }
 
-fn corner_inset(center: f64, height: f64, top_radius: f64, bottom_radius: f64) -> i32 {
-    let (radius, reach) = if center < top_radius {
-        (top_radius, top_radius - center)
-    } else if center > height - bottom_radius {
-        (bottom_radius, center - (height - bottom_radius))
+fn corner_inset(center: f64, height: f64, top: (f64, f64), bottom: (f64, f64)) -> i32 {
+    let ((rx, ry), reach) = if center < top.1 {
+        (top, top.1 - center)
+    } else if center > height - bottom.1 {
+        (bottom, center - (height - bottom.1))
     } else {
         return 0;
     };
-    let edge = radius - (radius * radius - reach * reach).max(0.).sqrt();
+    if rx <= 0. || ry <= 0. {
+        return 0;
+    }
+    let along = reach / ry;
+    let edge = rx - rx * (1. - along * along).max(0.).sqrt();
     (edge - 0.5).ceil().max(0.) as i32
 }
 
@@ -983,9 +1047,18 @@ impl X11NativeViews {
         let id = callback(position);
         let replaced = self.hit_test.take();
         self.hit_test.set(replaced.or(Some(callback)));
+        let scale = f64::from(self.scale.get());
+        let pixel = [
+            (f64::from(f32::from(position.x)) * scale).floor() as i32,
+            (f64::from(f32::from(position.y)) * scale).floor() as i32,
+        ];
         id.filter(|id| {
             self.views.borrow().iter().any(|attached| {
-                attached.id == *id && attached.view_alive && attached.placement.is_some()
+                attached.id == *id
+                    && attached.view_alive
+                    && attached
+                        .placement
+                        .is_some_and(|placement| attached.applied_shape.keeps(placement, pixel))
             })
         })
     }
@@ -1115,6 +1188,18 @@ mod tests {
             container,
             view,
             round_visible,
+            layout: [view[2] as f32, view[3] as f32],
+            scales: [1., 1.],
+        }
+    }
+
+    fn scaled_placement(view: [i32; 4], layout: [f32; 2], scales: [f32; 2]) -> NativeViewPlacement {
+        NativeViewPlacement {
+            container: view,
+            view: [0, 0, view[2], view[3]],
+            round_visible: false,
+            layout,
+            scales,
         }
     }
 
@@ -1124,34 +1209,38 @@ mod tests {
         })
     }
 
-    fn inside_rounded(x: i32, y: i32, width: i32, height: i32, radii: [f64; 4]) -> bool {
+    fn inside_rounded(x: i32, y: i32, width: i32, height: i32, radii: CornerRadii) -> bool {
         let (cx, cy) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
         let (w, h) = (f64::from(width), f64::from(height));
         let [top_left, top_right, bottom_right, bottom_left] = radii;
-        let corners = [
-            (top_left, top_left, top_left, cx < top_left && cy < top_left),
-            (
-                top_right,
-                w - top_right,
-                top_right,
-                cx > w - top_right && cy < top_right,
-            ),
-            (
-                bottom_right,
-                w - bottom_right,
-                h - bottom_right,
-                cx > w - bottom_right && cy > h - bottom_right,
-            ),
-            (
-                bottom_left,
-                bottom_left,
-                h - bottom_left,
-                cx < bottom_left && cy > h - bottom_left,
-            ),
-        ];
-        corners.into_iter().all(|(radius, ox, oy, in_corner)| {
-            !in_corner || (cx - ox).powi(2) + (cy - oy).powi(2) <= radius * radius
+        [
+            (top_left, top_left.0, top_left.1, -1., -1.),
+            (top_right, w - top_right.0, top_right.1, 1., -1.),
+            (bottom_right, w - bottom_right.0, h - bottom_right.1, 1., 1.),
+            (bottom_left, bottom_left.0, h - bottom_left.1, -1., 1.),
+        ]
+        .into_iter()
+        .all(|((rx, ry), ox, oy, side_x, side_y)| {
+            let (dx, dy) = (cx - ox, cy - oy);
+            rx <= 0.
+                || ry <= 0.
+                || dx * side_x <= 0.
+                || dy * side_y <= 0.
+                || (dx / rx).powi(2) + (dy / ry).powi(2) <= 1.
         })
+    }
+
+    fn assert_exact(shape: Option<Vec<[i32; 4]>>, width: i32, height: i32, radii: CornerRadii) {
+        let shape = shape.unwrap_or_else(|| vec![[0, 0, width, height]]);
+        for y in 0..height {
+            for x in 0..width {
+                assert_eq!(
+                    kept(&shape, x, y),
+                    inside_rounded(x, y, width, height, radii),
+                    "pixel ({x}, {y}) of {width}x{height} with radii {radii:?}"
+                );
+            }
+        }
     }
 
     fn corners(top: f32, bottom: f32) -> Corners<Pixels> {
@@ -1163,14 +1252,25 @@ mod tests {
         }
     }
 
+    fn circles(radii: [f64; 4]) -> CornerRadii {
+        radii.map(|radius| (radius, radius))
+    }
+
     #[test]
     fn zero_radius_leaves_the_container_unshaped() {
         let page = placement([240, 52, 800, 600], [0, 0, 800, 600], false);
         assert_eq!(rounded_container_shape(&page, Corners::default(), 1.), None);
         assert_eq!(rounded_container_shape(&page, Corners::default(), 2.), None);
         assert_eq!(rounded_container_shape(&page, corners(0.2, 0.2), 1.), None);
-        assert_eq!(rounded_rect_bands([0, 0, 0, 600], [8.; 4]), None);
-        assert_eq!(rounded_rect_bands([0, 0, 800, 600], [f64::NAN; 4]), None);
+        assert_eq!(rounded_rect_bands([0, 0, 0, 600], circles([8.; 4])), None);
+        assert_eq!(
+            rounded_rect_bands([0, 0, 800, 600], circles([f64::NAN; 4])),
+            None
+        );
+        assert_eq!(
+            rounded_rect_bands([0, 0, 800, 600], [(8., 0.), (0., 8.), (0., 0.), (-1., 4.)]),
+            None
+        );
     }
 
     #[test]
@@ -1194,20 +1294,92 @@ mod tests {
                     bottom_left: to_logical[3],
                 },
                 1.,
-            )
-            .expect("a rounded rect is shaped");
+            );
+            assert!(shape.is_some(), "{rect:?} with radii {radii:?} is shaped");
             let limit = f64::from(width.min(height)) / 2.;
-            let fitted = radii.map(|radius| radius.min(limit));
-            for y in 0..height {
-                for x in 0..width {
-                    assert_eq!(
-                        kept(&shape, x, y),
-                        inside_rounded(x, y, width, height, fitted),
-                        "pixel ({x}, {y}) of {rect:?} with radii {radii:?}"
-                    );
-                }
-            }
+            assert_exact(
+                shape,
+                width,
+                height,
+                circles(radii.map(|radius| radius.min(limit))),
+            );
         }
+    }
+
+    #[test]
+    fn display_scales_of_125_and_150_percent_round_exactly() {
+        for (scale, device_radius) in [(1.25f32, 12.5), (1.5, 15.)] {
+            let page = placement([0, 0, 101, 77], [0, 0, 101, 77], false);
+            let shape = rounded_container_shape(&page, corners(0., 10.), scale);
+            assert!(shape.is_some(), "{scale}x is shaped");
+            assert_exact(
+                shape,
+                101,
+                77,
+                circles([0., 0., device_radius, device_radius]),
+            );
+        }
+    }
+
+    #[test]
+    fn one_and_two_pixel_radii_and_frames_stay_exact() {
+        let page = placement([0, 0, 300, 200], [0, 0, 300, 200], false);
+        assert_eq!(rounded_container_shape(&page, corners(0., 1.), 1.), None);
+        for (radius, scale) in [(1., 2.), (2., 1.), (2., 1.5)] {
+            let shape = rounded_container_shape(&page, corners(0., radius), scale)
+                .expect("a corner pixel's centre lies outside the arc");
+            assert!(!kept(&shape, 0, 199) && kept(&shape, 1, 199));
+            assert!(!kept(&shape, 299, 199) && kept(&shape, 298, 199));
+            assert!(kept(&shape, 0, 197) && kept(&shape, 0, 0));
+            let device = f64::from(radius * scale);
+            assert_exact(Some(shape), 300, 200, circles([0., 0., device, device]));
+        }
+        for frame in [[0, 0, 1, 1], [0, 0, 2, 2], [0, 0, 300, 1], [0, 0, 300, 2]] {
+            let tiny = placement(frame, frame, false);
+            assert_eq!(rounded_container_shape(&tiny, corners(8., 8.), 1.), None);
+        }
+    }
+
+    #[test]
+    fn scaled_peek_pages_round_their_corners_by_the_view_scale_too() {
+        let peek = scaled_placement([200, 100, 400, 300], [800., 600.], [0.5, 0.5]);
+        let unscaled = placement([0, 0, 400, 300], [0, 0, 400, 300], false);
+        assert_eq!(
+            rounded_container_shape(&peek, corners(20., 20.), 1.),
+            rounded_container_shape(&unscaled, corners(10., 10.), 1.)
+        );
+        assert_eq!(
+            rounded_container_shape(&peek, corners(10., 10.), 2.),
+            rounded_container_shape(&unscaled, corners(10., 10.), 1.)
+        );
+
+        let small = scaled_placement([0, 0, 20, 15], [40., 30.], [0.5, 0.5]);
+        let plain = placement([0, 0, 20, 15], [0, 0, 20, 15], false);
+        let capped = rounded_container_shape(&small, corners(12., 12.), 1.);
+        assert_eq!(capped, rounded_container_shape(&plain, corners(6., 6.), 1.));
+        assert_ne!(
+            capped,
+            rounded_container_shape(&plain, corners(7.5, 7.5), 1.)
+        );
+
+        let squashed = scaled_placement([0, 0, 400, 150], [800., 600.], [0.5, 0.25]);
+        let shape = rounded_container_shape(&squashed, corners(20., 20.), 1.);
+        assert!(shape.is_some());
+        assert_exact(shape, 400, 150, [(10., 5.); 4]);
+    }
+
+    #[test]
+    fn a_click_counts_for_the_page_only_on_a_pixel_its_host_keeps() {
+        let page = placement([240, 52, 800, 600], [0, 0, 800, 600], false);
+        let rounded = ContainerShape {
+            mirrored_view_offset: None,
+            rounded: rounded_container_shape(&page, corners(0., 10.), 1.),
+        };
+        assert!(!rounded.keeps(page, [240, 651]));
+        assert!(rounded.keeps(page, [250, 651]));
+        assert!(rounded.keeps(page, [240, 52]));
+        assert!(!rounded.keeps(page, [1039, 651]));
+        assert!(ContainerShape::default().keeps(page, [240, 651]));
     }
 
     #[test]
