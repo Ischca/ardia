@@ -1951,6 +1951,7 @@ mod tests {
             switched.via_of(&switched.items[1]),
             Some(SuggestionVia::OpenTab)
         );
+        assert!(searches_for(&switched.items[2], "haroon@MÜNCHEN.de"));
 
         let fullwidth = email_rows("haroon@ｇｍａｉｌ.com", history(), &[], true, true);
         assert!(searches_for(&fullwidth.items[0], "haroon@ｇｍａｉｌ.com"));
