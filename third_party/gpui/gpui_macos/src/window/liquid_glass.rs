@@ -2169,14 +2169,15 @@ mod tests {
                 .sync(&layout, &fixture.host, &fixture.gpui_view)
         });
         assert_eq!(units.len(), 1);
-        let (_, container) = &units[0];
-        let slot: Retained<NSView> = unsafe { msg_send![&**container, contentView] };
+        let (_, clip) = &units[0];
+        let container = group_container(clip);
+        let slot = group_slot(clip);
         let translates: Bool =
             unsafe { msg_send![&*slot, translatesAutoresizingMaskIntoConstraints] };
         assert!(!translates.as_bool());
         assert_ne!(slot.frame().size.width, 140.);
         unsafe {
-            let _: () = msg_send![&**container, layoutSubtreeIfNeeded];
+            let _: () = msg_send![&*container, layoutSubtreeIfNeeded];
         }
         assert_eq!(slot.frame().size.width, 140.);
         fixture.glass.remove();
