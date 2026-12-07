@@ -19,6 +19,7 @@ struct Scene {
     folders: Vec<GroupId>,
     names: HashMap<GroupId, &'static str>,
     dragged: TabId,
+    today: Vec<TabId>,
 }
 
 fn scene(cx: &mut TestAppContext, tiles: usize, balanced: bool) -> Scene {
@@ -95,6 +96,7 @@ fn scene(cx: &mut TestAppContext, tiles: usize, balanced: bool) -> Scene {
         folders,
         names,
         dragged: today[1].clone(),
+        today,
     }
 }
 
@@ -703,7 +705,17 @@ struct Step {
     row_face: bool,
 }
 
-fn descend_from_the_seventh_slot(scene: &Scene, cx: &mut TestAppContext, step: f32) -> Vec<Step> {
+fn step_to(scene: &Scene, visual: &mut VisualTestContext, at: Point<Pixels>) -> Step {
+    move_to(visual, at);
+    let seen = seen(scene, visual, f32::from(at.y));
+    Step {
+        seen,
+        tile_face: visual.debug_bounds("drag-ghost-tile-face").is_some(),
+        row_face: visual.debug_bounds("drag-ghost-row-face").is_some(),
+    }
+}
+
+fn hover_the_seventh_slot(scene: &Scene, cx: &mut TestAppContext) -> (Lifted, Point<Pixels>) {
     let slot = seventh_slot(scene, cx);
     let mut lifted = lift(scene, cx);
     walk(
@@ -714,17 +726,45 @@ fn descend_from_the_seventh_slot(scene: &Scene, cx: &mut TestAppContext, step: f
     for _ in 0..12 {
         move_to(&mut lifted.visual, slot);
     }
+    (lifted, slot)
+}
+
+fn descend_until_lit(
+    scene: &Scene,
+    visual: &mut VisualTestContext,
+    from: Point<Pixels>,
+    step: f32,
+) -> Vec<Step> {
+    let mut steps = Vec::new();
+    let mut at = from;
+    for _ in 0..40 {
+        let next = step_to(scene, visual, at);
+        let lit = matches!(next.seen.aim, Aim::Into(_));
+        steps.push(next);
+        if lit {
+            return steps;
+        }
+        at.y += px(step);
+    }
+    panic!(
+        "no folder lights on the way down\n{}",
+        trace(&steps.into_iter().map(|s| s.seen).collect::<Vec<_>>())
+    );
+}
+
+fn release_here(visual: &mut VisualTestContext, at: Point<Pixels>) {
+    visual.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    crate::sidebar::motion_clock::run_freely();
+}
+
+fn descend_from_the_seventh_slot(scene: &Scene, cx: &mut TestAppContext, step: f32) -> Vec<Step> {
+    let (mut lifted, slot) = hover_the_seventh_slot(scene, cx);
     let bottom = lifted.kyrra + 90.0;
     let mut steps = Vec::new();
     let mut y = f32::from(slot.y);
     while y <= bottom {
-        move_to(&mut lifted.visual, point(slot.x, px(y)));
-        let seen = seen(scene, &mut lifted.visual, y);
-        steps.push(Step {
-            seen,
-            tile_face: lifted.visual.debug_bounds("drag-ghost-tile-face").is_some(),
-            row_face: lifted.visual.debug_bounds("drag-ghost-row-face").is_some(),
-        });
+        steps.push(step_to(scene, &mut lifted.visual, point(slot.x, px(y))));
         y += step;
     }
     release_at_start(&mut lifted);
@@ -829,5 +869,171 @@ fn the_ghost_paints_its_row_face_on_the_first_frame_a_folder_lights(cx: &mut Tes
             .filter(|s| matches!(s.seen.aim, Aim::Into(_)))
             .all(|s| !s.tile_face),
         "no lit frame paints the Top App face\n{faces}"
+    );
+}
+
+#[gpui::test]
+fn a_fast_jump_from_the_seventh_slot_deep_into_the_list_drops_where_the_pointer_is(
+    cx: &mut TestAppContext,
+) {
+    let scene = scene(cx, 6, false);
+    let window = scene.browser.window.as_str().to_owned();
+    let deep = tab_row(&scene.browser, cx, &scene.today[3]).center();
+    let (mut lifted, slot) = hover_the_seventh_slot(&scene, cx);
+    let at = point(slot.x, deep.y);
+    move_to(&mut lifted.visual, at);
+    let spot = with_drag(&window, |s| s.spot.clone());
+    release_here(&mut lifted.visual, at);
+    let first = crate::sidebar::drag_motion::group_row_key(&scene.folders[0]);
+    assert_ne!(
+        spot,
+        Some(crate::sidebar::drag::DropSpot::BeforeRow(first)),
+        "a jump deep into the list keeps pointer targeting"
+    );
+    let state = scene.browser.state();
+    assert_eq!(
+        state
+            .tab(scene.dragged.as_str())
+            .and_then(|t| t.pin.clone()),
+        None,
+        "the row stays in the list where it was dropped, aimed at {spot:?}"
+    );
+    assert_eq!(
+        state.group_of(scene.dragged.as_str()).map(|g| g.id.clone()),
+        None
+    );
+}
+
+#[gpui::test]
+fn returning_to_top_apps_while_the_seam_gap_eases_reserves_the_row_once(cx: &mut TestAppContext) {
+    let scene = scene(cx, 6, false);
+    let (mut lifted, slot) = hover_the_seventh_slot(&scene, cx);
+    let resting = step_to(&scene, &mut lifted.visual, slot).seen;
+    let reserved = resting.kyrra_top - resting.grid_bottom;
+    let down = descend_until_lit(&scene, &mut lifted.visual, slot, 4.0);
+    let inside = point(slot.x, lifted.grid.bottom() - px(20.));
+    let back: Vec<Seen> = (0..8)
+        .map(|_| step_to(&scene, &mut lifted.visual, inside).seen)
+        .collect();
+    release_at_start(&mut lifted);
+    let traces = format!(
+        "over the slot Kyrra sits {reserved:.1} below the grid\ndown:\n{}\nback:\n{}",
+        trace(&down.into_iter().map(|s| s.seen).collect::<Vec<_>>()),
+        trace(&back)
+    );
+    assert!(
+        back.iter().all(|s| s.aim == Aim::TopApps),
+        "Top Apps takes the pointer back\n{traces}"
+    );
+    let doubled: Vec<String> = back
+        .iter()
+        .filter(|s| s.kyrra_top - s.grid_bottom > reserved + 1.0)
+        .map(|s| format!("{:.1}", s.kyrra_top - s.grid_bottom))
+        .collect();
+    assert!(
+        doubled.is_empty(),
+        "the grid and the gap above Kyrra both hold the row: {doubled:?}\n{traces}"
+    );
+}
+
+#[gpui::test]
+fn a_row_dropped_on_the_first_lit_frame_below_the_seventh_slot_goes_into_kyrra(
+    cx: &mut TestAppContext,
+) {
+    let scene = scene(cx, 6, false);
+    let (mut lifted, slot) = hover_the_seventh_slot(&scene, cx);
+    let down = descend_until_lit(&scene, &mut lifted.visual, slot, 4.0);
+    let at = point(slot.x, px(down.last().map_or(0.0, |s| s.seen.y)));
+    release_here(&mut lifted.visual, at);
+    assert_eq!(
+        scene
+            .browser
+            .state()
+            .group_of(scene.dragged.as_str())
+            .map(|g| g.id.clone()),
+        Some(scene.folders[0].clone()),
+        "{}",
+        trace(&down.into_iter().map(|s| s.seen).collect::<Vec<_>>())
+    );
+}
+
+#[gpui::test]
+fn a_top_app_dragged_down_out_of_a_full_third_row_drops_into_kyrra_on_the_first_lit_frame(
+    cx: &mut TestAppContext,
+) {
+    let scene = scene(cx, 7, false);
+    let selector: &'static str =
+        Box::leak(format!("tile:{}", scene.tiles[6].as_str()).into_boxed_str());
+    let from = scene
+        .browser
+        .bounds(cx, selector)
+        .expect("the seventh Top App")
+        .center();
+    let mut visual = VisualTestContext::from_window(scene.browser.handle.into(), cx);
+    crate::sidebar::motion_clock::step_by_hand();
+    visual.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    let lifted_at = from + point(px(0.), px(12.));
+    move_to(&mut visual, lifted_at);
+    for _ in 0..12 {
+        move_to(&mut visual, lifted_at);
+    }
+    let down = descend_until_lit(&scene, &mut visual, lifted_at, 4.0);
+    let at = point(from.x, px(down.last().map_or(0.0, |s| s.seen.y)));
+    release_here(&mut visual, at);
+    let rows: Vec<Seen> = down.into_iter().map(|s| s.seen).collect();
+    let traces = trace(&rows);
+    let lit = &rows[rows.len() - 1];
+    let before = &rows[rows.len().saturating_sub(2)];
+    assert!(
+        (lit.grid_bottom - before.grid_bottom).abs() < 0.5,
+        "lighting Kyrra keeps the grid at its shrunk height\n{traces}"
+    );
+    let limit = 12.0 * crate::scale::current();
+    assert!(
+        rows.windows(2)
+            .all(|w| (w[1].kyrra_top - w[0].kyrra_top).abs() <= limit),
+        "Kyrra never jumps on the way down\n{traces}"
+    );
+    assert_eq!(
+        scene
+            .browser
+            .state()
+            .group_of(scene.tiles[6].as_str())
+            .map(|g| g.id.clone()),
+        Some(scene.folders[0].clone()),
+        "the Top App drops into Kyrra\n{traces}"
+    );
+}
+
+#[gpui::test]
+fn leaving_kyrra_for_a_row_gap_right_after_it_lights_keeps_the_row_face(cx: &mut TestAppContext) {
+    let scene = scene(cx, 6, false);
+    let (mut lifted, slot) = hover_the_seventh_slot(&scene, cx);
+    let down = descend_until_lit(&scene, &mut lifted.visual, slot, 4.0);
+    let lit_y = down.last().map_or(0.0, |s| s.seen.y);
+    let away = point(slot.x, px(lit_y + 20.0 * crate::scale::current()));
+    let after: Vec<Step> = (0..6)
+        .map(|_| step_to(&scene, &mut lifted.visual, away))
+        .collect();
+    release_at_start(&mut lifted);
+    let faces = down
+        .iter()
+        .chain(&after)
+        .map(|s| {
+            format!(
+                "y {:.1} {:?} tile {} row {}",
+                s.seen.y, s.seen.aim, s.tile_face, s.row_face
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        after.iter().any(|s| !matches!(s.seen.aim, Aim::Into(_))),
+        "the pointer leaves Kyrra\n{faces}"
+    );
+    assert!(
+        after.iter().all(|s| !s.tile_face && s.row_face),
+        "leaving Kyrra never paints the Top App face again\n{faces}"
     );
 }
