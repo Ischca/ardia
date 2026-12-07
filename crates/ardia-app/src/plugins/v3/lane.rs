@@ -4,12 +4,10 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::env::V3Env;
 use super::extensions::ExtensionHost;
-
-pub const ENGINE_WAIT: Duration = Duration::from_secs(30);
 
 pub type Job = Box<dyn FnOnce() + Send>;
 
@@ -98,120 +96,10 @@ impl Lane {
     }
 }
 
-pub type LateInstall = Arc<dyn Fn(&str, &str, Result<Value, String>) + Send + Sync>;
-
 pub const DROPPED: &str = "the engine dropped the request";
-
-pub type Late = Box<dyn FnOnce(Result<Value, String>) + Send>;
-
-pub enum ReplyState {
-    Pending,
-    Delivered(Result<Value, String>),
-    TimedOut(Option<Late>),
-    Finished,
-}
-
-#[derive(Clone)]
-pub struct ReplySlot(Arc<(Mutex<ReplyState>, Condvar)>);
-
-impl Default for ReplySlot {
-    fn default() -> ReplySlot {
-        ReplySlot(Arc::new((Mutex::new(ReplyState::Pending), Condvar::new())))
-    }
-}
-
-impl ReplySlot {
-    pub fn give(&self, reply: Result<Value, String>) {
-        let (state, ready) = &*self.0;
-        let mut state = state.lock();
-        match std::mem::replace(&mut *state, ReplyState::Finished) {
-            ReplyState::Pending => {
-                *state = ReplyState::Delivered(reply);
-                ready.notify_all();
-            }
-            ReplyState::TimedOut(late) => {
-                drop(state);
-                if let Some(late) = late {
-                    late(reply);
-                }
-            }
-            kept @ ReplyState::Delivered(_) => *state = kept,
-            ReplyState::Finished => {}
-        }
-    }
-
-    pub fn wait(&self, within: Duration, late: Option<Late>) -> Option<Result<Value, String>> {
-        let (state, ready) = &*self.0;
-        let deadline = Instant::now() + within;
-        let mut state = state.lock();
-        while matches!(*state, ReplyState::Pending) {
-            if ready.wait_until(&mut state, deadline).timed_out() {
-                break;
-            }
-        }
-        match std::mem::replace(&mut *state, ReplyState::Finished) {
-            ReplyState::Delivered(reply) => Some(reply),
-            ReplyState::Pending => {
-                *state = ReplyState::TimedOut(late);
-                None
-            }
-            other => {
-                *state = other;
-                None
-            }
-        }
-    }
-}
-
-struct Reply(ReplySlot);
-
-impl Drop for Reply {
-    fn drop(&mut self) {
-        self.0.give(Err(DROPPED.into()));
-    }
-}
 
 pub struct EnvHost {
     pub env: Arc<dyn V3Env>,
-    pub late: Option<LateInstall>,
-    pub reloaded: Option<LateInstall>,
-}
-
-fn sink(sink: Option<&LateInstall>, profile: &str, path: &str) -> Option<Late> {
-    sink.cloned().map(|sink| {
-        let profile = profile.to_owned();
-        let path = path.to_owned();
-        Box::new(move |outcome: Result<Value, String>| sink(&profile, &path, outcome)) as Late
-    })
-}
-
-impl EnvHost {
-    pub fn new(env: Arc<dyn V3Env>) -> EnvHost {
-        EnvHost {
-            env,
-            late: None,
-            reloaded: None,
-        }
-    }
-
-    fn ask(
-        &self,
-        profile: &str,
-        service: &str,
-        args: Value,
-        late: Option<Late>,
-    ) -> Result<Value, String> {
-        let slot = ReplySlot::default();
-        let reply = Reply(slot.clone());
-        self.env.engine_call(
-            profile,
-            service,
-            args,
-            Box::new(move |outcome| reply.0.give(outcome)),
-        );
-        slot.wait(self.env.engine_wait(), late)
-            .unwrap_or_else(|| Err(super::extensions::no_answer(service)))
-    }
 }
 
 impl ExtensionHost for EnvHost {
@@ -220,41 +108,15 @@ impl ExtensionHost for EnvHost {
     }
 
     fn call(&self, profile: &str, service: &str, args: Value) -> Result<Value, String> {
-        self.ask(profile, service, args, None)
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        self.env.engine_call(
+            profile,
+            service,
+            args,
+            Box::new(move |outcome| {
+                let _ = reply.send(outcome);
+            }),
+        );
+        answer.recv().unwrap_or_else(|_| Err(DROPPED.into()))
     }
-
-    fn install(&self, profile: &str, service: &str, args: Value) -> Result<Value, String> {
-        let path = args
-            .get("path")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        self.install_at(profile, service, &path, args)
-    }
-
-    fn install_at(
-        &self,
-        profile: &str,
-        service: &str,
-        slot: &str,
-        args: Value,
-    ) -> Result<Value, String> {
-        let late = sink(self.late.as_ref(), profile, slot);
-        self.ask(profile, service, args, late)
-    }
-
-    fn reload(&self, profile: &str, id: &str, path: &str) -> Result<Value, String> {
-        let late = sink(self.reloaded.as_ref(), profile, path);
-        let args = super::extensions::reload_args(id, path);
-        self.ask(profile, super::extensions::RELOAD, args, late)
-    }
-}
-
-pub fn owned_json(owned: &[super::staging::Owned]) -> Value {
-    Value::Array(
-        owned
-            .iter()
-            .map(|owned| json!({ "name": owned.name, "profile": owned.profile, "id": owned.id }))
-            .collect(),
-    )
 }

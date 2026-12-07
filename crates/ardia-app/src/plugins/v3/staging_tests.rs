@@ -1,0 +1,197 @@
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use serde_json::json;
+
+use super::bridge_shim;
+use super::crx;
+use super::extensions::{self, Foreign};
+use super::fake_engine::{config, write};
+use super::staging;
+
+fn vet(
+    target: &Path,
+    journaled: &BTreeSet<String>,
+    foreign: &Foreign,
+) -> impl Fn(&Path) -> Result<(), String> {
+    let target = target.to_path_buf();
+    let journaled = journaled.clone();
+    let foreign = foreign.clone();
+    move |next| extensions::vet(next, &target, false, &journaled, &foreign)
+}
+
+const KEY: &str =
+    "-----BEGIN PUBLIC KEY-----\nc2FtcGxlLXB1YmxpYy1rZXktYnl0ZXM=\n-----END PUBLIC KEY-----";
+
+#[test]
+fn a_candidate_with_another_identity_never_replaces_the_active_tree() {
+    let plugin = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let manifest = json!({ "manifest_version": 3, "name": "E", "version": "1" });
+    write(
+        &plugin.path().join("ext/manifest.json"),
+        &manifest.to_string(),
+    );
+    write(&plugin.path().join("ext/c.js"), "1");
+    let target = staging::staged_dir(data.path(), "p", "companion").unwrap();
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    let journaled = BTreeSet::from([crx::id_for_path(&target).unwrap()]);
+    let none = Foreign::new();
+    staging::stage_prepared(
+        plugin.path(),
+        "ext",
+        &target,
+        vet(&target, &journaled, &none),
+    )
+    .unwrap();
+    let working = std::fs::read_to_string(target.join("manifest.json")).unwrap();
+
+    let mut keyed = manifest;
+    keyed["key"] = json!(KEY);
+    write(&plugin.path().join("ext/manifest.json"), &keyed.to_string());
+    write(&plugin.path().join("ext/c.js"), "2");
+    let keyed_id = crx::id_from_manifest_key(&plugin.path().join("ext"))
+        .unwrap()
+        .unwrap();
+    let foreign = Foreign::from([("Default".to_owned(), BTreeSet::from([keyed_id]))]);
+    let unjournaled = BTreeSet::new();
+    for (journaled, foreign, reason) in [
+        (&journaled, &none, extensions::OTHER_ID),
+        (&unjournaled, &foreign, extensions::ALREADY_HAD),
+    ] {
+        let refused = staging::stage_prepared(
+            plugin.path(),
+            "ext",
+            &target,
+            vet(&target, journaled, foreign),
+        );
+        assert_eq!(refused, Err(reason.to_owned()));
+        assert_eq!(
+            std::fs::read_to_string(target.join("manifest.json")).unwrap(),
+            working
+        );
+        assert_eq!(std::fs::read_to_string(target.join("c.js")).unwrap(), "1");
+        let parent = target.parent().unwrap();
+        let names: Vec<String> = std::fs::read_dir(parent)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["companion".to_owned()], "nothing else is left");
+    }
+}
+
+#[test]
+fn an_invalid_or_foreign_crx_is_refused_before_it_replaces_the_package() {
+    let plugin = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let raw = [3u8; 16];
+    let good = crx::package(&raw, b"zip");
+    std::fs::create_dir_all(plugin.path()).unwrap();
+    std::fs::write(plugin.path().join("tool.crx"), &good).unwrap();
+    let target = staging::staged_dir(data.path(), "p", "tool")
+        .unwrap()
+        .with_extension("crx");
+    let journaled = BTreeSet::from([crx::encode_id(&raw)]);
+    let none = Foreign::new();
+    let vet = |next: &Path| extensions::vet(next, &target, true, &journaled, &none);
+    staging::stage_prepared(plugin.path(), "tool.crx", &target, vet).unwrap();
+    for broken in [b"not a package".to_vec(), crx::package(&[4u8; 16], b"zip")] {
+        std::fs::write(plugin.path().join("tool.crx"), &broken).unwrap();
+        assert!(staging::stage_prepared(plugin.path(), "tool.crx", &target, vet).is_err());
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            good,
+            "the last package stays"
+        );
+    }
+}
+
+#[test]
+fn dropping_the_manifest_key_is_caught_by_the_path_derived_id() {
+    let plugin = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let keyed = json!({ "manifest_version": 3, "name": "E", "version": "1", "key": KEY });
+    write(&plugin.path().join("ext/manifest.json"), &keyed.to_string());
+    let keyed_id = crx::id_from_manifest_key(&plugin.path().join("ext"))
+        .unwrap()
+        .unwrap();
+    let target = staging::staged_dir(data.path(), "p", "companion").unwrap();
+    let journaled = BTreeSet::from([keyed_id.clone()]);
+    let none = Foreign::new();
+    let vet = |next: &Path| extensions::vet(next, &target, false, &journaled, &none);
+    staging::stage_prepared(plugin.path(), "ext", &target, vet).unwrap();
+
+    let unkeyed = json!({ "manifest_version": 3, "name": "E", "version": "2" });
+    write(
+        &plugin.path().join("ext/manifest.json"),
+        &unkeyed.to_string(),
+    );
+    let derived = crx::id_for_path(&target).unwrap();
+    assert_ne!(derived, keyed_id);
+    let refused = staging::stage_prepared(plugin.path(), "ext", &target, vet);
+    assert_eq!(refused, Err(extensions::OTHER_ID.to_owned()));
+    let kept = std::fs::read_to_string(target.join("manifest.json")).unwrap();
+    assert!(kept.contains("\"key\""), "the keyed tree stays");
+
+    let real = std::fs::canonicalize(&target).unwrap();
+    #[cfg(unix)]
+    {
+        use sha2::Digest as _;
+        use std::os::unix::ffi::OsStrExt as _;
+        let digest = sha2::Sha256::digest(real.as_os_str().as_bytes());
+        assert_eq!(derived, crx::encode_id(&digest[..crx::ID_BYTES]));
+        let linked = tempfile::tempdir().unwrap();
+        let alias = linked.path().join("alias");
+        std::os::unix::fs::symlink(target.parent().unwrap(), &alias).unwrap();
+        assert_eq!(
+            crx::id_for_path(&alias.join("companion")).unwrap(),
+            derived,
+            "Chromium resolves links before it derives the id"
+        );
+    }
+    assert!(real.is_absolute());
+}
+
+#[test]
+fn a_restage_that_fails_keeps_the_last_working_tree() {
+    let plugin = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let good = r#"{"manifest_version":3,"name":"X","version":"1","content_scripts":[{"matches":["https://example.com/*"],"js":["c.js"]}]}"#;
+    write(&plugin.path().join("ext/manifest.json"), good);
+    write(&plugin.path().join("ext/c.js"), "1");
+    let target = staging::staged_dir(data.path(), "p", "companion").unwrap();
+    let inject = |next: &Path| bridge_shim::inject(next, &config(), "companion");
+    staging::stage_prepared(plugin.path(), "ext", &target, inject).expect("the first stage works");
+    let working = std::fs::read_to_string(target.join("manifest.json")).unwrap();
+    assert!(target.join(bridge_shim::BACKGROUND_FILE).is_file());
+
+    for broken in [
+        "{ not json".to_owned(),
+        r#"{"manifest_version":3,"web_accessible_resources":[{"resources":["%5f%5fardia/*"],"matches":["<all_urls>"]}]}"#.to_owned(),
+        r#"{"manifest_version":2}"#.to_owned(),
+    ] {
+        write(&plugin.path().join("ext/manifest.json"), &broken);
+        write(&plugin.path().join("ext/c.js"), "2");
+        assert!(staging::stage_prepared(plugin.path(), "ext", &target, inject).is_err());
+        assert_eq!(
+            std::fs::read_to_string(target.join("manifest.json")).unwrap(),
+            working,
+            "the previous tree stays in place"
+        );
+        assert_eq!(std::fs::read_to_string(target.join("c.js")).unwrap(), "1");
+        assert!(target.join(bridge_shim::BACKGROUND_FILE).is_file());
+        let parent = target.parent().unwrap();
+        let leftovers: Vec<String> = std::fs::read_dir(parent)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name != "companion")
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    write(&plugin.path().join("ext/manifest.json"), good);
+    staging::stage_prepared(plugin.path(), "ext", &target, inject).unwrap();
+    assert_eq!(std::fs::read_to_string(target.join("c.js")).unwrap(), "2");
+}

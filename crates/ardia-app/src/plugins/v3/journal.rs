@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -41,10 +41,6 @@ pub struct Pending {
     pub discard: bool,
     #[serde(default)]
     pub since_ms: i64,
-    #[serde(default)]
-    pub digest: String,
-    #[serde(default)]
-    pub landed: bool,
 }
 
 impl Pending {
@@ -55,7 +51,6 @@ impl Pending {
             && self.expected_id.as_deref().is_none_or(valid_extension_id)
             && (self.expected_id.is_some() || !self.discard)
             && self.path.len() <= MAX_PENDING_PATH
-            && self.digest.len() <= 64
     }
 
     pub fn same_slot(&self, other: &Pending) -> bool {
@@ -68,10 +63,6 @@ impl Pending {
 
     pub fn stale(&self, now_ms: i64) -> bool {
         now_ms.saturating_sub(self.since_ms) > PENDING_TTL_MS
-    }
-
-    fn attempt(&self, profile: &str, path: &str) -> bool {
-        !self.discard && self.profile == profile && self.path == path
     }
 }
 
@@ -93,22 +84,10 @@ struct Stored {
     pending: Vec<Pending>,
 }
 
-pub type Owed = Vec<(String, String)>;
-
-type Slot = (String, String);
-
-fn slot(profile: &str, path: &str) -> Slot {
-    (profile.to_owned(), path.to_owned())
-}
-
 pub struct Journal {
     path: Option<PathBuf>,
     owned: Vec<Owned>,
     pending: Vec<Pending>,
-    flying: BTreeSet<Slot>,
-    attempts: BTreeMap<Slot, PathBuf>,
-    reloads: BTreeMap<Slot, String>,
-    owed: BTreeMap<String, Owed>,
 }
 
 pub fn encoded(owned: &[Owned], pending: &[Pending]) -> Result<Vec<u8>, String> {
@@ -131,10 +110,6 @@ impl Journal {
             path: None,
             owned: Vec::new(),
             pending: Vec::new(),
-            flying: BTreeSet::new(),
-            attempts: BTreeMap::new(),
-            reloads: BTreeMap::new(),
-            owed: BTreeMap::new(),
         }
     }
 
@@ -158,10 +133,6 @@ impl Journal {
                 .filter(Pending::valid)
                 .take(MAX_JOURNAL_ENTRIES)
                 .collect(),
-            flying: BTreeSet::new(),
-            attempts: BTreeMap::new(),
-            reloads: BTreeMap::new(),
-            owed: BTreeMap::new(),
         }
     }
 
@@ -234,145 +205,6 @@ impl Journal {
             self.commit(self.owned.clone(), next)?;
         }
         Ok(gone)
-    }
-
-    pub fn fly(&mut self, profile: &str, path: &str) {
-        self.flying.insert(slot(profile, path));
-    }
-
-    pub fn fly_from(&mut self, profile: &str, path: &str, attempt: PathBuf) {
-        self.fly(profile, path);
-        self.attempts.insert(slot(profile, path), attempt);
-    }
-
-    pub fn land(&mut self, profile: &str, path: &str) {
-        self.flying.remove(&slot(profile, path));
-    }
-
-    pub fn take_attempt(&mut self, profile: &str, path: &str) -> Option<PathBuf> {
-        self.attempts.remove(&slot(profile, path))
-    }
-
-    pub fn holds_attempt(&self, file: &Path) -> bool {
-        self.attempts.values().any(|known| known == file)
-    }
-
-    pub fn flying(&self, profile: &str, path: &str) -> bool {
-        let key = slot(profile, path);
-        self.flying.contains(&key) || self.reloads.contains_key(&key)
-    }
-
-    pub fn flying_anywhere(&self, path: &str) -> bool {
-        self.owed.contains_key(path)
-            || self
-                .flying
-                .iter()
-                .chain(self.reloads.keys())
-                .any(|(_, known)| known == path)
-    }
-
-    pub fn reloading_anywhere(&self, path: &str) -> bool {
-        self.reloads.keys().any(|(_, known)| known == path)
-    }
-
-    pub fn settling_anywhere(&self, path: &str) -> bool {
-        self.reloading_anywhere(path)
-            || self
-                .flying
-                .iter()
-                .any(|key| key.1 == path && !self.attempts.contains_key(key))
-    }
-
-    pub fn reload_begin(&mut self, profile: &str, path: &str, id: &str) -> bool {
-        let key = slot(profile, path);
-        if self.reloads.contains_key(&key) {
-            return false;
-        }
-        self.reloads.insert(key, id.to_owned());
-        true
-    }
-
-    pub fn reload_end(&mut self, profile: &str, path: &str) {
-        self.reloads.remove(&slot(profile, path));
-    }
-
-    pub fn owe_rollback(&mut self, path: &str, loaded: Owed) {
-        let owed = self.owed.entry(path.to_owned()).or_default();
-        for entry in loaded {
-            if !owed.contains(&entry) {
-                owed.push(entry);
-            }
-        }
-    }
-
-    pub fn owes_rollback(&self, path: &str) -> bool {
-        self.owed.contains_key(path)
-    }
-
-    pub fn rollback_owed(&self, path: &str) -> Option<Owed> {
-        if self.settling_anywhere(path) {
-            return None;
-        }
-        self.owed.get(path).cloned()
-    }
-
-    pub fn rollback_done(&mut self, path: &str) {
-        self.owed.remove(path);
-    }
-
-    pub fn rollback_stuck(&self, path: &str) -> bool {
-        self.owes_rollback(path) && !self.settling_anywhere(path)
-    }
-
-    pub fn busy_under(&self, base: &Path) -> bool {
-        self.flying
-            .iter()
-            .chain(self.reloads.keys())
-            .map(|(_, path)| path)
-            .chain(self.owed.keys())
-            .any(|path| super::extensions_round::under(base, path))
-    }
-
-    pub fn landed_late(
-        &mut self,
-        profile: &str,
-        path: &str,
-        id: Option<&str>,
-    ) -> Result<(), String> {
-        self.land(profile, path);
-        self.attempts.remove(&slot(profile, path));
-        let mut next = self.pending.clone();
-        let mut stray = None;
-        for entry in next.iter_mut().filter(|entry| entry.attempt(profile, path)) {
-            match (id, entry.expected_id.as_deref()) {
-                (Some(id), None) => {
-                    entry.expected_id = Some(id.to_owned());
-                    entry.landed = true;
-                }
-                (Some(id), Some(expected)) if expected != id => {
-                    stray = Some(Pending {
-                        discard: true,
-                        expected_id: Some(id.to_owned()),
-                        digest: String::new(),
-                        landed: false,
-                        ..entry.clone()
-                    });
-                }
-                (Some(_), Some(_)) => entry.landed = true,
-                (None, _) => {}
-            }
-        }
-        if id.is_none() {
-            next.retain(|entry| !entry.attempt(profile, path));
-        }
-        if let Some(stray) = stray.filter(|_| id.is_some_and(valid_extension_id)) {
-            next.retain(|known| !known.same_slot(&stray));
-            next.push(stray);
-        }
-        if next == self.pending {
-            return Ok(());
-        }
-        self.commit(self.owned.clone(), next)
     }
 
     pub fn all(&self) -> &[Owned] {
