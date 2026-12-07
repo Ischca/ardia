@@ -26,12 +26,14 @@ pub mod program_decls;
 pub mod programs;
 pub mod safe_mode;
 pub mod scripts;
+pub mod settings_route;
 pub mod staging;
 pub mod style_shim;
 pub mod suspension;
 pub mod themes;
 pub mod ui;
 pub mod url_match;
+pub mod verified_source;
 pub mod webkit_bridge;
 
 #[cfg(test)]
@@ -54,6 +56,10 @@ mod inflight_tests;
 mod late_tests;
 #[cfg(all(test, unix))]
 mod official_guard_tests;
+#[cfg(all(test, unix))]
+mod official_repair_tests;
+#[cfg(all(test, unix))]
+mod official_trust_tests;
 #[cfg(test)]
 mod page_assets_tests;
 #[cfg(test)]
