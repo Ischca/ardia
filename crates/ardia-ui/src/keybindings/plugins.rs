@@ -846,12 +846,16 @@ fn outranks(a: (u64, &PluginBinding), b: (u64, &PluginBinding)) -> bool {
 fn intersect_when(a: Option<&When>, b: Option<&When>) -> Option<Option<When>> {
     match (a, b) {
         (None, None) => Some(None),
-        (Some(only), None) | (None, Some(only)) => Some(Some(only.clone())),
-        (Some(a), Some(b)) => a.can_overlap(b).then(|| {
-            Some(When {
-                terms: a.terms.iter().chain(&b.terms).cloned().collect(),
+        (Some(only), None) | (None, Some(only)) => {
+            only.can_overlap(only).then(|| Some(only.clone()))
+        }
+        (Some(a), Some(b)) => {
+            (a.can_overlap(a) && b.can_overlap(b) && a.can_overlap(b)).then(|| {
+                Some(When {
+                    terms: a.terms.iter().chain(&b.terms).cloned().collect(),
+                })
             })
-        }),
+        }
     }
 }
 
