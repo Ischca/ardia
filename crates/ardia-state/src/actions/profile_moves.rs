@@ -14,7 +14,7 @@ impl Tx<'_> {
         self.show_parked_pins_for(tabs, profile);
         let mut last = None;
         for id in tabs {
-            if self.move_tab_into_profile(id, profile, before) {
+            if self.move_tab_into_profile(id, profile, before, last.as_ref()) {
                 last = Some(id.clone());
             }
         }
@@ -52,6 +52,7 @@ impl Tx<'_> {
         id: &TabId,
         profile: &ProfileId,
         before: Option<&TabId>,
+        after: Option<&TabId>,
     ) -> bool {
         let Some(tab) = self.s.tabs.get(id).cloned() else {
             return false;
@@ -65,7 +66,6 @@ impl Tx<'_> {
         if window.kind == WindowKind::Incognito {
             return false;
         }
-        let old_index = window.tab_ids.iter().position(|t| t == id);
         self.remove_tabs(std::slice::from_ref(id), false);
         let Some(w) = self.s.windows.get(&window.id).cloned() else {
             return false;
@@ -73,8 +73,13 @@ impl Tx<'_> {
         let index = before
             .filter(|b| *b != id)
             .and_then(|b| w.tab_ids.iter().position(|t| t == b))
-            .or(old_index.map(|i| i.min(w.tab_ids.len())))
-            .unwrap_or(w.tab_ids.len());
+            .or_else(|| {
+                after
+                    .filter(|a| *a != id)
+                    .and_then(|a| w.tab_ids.iter().position(|t| t == a))
+                    .map(|i| i + 1)
+            })
+            .unwrap_or_else(|| self.arrival_index(&w, profile));
         let mut moved = (*tab).clone();
         moved.move_to_profile(profile.clone());
         moved.page = if tab.page.has_page() && !tab.url.is_empty() {
@@ -145,8 +150,11 @@ impl Tx<'_> {
             .filter(|v| v.tab_ids().iter().all(|t| members.contains(t)))
             .cloned()
             .collect();
+        let mut last: Option<TabId> = None;
         for id in &g.tab_ids {
-            self.move_tab_into_profile(id, profile, None);
+            if self.move_tab_into_profile(id, profile, None, last.as_ref()) {
+                last = Some(id.clone());
+            }
         }
         let arrived = |s: &BrowserState, id: &TabId| {
             s.tabs
@@ -357,7 +365,7 @@ impl Tx<'_> {
             }
         }
         for id in &arriving {
-            self.move_tab_into_profile(id, profile, before);
+            self.move_tab_into_profile(id, profile, before, None);
         }
         let mut windows: Vec<WindowId> = Vec::new();
         for id in &placed {

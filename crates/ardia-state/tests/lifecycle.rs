@@ -1368,3 +1368,93 @@ fn a_pin_parked_at_the_old_default_page_zoom_comes_back_at_the_new_one() {
     assert_eq!(parked_zooms(&w), [1.25, 1.5]);
     check_invariants(&w.state);
 }
+
+fn listed_in(e: &Env, profile: &ProfileId) -> Vec<TabId> {
+    e.order()
+        .into_iter()
+        .filter(|t| &e.tab_of(t).profile_id == profile)
+        .collect()
+}
+
+#[test]
+fn tabs_moved_to_another_profile_land_where_new_tabs_do() {
+    let positions = [
+        NewTabPosition::Top,
+        NewTabPosition::Bottom,
+        NewTabPosition::NextToCurrent,
+    ];
+    for personal_first in [false, true] {
+        for position in positions {
+            let mut e = Env::new();
+            let personal = e.w.default_profile();
+            let work = e.profile("Work");
+            let win = e.win.clone();
+            let fill = |e: &mut Env, profile: &ProfileId| {
+                e.switch(&win, profile);
+                if profile == &personal {
+                    e.tabs(["p1.com", "p2.com", "p3.com"]).to_vec()
+                } else {
+                    let made = e.tabs(["w1.com", "w2.com"]).to_vec();
+                    e.activate(&made[0]);
+                    made
+                }
+            };
+            let (moving, active_work) = if personal_first {
+                let moving = fill(&mut e, &personal);
+                (moving, fill(&mut e, &work)[0].clone())
+            } else {
+                let active_work = fill(&mut e, &work)[0].clone();
+                (fill(&mut e, &personal), active_work)
+            };
+            e.switch(&win, &personal);
+            e.set("newTabPosition", position);
+            let mut expected = listed_in(&e, &work);
+            let arriving = [moving[0].clone(), moving[1].clone()];
+            let at = match position {
+                NewTabPosition::Top => 0,
+                NewTabPosition::Bottom => expected.len(),
+                NewTabPosition::NextToCurrent => {
+                    expected.iter().position(|t| *t == active_work).unwrap() + 1
+                }
+            };
+            expected.splice(at..at, arriving.iter().cloned());
+            e.act(Action::MoveTabsToProfile {
+                tabs: arriving.to_vec(),
+                profile: work.clone(),
+                before: None,
+                background: false,
+            });
+            assert_eq!(
+                listed_in(&e, &work),
+                expected,
+                "{position:?} with personal tabs first: {personal_first}"
+            );
+            e.check();
+        }
+    }
+}
+
+#[test]
+fn a_little_ardia_page_opened_in_another_profile_lands_at_the_top() {
+    let mut e = Env::new();
+    let personal = e.w.default_profile();
+    let work = e.profile("Work");
+    let win = e.win.clone();
+    e.switch(&win, &work);
+    e.tabs(["w1.com", "w2.com"]);
+    e.switch(&win, &personal);
+    e.tabs(["p1.com", "p2.com"]);
+    e.set("newTabPosition", NewTabPosition::Top);
+    let little = e.open_win(WindowKind::LittleArdia, Some(personal.clone()), "link.com");
+    e.switch(&little, &work);
+    let page = e.w.active(&little);
+    e.promote_little(&little);
+    assert_eq!(e.win().profile_id, work);
+    assert_eq!(listed_in(&e, &work).first(), Some(&page));
+    let back = e.open_win(WindowKind::LittleArdia, Some(personal.clone()), "back.com");
+    let page = e.w.active(&back);
+    e.promote_little(&back);
+    assert_eq!(e.win().profile_id, personal);
+    assert_eq!(listed_in(&e, &personal).first(), Some(&page));
+    e.check();
+}
