@@ -8,6 +8,7 @@ use std::{
 
 use gpui::{
     Bounds, Corners, Hsla, NativeViewId, PaintNativeView, Pixels, Point, Rgba, ScaledPixels, Scene,
+    Size,
 };
 use gpui_util::ResultExt as _;
 use x11rb::{
@@ -27,8 +28,8 @@ pub(crate) struct NativeViewPlacement {
     pub(crate) container: [i32; 4],
     pub(crate) view: [i32; 4],
     pub(crate) round_visible: bool,
-    pub(crate) layout: [f32; 2],
-    pub(crate) scales: [f32; 2],
+    pub(crate) layout: Size<ScaledPixels>,
+    pub(crate) scales: Point<f32>,
 }
 
 impl NativeViewPlacement {
@@ -52,11 +53,8 @@ impl NativeViewPlacement {
                 height.max(1),
             ],
             round_visible: native_view.round_visible_clip,
-            layout: [
-                native_view.layout_size.width.0,
-                native_view.layout_size.height.0,
-            ],
-            scales: [native_view.scales().x, native_view.scales().y],
+            layout: native_view.layout_size,
+            scales: native_view.scales(),
         })
     }
 
@@ -69,15 +67,15 @@ impl NativeViewPlacement {
     }
 
     fn radius_limit(&self) -> f64 {
-        let [width, height] = if self.round_visible {
-            [self.container[2] as f32, self.container[3] as f32]
+        let shorter = if self.round_visible {
+            self.container[2].min(self.container[3]) as f32
         } else {
-            self.layout
+            self.layout.width.0.min(self.layout.height.0)
         };
-        f64::from(width.min(height).max(0.)) / 2.
+        f64::from(shorter.max(0.)) / 2.
     }
 
-    fn screen_scales(&self) -> [f64; 2] {
+    fn screen_scales(&self) -> Point<f64> {
         let finite = |value: f32| {
             if value.is_finite() && value > 0. {
                 f64::from(value)
@@ -86,9 +84,12 @@ impl NativeViewPlacement {
             }
         };
         if self.round_visible {
-            [1., 1.]
+            Point { x: 1., y: 1. }
         } else {
-            self.scales.map(finite)
+            Point {
+                x: finite(self.scales.x),
+                y: finite(self.scales.y),
+            }
         }
     }
 }
@@ -128,7 +129,7 @@ fn rounded_container_shape(
         1.
     };
     let limit = placement.radius_limit();
-    let [scale_x, scale_y] = placement.screen_scales();
+    let screen_scales = placement.screen_scales();
     let screen = |radius: Pixels| {
         let layout = f64::from(f32::from(radius) * scale);
         let layout = if layout.is_finite() {
@@ -136,7 +137,7 @@ fn rounded_container_shape(
         } else {
             0.
         };
-        (layout * scale_x, layout * scale_y)
+        (layout * screen_scales.x, layout * screen_scales.y)
     };
     let bands = rounded_rect_bands(
         placement.rounded_rect(),
@@ -1188,8 +1189,11 @@ mod tests {
             container,
             view,
             round_visible,
-            layout: [view[2] as f32, view[3] as f32],
-            scales: [1., 1.],
+            layout: Size {
+                width: ScaledPixels(view[2] as f32),
+                height: ScaledPixels(view[3] as f32),
+            },
+            scales: Point { x: 1., y: 1. },
         }
     }
 
@@ -1198,8 +1202,14 @@ mod tests {
             container: view,
             view: [0, 0, view[2], view[3]],
             round_visible: false,
-            layout,
-            scales,
+            layout: Size {
+                width: ScaledPixels(layout[0]),
+                height: ScaledPixels(layout[1]),
+            },
+            scales: Point {
+                x: scales[0],
+                y: scales[1],
+            },
         }
     }
 
