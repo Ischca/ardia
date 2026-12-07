@@ -13,7 +13,7 @@ mod macos {
     use std::io::{Read as _, Write as _};
     use std::net::{TcpListener, TcpStream};
     use std::path::{Path, PathBuf};
-    use std::process::Command;
+    use std::process::{Command, ExitStatus, Stdio};
     use std::rc::Rc;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicPtr, Ordering};
@@ -42,6 +42,7 @@ mod macos {
     const NOTHING_WAS_OBSERVED: i32 = 42;
     const NO_PAGE_VIEW: i32 = 43;
     const DOWNLOAD_NEVER_STREAMED: i32 = 44;
+    const CHILD_DEADLINE: Duration = Duration::from_secs(120);
 
     struct Survivor {
         object: Weak<AnyObject>,
@@ -294,6 +295,42 @@ mod macos {
         0
     }
 
+    fn run_child(
+        scenario: Scenario,
+        scratch: &Path,
+    ) -> std::io::Result<(Option<ExitStatus>, String)> {
+        let mut child = Command::new(std::env::current_exe()?)
+            .env(CHILD_SCRATCH, scratch)
+            .env(CHILD_SCENARIO, scenario.name())
+            .env("ARDIA_BACKGROUND", "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let pipe = child.stderr.take();
+        let reader = std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_string(&mut text);
+            }
+            text
+        });
+        let deadline = Instant::now() + CHILD_DEADLINE;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50))
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+            }
+        };
+        Ok((status, reader.join().unwrap_or_default()))
+    }
+
     fn verify(scenario: Scenario) -> bool {
         let scratch = std::env::temp_dir().join(format!(
             "ardia-webkit-exit-teardown-{}-{}",
@@ -302,15 +339,9 @@ mod macos {
         ));
         let _ = std::fs::remove_dir_all(&scratch);
         let _ = std::fs::create_dir_all(&scratch);
-        let output = std::env::current_exe().and_then(|exe| {
-            Command::new(exe)
-                .env(CHILD_SCRATCH, &scratch)
-                .env(CHILD_SCENARIO, scenario.name())
-                .env("ARDIA_BACKGROUND", "1")
-                .output()
-        });
+        let output = run_child(scenario, &scratch);
         let _ = std::fs::remove_dir_all(&scratch);
-        let output = match output {
+        let (status, stderr) = match output {
             Ok(output) => output,
             Err(error) => {
                 eprintln!(
@@ -320,9 +351,16 @@ mod macos {
                 return false;
             }
         };
-        let stderr = String::from_utf8_lossy(&output.stderr);
         let kvo_threw = stderr.contains("key value observers were still registered");
-        let verdict = match output.status.code() {
+        let Some(status) = status else {
+            eprintln!(
+                "FAIL {}: the exiting child did not finish within {CHILD_DEADLINE:?}, so it was killed",
+                scenario.name()
+            );
+            eprintln!("{stderr}");
+            return false;
+        };
+        let verdict = match status.code() {
             Some(0) if !kvo_threw => None,
             Some(STILL_OBSERVED_AFTER_EXIT) => Some(
                 "an observed object still had KVO observers after thread-local teardown at exit",
@@ -342,11 +380,7 @@ mod macos {
                 true
             }
             Some(reason) => {
-                eprintln!(
-                    "FAIL {}: {reason} (status {:?})",
-                    scenario.name(),
-                    output.status
-                );
+                eprintln!("FAIL {}: {reason} (status {status:?})", scenario.name());
                 eprintln!("{stderr}");
                 false
             }
