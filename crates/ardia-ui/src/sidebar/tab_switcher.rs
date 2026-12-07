@@ -41,6 +41,9 @@ pub const RING_REST: f32 = 1.0;
 pub const ICON_PREVIEW: f32 = 30.0;
 pub const ICON_LABEL: f32 = 13.0;
 pub const ICON_GLOBE: f32 = 12.0;
+pub const PANE_GAP: f32 = 2.0;
+pub const PANE_RADIUS: f32 = 4.0;
+pub const PANE_LABEL_GAP: f32 = 10.0;
 pub fn title_size() -> f32 {
     crate::primitives::tokens::type_size::small()
 }
@@ -361,6 +364,30 @@ fn surviving_split_entry(
         .filter(|pane| !shown.contains(pane))
         .collect();
     split_entry(state, owner, &free, None)
+}
+
+pub fn entry_panes(state: &BrowserState, window: &str, entry: &TabId) -> Vec<TabId> {
+    let lone = || vec![entry.clone()];
+    let Some(owner) = state.window(window) else {
+        return lone();
+    };
+    let Some(split) = state.split_of(entry.as_str()) else {
+        return lone();
+    };
+    let panes: Vec<TabId> = split
+        .tab_ids()
+        .into_iter()
+        .filter(|pane| {
+            state
+                .tab(pane.as_str())
+                .is_some_and(|tab| tab.window_id == owner.id && tab.profile_id == owner.profile_id)
+        })
+        .collect();
+    if panes.len() > 1 && panes.contains(entry) {
+        panes
+    } else {
+        lone()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1272,36 +1299,101 @@ fn wheel(
     }
 }
 
-fn card(
+fn pane_shot(
     c: &Chrome,
     tab: &Tab,
-    pick: Pick,
     colors: &SwitcherColors,
     picture: Option<std::sync::Arc<gpui::RenderImage>>,
+    radius: f32,
+) -> gpui::Div {
+    let (fill, glyph_color) = backdrop(tab, colors);
+    div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .rounded(px(radius))
+        .overflow_hidden()
+        .bg(fill)
+        .flex()
+        .items_center()
+        .justify_center()
+        .map(|this| match picture {
+            Some(picture) => this.child(
+                gpui::img(gpui::ImageSource::Render(picture))
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .rounded(px(radius))
+                    .object_fit(gpui::ObjectFit::Cover),
+            ),
+            None => this.child(tab_glyph(c, tab, ICON_PREVIEW, glyph_color)),
+        })
+}
+
+fn pane_label(c: &Chrome, tab: &Tab, colors: &SwitcherColors) -> AnyElement {
+    let debug_id = tab.id.clone();
+    div()
+        .debug_selector(move || format!("switcher-pane-label:{debug_id}"))
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(LABEL_GAP))
+        .child(tab_glyph(c, tab, ICON_LABEL, rgba(colors.on_panel).into()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(title_size()))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgba(colors.title))
+                .child(SharedString::from(tab.display_title())),
+        )
+        .into_any_element()
+}
+
+fn card(
+    c: &Chrome,
+    panes: &[&Tab],
+    entry: &TabId,
+    pick: Pick,
+    colors: &SwitcherColors,
+    pictures: &HashMap<TabId, std::sync::Arc<gpui::RenderImage>>,
 ) -> AnyElement {
     let Pick { focused, overflows } = pick;
-    let (fill, glyph_color) = backdrop(tab, colors);
     let ring = if focused {
         c.p.accent
     } else {
         rgba(colors.rest_ring).into()
     };
-    let title = SharedString::from(tab.display_title());
+    let split = panes.len() > 1;
     let emit = c.emit.clone();
     let key = c.window.id.as_str().to_owned();
-    let debug_id = tab.id.clone();
+    let debug_id = entry.clone();
+    let shots = panes.iter().map(|pane| {
+        let picture = pictures.get(&pane.id).cloned();
+        let radius = if split { PANE_RADIUS } else { PREVIEW_RADIUS };
+        let pane_id = pane.id.clone();
+        pane_shot(c, pane, colors, picture, radius)
+            .when(split, |this| {
+                this.debug_selector(move || format!("switcher-pane:{pane_id}"))
+            })
+            .into_any_element()
+    });
     div()
-        .id(SharedString::from(format!("switcher-card:{}", tab.id)))
+        .id(SharedString::from(format!("switcher-card:{entry}")))
         .debug_selector(move || format!("switcher-card:{debug_id}"))
         .flex_none()
         .w(px(CARD))
         .p(px(CARD_INSET))
         .rounded(px(CARD_RADIUS))
         .when(focused, |this| this.bg(rgba(colors.focus_fill)))
-        .on_mouse_move(highlight_on_move(key.clone(), tab.id.clone()))
+        .on_mouse_move(highlight_on_move(key.clone(), entry.clone()))
         .on_mouse_down(
             MouseButton::Left,
-            pick_on_click(key, tab.id.clone(), overflows, emit),
+            pick_on_click(key, entry.clone(), overflows, emit),
         )
         .child(
             div()
@@ -1310,21 +1402,10 @@ fn card(
                 .h(px(shot_height()))
                 .rounded(px(PREVIEW_RADIUS))
                 .overflow_hidden()
-                .bg(fill)
                 .flex()
-                .items_center()
-                .justify_center()
-                .map(|this| match picture {
-                    Some(picture) => this.child(
-                        gpui::img(gpui::ImageSource::Render(picture))
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .rounded(px(PREVIEW_RADIUS))
-                            .object_fit(gpui::ObjectFit::Cover),
-                    ),
-                    None => this.child(tab_glyph(c, tab, ICON_PREVIEW, glyph_color)),
-                })
+                .flex_row()
+                .gap(px(PANE_GAP))
+                .children(shots)
                 .child(
                     div()
                         .absolute()
@@ -1340,47 +1421,26 @@ fn card(
                 .px(px(LABEL_INSET))
                 .flex()
                 .items_center()
-                .gap(px(LABEL_GAP))
-                .child(tab_glyph(c, tab, ICON_LABEL, rgba(colors.on_panel).into()))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(title_size()))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgba(colors.title))
-                        .child(title),
-                ),
+                .gap(px(if split { PANE_LABEL_GAP } else { LABEL_GAP }))
+                .children(panes.iter().map(|pane| pane_label(c, pane, colors))),
         )
         .into_any_element()
 }
 
-fn list_row(c: &Chrome, tab: &Tab, pick: Pick, colors: &SwitcherColors) -> AnyElement {
-    let Pick { focused, overflows } = pick;
+fn list_pane(c: &Chrome, tab: &Tab, focused: bool, colors: &SwitcherColors) -> AnyElement {
     let site = if tab.url.is_empty() {
         String::new()
     } else {
         ardia_state::omnibox::url::breadcrumb_host(&tab.url)
     };
-    let emit = c.emit.clone();
-    let key = c.window.id.as_str().to_owned();
     let debug_id = tab.id.clone();
     div()
-        .id(SharedString::from(format!("switcher-row:{}", tab.id)))
-        .debug_selector(move || format!("switcher-row:{debug_id}"))
-        .h(px(LIST_ROW))
-        .px(px(LIST_INSET))
-        .rounded(px(CARD_RADIUS))
+        .debug_selector(move || format!("switcher-pane-label:{debug_id}"))
+        .flex_1()
+        .min_w_0()
         .flex()
         .items_center()
         .gap(px(LIST_GAP))
-        .when(focused, |this| this.bg(rgba(colors.focus_fill)))
-        .on_mouse_move(highlight_on_move(key.clone(), tab.id.clone()))
-        .on_mouse_down(
-            MouseButton::Left,
-            pick_on_click(key, tab.id.clone(), overflows, emit),
-        )
         .child(tab_glyph(c, tab, LIST_ICON, rgba(colors.on_panel).into()))
         .child(
             div()
@@ -1414,6 +1474,36 @@ fn list_row(c: &Chrome, tab: &Tab, pick: Pick, colors: &SwitcherColors) -> AnyEl
         .into_any_element()
 }
 
+fn list_row(
+    c: &Chrome,
+    panes: &[&Tab],
+    entry: &TabId,
+    pick: Pick,
+    colors: &SwitcherColors,
+) -> AnyElement {
+    let Pick { focused, overflows } = pick;
+    let emit = c.emit.clone();
+    let key = c.window.id.as_str().to_owned();
+    let debug_id = entry.clone();
+    div()
+        .id(SharedString::from(format!("switcher-row:{entry}")))
+        .debug_selector(move || format!("switcher-row:{debug_id}"))
+        .h(px(LIST_ROW))
+        .px(px(LIST_INSET))
+        .rounded(px(CARD_RADIUS))
+        .flex()
+        .items_center()
+        .gap(px(LIST_GAP))
+        .when(focused, |this| this.bg(rgba(colors.focus_fill)))
+        .on_mouse_move(highlight_on_move(key.clone(), entry.clone()))
+        .on_mouse_down(
+            MouseButton::Left,
+            pick_on_click(key, entry.clone(), overflows, emit),
+        )
+        .children(panes.iter().map(|pane| list_pane(c, pane, focused, colors)))
+        .into_any_element()
+}
+
 pub fn overlay(c: &Chrome) -> Option<AnyElement> {
     let key = c.window.id.as_str().to_owned();
     sync_tabs(c.state, &key);
@@ -1440,7 +1530,11 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
             };
             let offset = revealed_offset(open.index, start, size.viewport, CARD, CARD + GAP);
             let early = pictured_range(open.ids.len(), offset, size.viewport, CARD + GAP);
-            pictures_for(c, &open.ids[early]);
+            let early: Vec<TabId> = open.ids[early]
+                .iter()
+                .flat_map(|id| entry_panes(c.state, &key, id))
+                .collect();
+            pictures_for(c, &early);
         }
         return Some(div().child(watcher).children(sweep).into_any_element());
     }
@@ -1488,13 +1582,17 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
         stride,
         if list { 0.0 } else { GAP },
     );
-    let asked: &[TabId] = if list {
-        &[]
+    let shown_panes: Vec<Vec<TabId>> = open.ids[slice.range.clone()]
+        .iter()
+        .map(|id| entry_panes(c.state, &key, id))
+        .collect();
+    let asked: Vec<TabId> = if list {
+        Vec::new()
     } else {
-        &open.ids[slice.range.clone()]
+        shown_panes.iter().flatten().cloned().collect()
     };
-    let pictures = pictures_for(c, asked);
-    note_late_pictures(&key, asked, pictures.keys().cloned());
+    let pictures = pictures_for(c, &asked);
+    note_late_pictures(&key, &asked, pictures.keys().cloned());
     let mut items: Vec<AnyElement> = Vec::with_capacity(slice.range.len() + 2);
     if slice.leading > 0.0 {
         items.push(
@@ -1505,17 +1603,21 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
                 .into_any_element(),
         );
     }
-    for i in slice.range.clone() {
+    for (i, panes) in slice.range.clone().zip(&shown_panes) {
         let id = &open.ids[i];
-        let Some(tab) = c.state.tab(id.as_str()) else {
+        let tabs: Vec<&Tab> = panes
+            .iter()
+            .filter_map(|pane| c.state.tab(pane.as_str()).map(|tab| tab.as_ref()))
+            .collect();
+        if tabs.is_empty() {
             continue;
-        };
+        }
         let focused = i == open.index;
         let pick = Pick { focused, overflows };
         items.push(if list {
-            list_row(c, tab, pick, &colors)
+            list_row(c, &tabs, id, pick, &colors)
         } else {
-            card(c, tab, pick, &colors, pictures.get(id).cloned())
+            card(c, &tabs, id, pick, &colors, &pictures)
         });
     }
     if slice.trailing > 0.0 {
@@ -2011,6 +2113,29 @@ mod tests {
         session.show(&x);
         assert_eq!(session.order(), ["x", "b"]);
         assert_eq!(session.in_order(), ["x", "b"]);
+    }
+
+    #[test]
+    fn a_split_entry_draws_every_pane_in_split_order_and_a_lone_tab_only_itself() {
+        let mut session = Session::new();
+        let x = session.first_tab();
+        let a = session.open("a", None, false);
+        let b = session.open("b", None, false);
+        let c = session.open("c", None, false);
+        session.split(&[&a, &b, &c]);
+        let panes = |session: &Session, id: &TabId| {
+            let state = session.store.snapshot();
+            session.names(entry_panes(&state, session.window.as_str(), id))
+        };
+        for pane in [&a, &b, &c] {
+            assert_eq!(panes(&session, pane), ["a", "b", "c"]);
+        }
+        assert_eq!(panes(&session, &x), ["x"]);
+        session.close(&c);
+        assert_eq!(panes(&session, &a), ["a", "b"]);
+        assert_eq!(panes(&session, &b), ["a", "b"]);
+        session.close(&b);
+        assert_eq!(panes(&session, &a), ["a"]);
     }
 
     #[test]

@@ -890,3 +890,101 @@ fn ctrl_tab_still_steps_through_tabs_that_are_not_split(cx: &mut TestAppContext)
         assert_eq!(&browser.active(), expected, "{order}");
     }
 }
+
+fn drawn(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    prefix: &str,
+    tab: &ardia_state::TabId,
+) -> Option<gpui::Bounds<gpui::Pixels>> {
+    browser.bounds(cx, Box::leak(format!("{prefix}:{tab}").into_boxed_str()))
+}
+
+fn inside(outer: gpui::Bounds<gpui::Pixels>, inner: gpui::Bounds<gpui::Pixels>) -> bool {
+    inner.left() >= outer.left()
+        && inner.right() <= outer.right()
+        && inner.top() >= outer.top()
+        && inner.bottom() <= outer.bottom()
+}
+
+fn side_by_side(parts: &[gpui::Bounds<gpui::Pixels>]) -> bool {
+    parts
+        .windows(2)
+        .all(|pair| pair[0].right() <= pair[1].left())
+}
+
+#[gpui::test]
+fn a_split_draws_as_one_switcher_entry_showing_every_pane(cx: &mut TestAppContext) {
+    for (view, entry_kind) in [
+        ("thumbnails", "switcher-card"),
+        ("compactList", "switcher-row"),
+    ] {
+        for count in [2usize, 3] {
+            let mode = format!("{view}, {count} panes");
+            let browser = switching(cx, "recent", view);
+            let clock = Clock::new();
+            let outside = browser.active();
+            let panes: Vec<ardia_state::TabId> = (0..count)
+                .map(|i| browser.new_tab(cx, &format!("https://pane{i}.example/")))
+                .collect();
+            let refs: Vec<&ardia_state::TabId> = panes.iter().collect();
+            split_of(&browser, cx, &refs);
+            for tab in panes.iter().chain([&outside]) {
+                clock.focus(&browser, cx, tab);
+                browser.host.set_tab_picture(tab, picture());
+            }
+            show(&browser, cx);
+            let open = open_now(&browser).expect("the switcher is open");
+            let entry = panes.last().expect("a pane");
+            assert_eq!(open.ids, [outside.clone(), entry.clone()], "{mode}");
+            let shown = drawn(&browser, cx, entry_kind, entry).expect("the split's entry draws");
+            for other in &panes[..count - 1] {
+                assert!(
+                    drawn(&browser, cx, entry_kind, other).is_none(),
+                    "{mode}: no second entry for a pane of the same split"
+                );
+            }
+            let labels: Vec<_> = panes
+                .iter()
+                .map(|pane| {
+                    drawn(&browser, cx, "switcher-pane-label", pane)
+                        .unwrap_or_else(|| panic!("{mode}: every pane's title is in the entry"))
+                })
+                .collect();
+            assert!(labels.iter().all(|label| inside(shown, *label)), "{mode}");
+            assert!(side_by_side(&labels), "{mode}: titles sit in split order");
+            let lone = drawn(&browser, cx, entry_kind, &outside).expect("the plain tab's entry");
+            let lone_label = drawn(&browser, cx, "switcher-pane-label", &outside)
+                .expect("the plain tab's title");
+            assert!(inside(lone, lone_label), "{mode}");
+            assert!(
+                drawn(&browser, cx, "switcher-pane", &outside).is_none(),
+                "{mode}"
+            );
+            if view == "thumbnails" {
+                let shots: Vec<_> = panes
+                    .iter()
+                    .map(|pane| {
+                        drawn(&browser, cx, "switcher-pane", pane)
+                            .unwrap_or_else(|| panic!("{mode}: every pane has a preview"))
+                    })
+                    .collect();
+                assert!(shots.iter().all(|shot| inside(shown, *shot)), "{mode}");
+                assert!(side_by_side(&shots), "{mode}: previews sit in split order");
+                let wanted: std::collections::HashSet<_> =
+                    browser.host.wanted_pictures().into_iter().collect();
+                assert!(
+                    panes.iter().all(|pane| wanted.contains(pane)),
+                    "{mode}: every pane's picture is asked for"
+                );
+            }
+            browser.keys(cx, "enter");
+            browser.redraw(cx);
+            assert_eq!(
+                &browser.active(),
+                entry,
+                "{mode}: picking the combined entry restores the split on its last pane"
+            );
+        }
+    }
+}
