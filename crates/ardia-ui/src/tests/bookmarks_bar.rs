@@ -605,7 +605,7 @@ fn a_narrow_split_window_without_a_sidebar_keeps_the_dialog_on_screen(cx: &mut T
             view.dock.snap(0.0);
         })
         .unwrap();
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let visual = VisualTestContext::from_window(browser.handle.into(), cx);
     visual.simulate_resize(gpui::size(gpui::px(500.0), gpui::px(640.0)));
     visual.run_until_parked();
     browser.redraw(cx);
