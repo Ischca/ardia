@@ -1226,7 +1226,12 @@ impl ToastStack {
 }
 
 pub fn toasts(c: &Chrome, page: Rect, stack: &ToastStack) -> Option<AnyElement> {
-    toasts_anchored(c, page, None, stack)
+    toasts_anchored(
+        c,
+        Rect::new(0.0, page.y, c.layout.width, page.h),
+        None,
+        stack,
+    )
 }
 
 pub fn toasts_bottom(
