@@ -1168,7 +1168,7 @@ fn page(
                     )))
                     .into_any_element()
             } else {
-                tile_grid(c, profile, inner, TILES_TO_LIST)
+                tile_grid(c, profile, inner, drag::GridPlace::Fixed)
             };
             this.child(grid)
                 .child(div().flex_none().h(px(TILES_TO_LIST)))
@@ -1200,7 +1200,7 @@ fn page(
                         .children(drag::pin_slot_gap(c))
                         .when(has_tiles && !fixed, |this| {
                             this.child(crate::window::parts::inline_while(scrolling, || {
-                                tile_grid(c, profile, inner, 0.0)
+                                tile_grid(c, profile, inner, drag::GridPlace::Scrolling)
                             }))
                         })
                         .child(crate::window::parts::inline_while(scrolling, || {
@@ -1324,8 +1324,8 @@ fn vertical_active_indicator(c: &Chrome, profile: &ProfileId) -> Option<AnyEleme
     ))
 }
 
-fn tile_grid(c: &Chrome, profile: &ProfileId, inner: f32, floor: f32) -> AnyElement {
-    pinned_grid::pinned_grid(c, profile, &c.sections.tiles, inner, floor)
+fn tile_grid(c: &Chrome, profile: &ProfileId, inner: f32, place: drag::GridPlace) -> AnyElement {
+    pinned_grid::pinned_grid(c, profile, &c.sections.tiles, inner, place)
 }
 
 pub(crate) fn page_active<'a>(
@@ -1832,7 +1832,7 @@ fn pages(c: &Chrome, position: f32, index: Option<usize>, page_height: f32) -> A
         .children(anchored_profile.map(|profile| {
             let inner = sidebar_inner_width(c);
             let grid = if profile == current {
-                tile_grid(c, &profile, inner, TILES_TO_LIST)
+                tile_grid(c, &profile, inner, drag::GridPlace::Fixed)
             } else {
                 let sections =
                     model::shared_sections_for(c.state, c.window.id.as_str(), Some(&profile));
@@ -1845,7 +1845,7 @@ fn pages(c: &Chrome, position: f32, index: Option<usize>, page_height: f32) -> A
                     p: &ink.p,
                     ..*c
                 };
-                tile_grid(&chrome, &profile, inner, TILES_TO_LIST)
+                tile_grid(&chrome, &profile, inner, drag::GridPlace::Fixed)
             };
             div()
                 .id("shared-top-apps")
