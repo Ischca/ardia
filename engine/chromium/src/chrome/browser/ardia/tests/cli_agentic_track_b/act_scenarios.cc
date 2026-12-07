@@ -1,6 +1,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -63,12 +64,22 @@ bool ValidScreenshotRef(std::string_view ref) {
 base::ScopedClosureRunner StartTabOpCallback(content::WebContents*,
                                              TabOpArgs args,
                                              TabOpDone done) {
+  auto pending = std::make_shared<TabOpDone>(std::move(done));
+  TabOpDone wrapped = base::BindOnce(
+      [](std::shared_ptr<TabOpDone> slot,
+         base::expected<base::DictValue, std::string> out) {
+        if (*slot) std::move(*slot).Run(std::move(out));
+      },
+      pending);
   if (g_env && g_env->on_tab_op) {
-    g_env->on_tab_op(std::move(args), std::move(done));
+    g_env->on_tab_op(std::move(args), std::move(wrapped));
   }
-  return base::ScopedClosureRunner(base::BindOnce([]() {
-    if (g_env) ++g_env->tab_op_cancelled;
-  }));
+  return base::ScopedClosureRunner(base::BindOnce(
+      [](std::shared_ptr<TabOpDone> slot) {
+        if (g_env) ++g_env->tab_op_cancelled;
+        if (*slot) std::move(*slot).Run(base::unexpected(std::string("cancelled")));
+      },
+      pending));
 }
 
 base::ScopedClosureRunner StartSettleOpCallback(content::WebContents*,

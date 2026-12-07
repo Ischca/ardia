@@ -252,8 +252,6 @@ class ActOp : public content::WebContentsObserver {
     }
     queued_keys_.clear();
     step_timer_.Stop();
-    CancelSettle();
-    CancelChild();
     Complete(std::nullopt);
   }
 
@@ -274,14 +272,15 @@ class ActOp : public content::WebContentsObserver {
                 base::BindRepeating(&ActOp::OnClickInputDispatched,
                                     weak_factory_.GetWeakPtr(), final_action)),
             base::BindOnce(&ActOp::OnClickDone, weak_factory_.GetWeakPtr(),
-                           final_action)));
+                           epoch, final_action)));
   }
 
-  void OnClickDone(bool final_action,
+  void OnClickDone(uint64_t epoch,
+                   bool final_action,
                    base::expected<base::DictValue, std::string> outcome) {
+    if (phase_ != Phase::kActing || epoch != child_epoch_) return;
     ++child_epoch_;
     std::ignore = cancel_child_.Release();
-    if (phase_ != Phase::kActing) return;
     if (!outcome.has_value()) {
       if (auto refused = CliReadRefusal(web_contents(), args_.allow_file_pages)) {
         return Fail(*refused);
@@ -504,13 +503,15 @@ class ActOp : public content::WebContentsObserver {
     InstallChild(epoch,
                  StartTabOpCallback(
                      contents, BuildActPageDeltaArgs(args_, cursors_),
-                     base::BindOnce(&ActOp::OnPageDelta, weak_factory_.GetWeakPtr())));
+                     base::BindOnce(&ActOp::OnPageDelta, weak_factory_.GetWeakPtr(),
+                                    epoch)));
   }
 
-  void OnPageDelta(base::expected<base::DictValue, std::string> outcome) {
+  void OnPageDelta(uint64_t epoch,
+                   base::expected<base::DictValue, std::string> outcome) {
+    if (phase_ != Phase::kObserving || epoch != child_epoch_) return;
     ++child_epoch_;
     std::ignore = cancel_child_.Release();
-    if (phase_ != Phase::kObserving) return;
     Complete(outcome.has_value()
                  ? std::optional<base::DictValue>(std::move(*outcome))
                  : std::nullopt);
