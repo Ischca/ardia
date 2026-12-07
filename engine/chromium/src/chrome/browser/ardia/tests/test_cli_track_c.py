@@ -8,6 +8,7 @@ import unittest
 TESTS = pathlib.Path(__file__).resolve().parent
 ROOT = TESTS.parent
 FASTPATHS_STUBS = TESTS / "cli_fastpaths"
+TRACK_B_STUBS = TESTS / "cli_agentic_track_b" / "stubs"
 TRACK_C_STUBS = TESTS / "cli_track_c"
 ARDIACORE = ROOT.parents[4] / "ardiacore" / "src"
 
@@ -54,6 +55,7 @@ class CliTrackCTests(unittest.TestCase):
             [
                 ROOT / "ac_cli_page_model.cc",
                 ROOT / "ac_cli_ref_store.cc",
+                ROOT / "ac_cli_page_delta.cc",
                 ROOT / "ac_cli_tab_report.cc",
                 ROOT / "ac_cli_mojo_snapshot.cc",
                 ROOT / "ac_cli_mojo_hit_probe.cc",
@@ -61,7 +63,7 @@ class CliTrackCTests(unittest.TestCase):
                 ROOT / "ac_cli_hit_probe.cc",
                 TRACK_C_STUBS / "mojo_snapshot_scenarios.cc",
             ],
-            [TRACK_C_STUBS, FASTPATHS_STUBS, ROOT.parents[2]],
+            [TRACK_C_STUBS, FASTPATHS_STUBS, TRACK_B_STUBS, ROOT.parents[2]],
             "track c mojo snapshot scenarios passed",
         )
 

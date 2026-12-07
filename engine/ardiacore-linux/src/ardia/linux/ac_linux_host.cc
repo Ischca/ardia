@@ -158,6 +158,7 @@
 #include "ardia/core/ac_hooks.h"
 #include "chrome/browser/ardia/ac_cli_console_ring.h"
 #include "chrome/browser/ardia/ac_cli_lean_mode.h"
+#include "chrome/browser/ardia/ac_cli_network_ring.h"
 #include "chrome/browser/ardia/ac_cli_owned_tabs.h"
 #include "chrome/browser/ardia/ac_cli_tab_interceptors.h"
 #include "chrome/browser/ardia/ac_cli_visible_tabs.h"
@@ -9059,6 +9060,7 @@ void StartLinuxHost() {
   g_ardia_will_create_subresource_url_loader_factory =
       &ardia::MaybeProxyLeanURLLoaderFactory;
   g_ardia_linux_page_host_binder = &ardiacore::RegisterLinuxPageHostBinder;
+  ardia::InstallCliNetworkRing();
   if (ardiacore::StartLinuxAppHost()) return;
   ardia::InstallCliVisibleTabs();
   ardia::InstallCliConsoleRing();

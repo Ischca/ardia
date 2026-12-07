@@ -21,6 +21,7 @@
 #include "base/timer/timer.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
 #include "chrome/browser/ardia/ac_cli_page_reader.h"
+#include "chrome/browser/ardia/ac_cli_page_signals.h"
 #include "chrome/browser/ardia/ac_cli_tab_ops.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"

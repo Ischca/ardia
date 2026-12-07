@@ -18,6 +18,7 @@
 #include "chrome/browser/ardia/ac_cli_cdp.h"
 #include "chrome/browser/ardia/ac_cli_hit_probe.h"
 #include "chrome/browser/ardia/ac_cli_hit_probe_internal.h"
+#include "chrome/browser/ardia/ac_cli_mojo_hit_probe.h"
 #include "chrome/browser/ardia/ac_cli_mojo_snapshot.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
 #include "chrome/browser/ardia/ac_cli_page_model.h"
@@ -89,6 +90,8 @@ bool CliFrameRefused(content::RenderFrameHost*) { return false; }
 bool CliAnyFrameRefused(content::WebContents*) { return false; }
 std::optional<int32_t> GetDocumentPageScriptId(content::RenderFrameHost*) { return 77; }
 uint64_t GetDocumentNavSeq(content::RenderFrameHost*) { return 42; }
+CliPolicyWatch::CliPolicyWatch(content::WebContents*, base::RepeatingClosure) {}
+CliPolicyWatch::~CliPolicyWatch() = default;
 
 CdpSession::CdpSession(CdpAccess access) : access_(access) {}
 CdpSession::~CdpSession() = default;

@@ -1,6 +1,6 @@
 // Copyright 2026 Ardia. Apache-2.0.
 
-#include "chrome/browser/ardia/ac_cli_mojo_snapshot.h"
+#include "chrome/browser/ardia/ac_cli_mojo_hit_probe.h"
 
 #include <memory>
 #include <optional>

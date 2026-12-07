@@ -27,6 +27,8 @@ struct UnguessableToken {
 
 namespace content {
 
+class Page {};
+
 class RenderFrameHost {
  public:
   enum class FrameIterationAction { kContinue, kSkipChildren, kStop };
@@ -42,6 +44,7 @@ class RenderFrameHost {
   base::UnguessableToken GetDevToolsFrameToken() const { return {token}; }
   const GURL& GetLastCommittedURL() const { return url; }
   bool IsRenderFrameLive() const { return live; }
+  bool IsInPrimaryMainFrame() const { return parent == nullptr; }
   RenderFrameHost* GetParentOrOuterDocument() const { return parent; }
   bool IsCrossProcessSubframe() const { return cross_process; }
   RenderWidgetHost* GetRenderWidgetHost() const { return widget_host; }
@@ -152,6 +155,8 @@ class WebContents {
  public:
   RenderFrameHost* main_frame = nullptr;
   RenderWidgetHostView view;
+  GURL committed_url;
+  std::u16string title;
   bool destroyed = false;
   bool loading = false;
   Visibility visibility = Visibility::VISIBLE;
@@ -166,6 +171,8 @@ class WebContents {
   }
 
   RenderFrameHost* GetPrimaryMainFrame() { return main_frame; }
+  const GURL& GetLastCommittedURL() const { return committed_url; }
+  const std::u16string& GetTitle() const { return title; }
   RenderWidgetHostView* GetRenderWidgetHostView() { return &view; }
   base::WeakPtr<WebContents> GetWeakPtr() { return weak_factory_.GetWeakPtr(); }
   bool IsBeingDestroyed() const { return destroyed; }
@@ -197,6 +204,8 @@ class WebContentsObserver {
   virtual void DidFinishNavigation(NavigationHandle*) {}
   virtual void DidStartLoading() {}
   virtual void DidStopLoading() {}
+  virtual void PrimaryPageChanged(Page&) {}
+  virtual void RenderFrameHostChanged(RenderFrameHost*, RenderFrameHost*) {}
   virtual void WebContentsDestroyed() {}
   virtual void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) {}
  private:

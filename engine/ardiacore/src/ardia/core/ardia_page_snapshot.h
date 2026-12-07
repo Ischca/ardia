@@ -187,12 +187,12 @@ inline void ArdiaCapturePageSnapshot(
   while (!pending.empty()) {
     LocalFrame* current = pending.back();
     pending.pop_back();
+    const String current_token = IdentifiersFactory::FrameId(current);
+    if (filter_frames && !allowed.Contains(current_token)) continue;
     if (frames.size() >= frame_limit) {
       snapshot->frames_truncated = true;
       break;
     }
-    const String current_token = IdentifiersFactory::FrameId(current);
-    if (filter_frames && !allowed.Contains(current_token)) continue;
     frames.push_back(current);
     HeapVector<Member<LocalFrame>> children;
     for (Frame* child = current->Tree().FirstChild(); child;

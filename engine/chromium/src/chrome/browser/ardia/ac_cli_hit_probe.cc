@@ -2,7 +2,7 @@
 
 #include "chrome/browser/ardia/ac_cli_hit_probe.h"
 #include "chrome/browser/ardia/ac_cli_hit_probe_internal.h"
-#include "chrome/browser/ardia/ac_cli_mojo_snapshot.h"
+#include "chrome/browser/ardia/ac_cli_mojo_hit_probe.h"
 
 #include <algorithm>
 #include <cmath>

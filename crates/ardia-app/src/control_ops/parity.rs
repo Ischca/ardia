@@ -49,6 +49,18 @@ pub const NEW_ON_MAC: &[(&str, &str)] = &[
         "tabs.answerDialog",
         "added after the port: answer a queued JS dialog on an intercepted agent tab",
     ),
+    (
+        "tabs.pageDelta",
+        "added after the port: incremental accessibility-tree diffs keyed by snapshotGen",
+    ),
+    (
+        "tabs.networkDelta",
+        "added after the port: built-in per-tab network-error and slow-request ring buffer delta",
+    ),
+    (
+        "tabs.act",
+        "added after the port: atomic act + settle + observe call for agentic tab control",
+    ),
 ];
 
 const OLD_SOCKET_METHODS: &str = include_str!("old_socket_methods.txt");

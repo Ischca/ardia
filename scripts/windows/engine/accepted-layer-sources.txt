@@ -16,7 +16,9 @@ ac_cli_hit_probe_internal.h
 ac_cli_lean_mode.cc
 ac_cli_lean_mode.h
 ac_cli_mojo_hit_probe.cc
-ac_cli_mojo_snapshot.h
+ac_cli_mojo_hit_probe.h
+ac_cli_network_ring.cc
+ac_cli_network_ring.h
 ac_cli_ops.cc
 ac_cli_ops.h
 ac_cli_owned_tabs.cc

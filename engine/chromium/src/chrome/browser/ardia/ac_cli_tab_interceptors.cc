@@ -294,6 +294,12 @@ class TabInterceptorHost
       armed_chooser_ = {};
       policy_gate_.MarkApplied();
     }
+    if (pending_chooser_seq_ != 0 &&
+        !FileChooserFrameAllowed(web_contents(),
+                                 web_contents()->GetPrimaryMainFrame(),
+                                 pending_chooser_binding_, primary_nav_epoch_)) {
+      pending_chooser_binding_ = {};
+    }
   }
 
   void OnDownloadCreated(content::DownloadManager*, download::DownloadItem* item) override { TrackDownload(item, true); }
