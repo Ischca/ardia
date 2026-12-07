@@ -1458,3 +1458,60 @@ fn a_little_ardia_page_opened_in_another_profile_lands_at_the_top() {
     assert_eq!(listed_in(&e, &personal).first(), Some(&page));
     e.check();
 }
+
+fn regular_in(e: &Env, profile: &ProfileId) -> Vec<TabId> {
+    listed_in(e, profile)
+        .into_iter()
+        .filter(|t| !e.s().in_pinned_container(t.as_str()))
+        .collect()
+}
+
+#[test]
+fn a_pinned_tab_moved_first_doesnt_steer_where_the_regular_tabs_land() {
+    let mut e = Env::new();
+    let personal = e.w.default_profile();
+    let work = e.profile("Work");
+    let win = e.win.clone();
+    e.switch(&win, &work);
+    e.tabs(["w1.com", "w2.com"]);
+    e.switch(&win, &personal);
+    let [pinned, regular] = e.tabs(["pinned.com", "regular.com"]);
+    e.pin(&pinned, TabPin::Row);
+    e.set("newTabPosition", NewTabPosition::Bottom);
+    let mut expected = regular_in(&e, &work);
+    expected.push(regular.clone());
+    e.act(Action::MoveTabsToProfile {
+        tabs: vec![pinned.clone(), regular],
+        profile: work.clone(),
+        before: None,
+        background: false,
+    });
+    assert_eq!(e.tab_of(&pinned).profile_id, work);
+    assert!(e.s().in_pinned_container(pinned.as_str()));
+    assert_eq!(regular_in(&e, &work), expected);
+    e.check();
+}
+
+#[test]
+fn a_batch_from_two_windows_keeps_its_order_in_each_window() {
+    let mut e = Env::new();
+    let personal = e.w.default_profile();
+    let work = e.profile("Work");
+    let win = e.win.clone();
+    e.switch(&win, &work);
+    e.tabs(["w1.com", "w2.com"]);
+    e.switch(&win, &personal);
+    let [a1, a2] = e.tabs(["a1.com", "a2.com"]);
+    let other = e.open_win(WindowKind::Main, Some(personal.clone()), "b0.com");
+    let b1 = e.w.open_tab(&other, "b1.com");
+    e.set("newTabPosition", NewTabPosition::Top);
+    e.act(Action::MoveTabsToProfile {
+        tabs: vec![a1.clone(), b1.clone(), a2.clone()],
+        profile: work.clone(),
+        before: None,
+        background: true,
+    });
+    assert_eq!(e.tab_of(&b1).profile_id, work);
+    assert_eq!(regular_in(&e, &work)[..2], [a1, a2]);
+    e.check();
+}
