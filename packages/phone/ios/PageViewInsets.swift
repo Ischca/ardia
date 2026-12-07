@@ -135,17 +135,21 @@ extension PageView {
     applyFittedViewport()
   }
 
+  func setFittedBottomInset(_ inset: CGFloat) {
+    guard pageFit.bottomInset != inset else { return }
+    pageFit.bottomInset = inset
+    applyFittedViewport()
+  }
+
   func applyFittedViewport() {
     guard let hostedWebView, hostedWebView.superview === self else { return }
     let scrollView = hostedWebView.scrollView
-    let fits = PageFit.fits(
-      contentHeight: scrollView.contentSize.height,
-      viewHeight: hostedWebView.bounds.height,
-      zoomScale: scrollView.zoomScale,
-      minimumZoomScale: scrollView.minimumZoomScale
-    )
-    let bottom = PageFit.viewportBottomInset(fitted: fittedBottomInset, fits: fits)
-    let inset = UIEdgeInsets(top: 0, left: 0, bottom: bottom, right: 0)
+    pageFit.enter(PageFit.Viewport(document: page?.navigationGeneration ?? 0, width: hostedWebView.bounds.width))
+    let height = hostedWebView.bounds.height
+    if pageFit.bottomInset > 0, scrollView.zoomScale <= scrollView.minimumZoomScale + 0.01 {
+      pageFit.measure(contentHeight: scrollView.contentSize.height, fullHeight: height, fittedHeight: height - pageFit.bottomInset)
+    }
+    let inset = UIEdgeInsets(top: 0, left: 0, bottom: pageFit.viewportBottomInset, right: 0)
     if hostedWebView.minimumViewportInset != inset || hostedWebView.maximumViewportInset != inset {
       hostedWebView.setMinimumViewportInset(inset, maximumViewportInset: inset)
     }

@@ -74,12 +74,25 @@ test("where the page view scrolls past the bar, as on iPhone, the bottom stays t
   assert.equal(obscuredBottom({ insetsScroll: true, bar: 75, collapses: true, cleared: true }), 75);
 });
 
+const room = { bar: 75, cleared: false, underBar: true, collapses: true, overlap: 12 };
+
 test("a page that fits the screen gets the whole bar's height as room below it on both phones, so a fixed footer it can't scroll out from under the bar stays reachable", () => {
-  assert.equal(fittedBottom({ bar: 75, cleared: false }), 75);
-  assert.equal(fittedBottom({ bar: 90, cleared: false }), 90);
+  assert.equal(fittedBottom(room), 75);
+  assert.equal(fittedBottom({ ...room, collapses: false }), 75);
+  assert.equal(fittedBottom({ ...room, bar: 90 }), 90);
 });
 
 test("full-screen video, Find and the search tray clear the bar, so a page that fits keeps the whole screen", () => {
-  assert.equal(fittedBottom({ bar: 75, cleared: true }), 0);
-  assert.equal(fittedBottom({ bar: -4, cleared: false }), 0);
+  assert.equal(fittedBottom({ ...room, cleared: true }), 0);
+  assert.equal(fittedBottom({ ...room, underBar: false, cleared: true }), 0);
+  assert.equal(fittedBottom({ ...room, bar: -4 }), 0);
+});
+
+test("the original design with Collapse Bottom Bar on runs the page under its bar, so a page that fits gets room where the bar would stop it", () => {
+  assert.equal(fittedBottom({ ...room, underBar: false }), 63);
+  assert.equal(pageInsets(true, 75, 12).pageBottom + fittedBottom({ ...room, underBar: false }), pageInsets(false, 75, 12).pageBottom);
+});
+
+test("the original design with the bar that never collapses already stops the page above it and needs no more room", () => {
+  assert.equal(fittedBottom({ ...room, underBar: false, collapses: false }), 0);
 });

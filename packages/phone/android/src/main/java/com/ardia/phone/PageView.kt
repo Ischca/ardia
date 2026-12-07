@@ -88,7 +88,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         }
     var obscuredInsets: Pair<Double, Double> = 0.0 to 0.0
     var fittedBottomInset: Double = 0.0
-    private var pageFits = false
+    private val pageFit = PageFit()
     var bottomInsetTransitionMs = 0
     var summaryBottomInset: Double = 0.0
         set(value) {
@@ -428,7 +428,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         cancelInsetSettlement()
         observedWeb = null
         insetSettlement.touching = false
-        pageFits = false
+        pageFit.forget()
         appliedObscuredInsets = wantedInsets()
         dismissSummary(animated = false)
         (page as? com.ardia.browser.WebViewPage)?.logins?.hide(this)
@@ -456,23 +456,24 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         true
     }
 
-    private fun wantedInsets(): Pair<Double, Double> = obscuredInsets.first to PageFit.bottom(obscuredInsets.second, fittedBottomInset, pageFits)
+    private fun wantedInsets(): Pair<Double, Double> = obscuredInsets.first to PageFit.bottom(obscuredInsets.second, fittedBottomInset, pageFit.isFitted)
 
     private fun checkPageFits() {
+        val wasFitted = pageFit.isFitted
+        pageFit.enter(PageFit.Viewport(document.generation, width))
         val web = PageDrawnWatch.webViewIn(host)
-        val fits = when {
-            fittedBottomInset <= 0.0 || web == null -> false
-            page?.state?.value?.isLoading == true -> pageFits
-            else -> {
-                val density = resources.displayMetrics.density
-                @Suppress("DEPRECATION")
-                val contentPx = (web.contentHeight * web.scale).roundToInt()
-                PageFit.fits(contentPx, height, (obscuredInsets.first * density).roundToInt(), (obscuredInsets.second * density).roundToInt())
-            }
+        val painted = page?.state?.value?.isLoading != true || drawn.stage == PageDrawnWatch.Stage.Drawn
+        if (web != null && fittedBottomInset > 0.0 && painted) {
+            val density = resources.displayMetrics.density
+            val topPx = (obscuredInsets.first * density).roundToInt()
+            @Suppress("DEPRECATION")
+            val contentPx = (web.contentHeight * web.scale).roundToInt()
+            val fullPx = PageFit.pageHeight(height, topPx, (obscuredInsets.second * density).roundToInt())
+            val fittedPx = PageFit.pageHeight(height, topPx, (maxOf(obscuredInsets.second, fittedBottomInset) * density).roundToInt())
+            pageFit.measure(contentPx, fullPx, fittedPx)
         }
-        if (fits == pageFits) return
-        pageFits = fits
-        lab { "page view ${page?.id ?: pageId} ${if (fits) "fits the screen, clears the bar" else "scrolls under the bar"}" }
+        if (pageFit.isFitted == wasFitted) return
+        lab { "page view ${page?.id ?: pageId} ${if (pageFit.isFitted) "fits the screen, clears the bar" else "scrolls under the bar"}" }
         updateObscuredInsets()
     }
 

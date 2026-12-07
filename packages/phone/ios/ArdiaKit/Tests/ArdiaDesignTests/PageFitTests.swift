@@ -1,31 +1,80 @@
 import ArdiaDesign
+import CoreGraphics
 import Testing
 
 struct PageFitTests {
+  private let page = PageFit.Viewport(document: 1, width: 390)
+
+  private func makeFit(inset: CGFloat = 75) -> PageFit {
+    var fit = PageFit()
+    fit.bottomInset = inset
+    fit.enter(page)
+    return fit
+  }
+
   @Test func `a page no taller than the web view fits, so its fixed footer is laid out above the bar`() {
-    #expect(PageFit.fits(contentHeight: 844, viewHeight: 844, zoomScale: 1, minimumZoomScale: 1))
-    #expect(PageFit.fits(contentHeight: 769, viewHeight: 844, zoomScale: 1, minimumZoomScale: 1))
-    #expect(PageFit.viewportBottomInset(fitted: 75, fits: true) == 75)
+    var fit = makeFit()
+    fit.measure(contentHeight: 844, fullHeight: 844, fittedHeight: 769)
+    #expect(fit.isFitted)
+    #expect(fit.viewportBottomInset == 75)
+    fit.measure(contentHeight: 769, fullHeight: 844, fittedHeight: 769)
+    #expect(fit.isFitted)
   }
 
   @Test func `a page that scrolls keeps the full viewport so the bar can collapse over it`() {
-    #expect(!PageFit.fits(contentHeight: 2400, viewHeight: 844, zoomScale: 1, minimumZoomScale: 1))
-    #expect(PageFit.viewportBottomInset(fitted: 75, fits: false) == 0)
+    var fit = makeFit()
+    fit.measure(contentHeight: 2400, fullHeight: 844, fittedHeight: 769)
+    #expect(!fit.isFitted)
+    #expect(fit.viewportBottomInset == 0)
   }
 
-  @Test func `a fitted page stays fitted once its viewport shrinks above the bar, so the inset never flips back and forth`() {
-    #expect(PageFit.fits(contentHeight: 804, viewHeight: 844, zoomScale: 1, minimumZoomScale: 1))
-    #expect(PageFit.fits(contentHeight: 769, viewHeight: 844, zoomScale: 1, minimumZoomScale: 1))
+  @Test func `content added under a fitted page that makes it scroll releases the room`() {
+    var fit = makeFit()
+    fit.measure(contentHeight: 844, fullHeight: 844, fittedHeight: 769)
+    fit.measure(contentHeight: 809, fullHeight: 844, fittedHeight: 769)
+    #expect(!fit.isFitted)
+    fit.measure(contentHeight: 884, fullHeight: 844, fittedHeight: 769)
+    #expect(!fit.isFitted)
   }
 
-  @Test func `a page zoomed in past its minimum scale scrolls and is not fitted`() {
-    #expect(!PageFit.fits(contentHeight: 800, viewHeight: 844, zoomScale: 2, minimumZoomScale: 1))
+  @Test func `a responsive page that grows when its viewport shrinks settles fitted instead of flipping forever`() {
+    var fit = makeFit()
+    fit.measure(contentHeight: 844, fullHeight: 844, fittedHeight: 769)
+    #expect(fit.isFitted)
+    fit.measure(contentHeight: 871, fullHeight: 844, fittedHeight: 769)
+    #expect(!fit.isFitted)
+    fit.measure(contentHeight: 844, fullHeight: 844, fittedHeight: 769)
+    #expect(fit.isFitted)
+    for _ in 0..<4 {
+      fit.measure(contentHeight: 871, fullHeight: 844, fittedHeight: 769)
+      #expect(fit.isFitted)
+      fit.measure(contentHeight: 844, fullHeight: 844, fittedHeight: 769)
+      #expect(fit.isFitted)
+    }
   }
 
-  @Test func `an empty or unlaid-out page is not fitted and no inset is reserved without a bar`() {
-    #expect(!PageFit.fits(contentHeight: 0, viewHeight: 844, zoomScale: 1, minimumZoomScale: 1))
-    #expect(!PageFit.fits(contentHeight: 800, viewHeight: 0, zoomScale: 1, minimumZoomScale: 1))
-    #expect(PageFit.viewportBottomInset(fitted: 0, fits: true) == 0)
-    #expect(PageFit.viewportBottomInset(fitted: -4, fits: true) == 0)
+  @Test func `a new document or a new width measures again from scratch`() {
+    var fit = makeFit()
+    fit.measure(contentHeight: 844, fullHeight: 844, fittedHeight: 769)
+    fit.measure(contentHeight: 871, fullHeight: 844, fittedHeight: 769)
+    fit.measure(contentHeight: 844, fullHeight: 844, fittedHeight: 769)
+    fit.enter(PageFit.Viewport(document: 2, width: 390))
+    #expect(!fit.isFitted)
+    fit.measure(contentHeight: 2400, fullHeight: 844, fittedHeight: 769)
+    #expect(!fit.isFitted)
+    fit.enter(PageFit.Viewport(document: 2, width: 844))
+    fit.measure(contentHeight: 390, fullHeight: 390, fittedHeight: 315)
+    #expect(fit.isFitted)
+  }
+
+  @Test func `an empty or unlaid-out page is not fitted and no room is reserved without a bar`() {
+    var fit = makeFit()
+    fit.measure(contentHeight: 0, fullHeight: 844, fittedHeight: 769)
+    #expect(!fit.isFitted)
+    fit.measure(contentHeight: 800, fullHeight: 0, fittedHeight: 0)
+    #expect(!fit.isFitted)
+    var bare = makeFit(inset: 0)
+    bare.measure(contentHeight: 844, fullHeight: 844, fittedHeight: 844)
+    #expect(bare.viewportBottomInset == 0)
   }
 }

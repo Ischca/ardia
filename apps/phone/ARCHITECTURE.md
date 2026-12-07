@@ -4406,13 +4406,24 @@ Not audited at all: Compose's `SyncSetupContent` internals inside onboarding.
     under it takes the page's bottom tone; otherwise the page's end could never scroll clear of it.
   - **A page that fits the screen** (#7361): a page whose own document can't scroll gives no scroll to fold the bar
     with, so its fixed footer (a checkout or Add to Cart button) would stay under the bar for good. `BrowsingScreen`
-    passes `fittedBottomInset` (the bar's height, 0 while full-screen video, Find or the search tray clears the bar,
-    `fittedBottom` in `lib/barCollapse.ts`), and each page view reserves it only while the page fits:
-    - iPhone sets `minimumViewportInset` and `maximumViewportInset` to it, so `vh` units and fixed elements lay out
-      above the bar; it fits while `contentSize.height` is within the web view's height at minimum zoom
-      (`PageFit` in `ArdiaDesign`, checked on content size and layout changes);
-    - Android adds it to the bottom band (`PageFit`, checked each frame once the page stops loading), measuring the
-      content against the height the page had without the band so the choice never flips back and forth.
+    passes `fittedBottomInset` (`fittedBottom` in `lib/barCollapse.ts`): the bar's height when the page runs under
+    the bar, the bar's height less `pageOverlap` in the original design with Collapse Bottom Bar on, and 0 when the
+    original bar never collapses or while full-screen video, Find or the search tray clears the bar.
+  - **The fit rule** (`PageFit`, the same on both phones; `ArdiaDesign` on iPhone, `PageFit.kt` on Android), one per
+    document and page width:
+    - unfitted, the page is fitted when its content height is within the full height (1 pt or px of slack);
+    - fitted, the room is released as soon as the content overflows the height left above the room, since the page
+      then scrolls and a scroll can fold the bar;
+    - a page that fits again right after a release (one that grows when its viewport shrinks, such as
+      `max(100vh, calc(1640px - 100vh))`) settles fitted until the next document or width: settling unfitted would
+      leave its footer under a bar no scroll can fold, while fitted it scrolls the little it overflows;
+    - a new document (Android: `PageDocument.generation`, which moves when loading starts; iPhone:
+      `navigationGeneration`) or a new width starts unfitted.
+  - **Where each phone applies it:** iPhone sets `minimumViewportInset` and `maximumViewportInset` to the room, so
+    `vh` units and fixed elements lay out above the bar, measuring `contentSize` at minimum zoom on content size,
+    layout and page changes. Android adds the room to the bottom band, measuring `contentHeight` each frame once the
+    page has stopped loading or has drawn its new document, so a slow image or frame doesn't hold the footer under
+    the bar.
     A page that scrolls keeps the owner's 2026-11-22 choice above: full screen under the bar until a scroll folds it.
   - **One shape in JavaScript:** `pageObscuresInsets()` is true on both, and the bar code passes the same
     `obscuredInsets` and `toneInsets` on both (`obscuredBottom` in `lib/barCollapse.ts`). It also passes

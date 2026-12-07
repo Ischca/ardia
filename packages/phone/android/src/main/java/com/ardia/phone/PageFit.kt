@@ -1,11 +1,49 @@
 package com.ardia.phone
 
-internal object PageFit {
-    fun fits(contentPx: Int, viewPx: Int, topPx: Int, obscuredBottomPx: Int): Boolean {
-        val bands = PageBands.frame(viewPx, topPx, obscuredBottomPx)
-        val unreservedPx = viewPx - bands.top - bands.bottom
-        return contentPx > 0 && unreservedPx > 0 && contentPx <= unreservedPx + 1
+internal class PageFit {
+    data class Viewport(val document: Long, val widthPx: Int)
+
+    var isFitted = false
+        private set
+    private var viewport: Viewport? = null
+    private var released = false
+    private var settled = false
+
+    fun enter(viewport: Viewport) {
+        if (viewport == this.viewport) return
+        this.viewport = viewport
+        isFitted = false
+        released = false
+        settled = false
     }
 
-    fun bottom(obscured: Double, fitted: Double, fits: Boolean): Double = if (fits) maxOf(obscured, fitted) else obscured
+    fun forget() {
+        viewport = null
+        isFitted = false
+        released = false
+        settled = false
+    }
+
+    fun measure(contentPx: Int, fullPx: Int, fittedPx: Int) {
+        if (settled || contentPx <= 0 || fullPx <= 0) return
+        if (isFitted) {
+            if (contentPx <= fittedPx + TOLERANCE_PX) return
+            isFitted = false
+            released = true
+        } else if (contentPx <= fullPx + TOLERANCE_PX) {
+            isFitted = true
+            settled = released
+        }
+    }
+
+    companion object {
+        const val TOLERANCE_PX = 1
+
+        fun pageHeight(viewPx: Int, topPx: Int, bottomPx: Int): Int {
+            val bands = PageBands.frame(viewPx, topPx, bottomPx)
+            return viewPx - bands.top - bands.bottom
+        }
+
+        fun bottom(obscured: Double, fitted: Double, fits: Boolean): Double = if (fits) maxOf(obscured, fitted) else obscured
+    }
 }

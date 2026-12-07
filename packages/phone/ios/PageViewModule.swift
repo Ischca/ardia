@@ -503,7 +503,7 @@ public final class PageViewModule: Module {
       }
 
       Prop("fittedBottomInset") { (view: PageView, inset: Double?) in
-        view.fittedBottomInset = max(CGFloat(inset ?? 0), 0)
+        view.setFittedBottomInset(max(CGFloat(inset ?? 0), 0))
       }
 
       Prop("topClearance") { (view: PageView, clearance: Double?) in

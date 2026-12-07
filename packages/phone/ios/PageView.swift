@@ -21,7 +21,7 @@ final class PageView: ExpoView {
   var topClearance: CGFloat = 0 {
     didSet { if topClearance != oldValue { applyObscuredInsets() } }
   }
-  var fittedBottomInset: CGFloat = 0 { didSet { if fittedBottomInset != oldValue { applyFittedViewport() } } }
+  var pageFit = PageFit()
   var obscuresSafeTop = false {
     didSet { if obscuresSafeTop != oldValue { applyObscuredInsets() } }
   }
@@ -382,6 +382,7 @@ final class PageView: ExpoView {
       onPageEvent(payload)
     }
     if !page.isLoading { madeGestures?.pageStoppedLoading() }
+    applyFittedViewport()
     if let passwordFill, !passwordFill.matches(page) { cancelPasswordFill() }
     if let passwordOffer, !passwordOffer.matches(page, in: self) { clearPasswordOffer() }
     if let session = summarySession, !session.isCurrent(for: page) { dismissSummary(animated: false) }
