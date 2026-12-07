@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use super::support::Browser;
-use crate::content::split_view::{HANDLE_SLOP, Raster, separator_dots};
+use crate::content::split_view::HANDLE_SLOP;
 
 const SEPARATOR: &str = "split-separator-0";
 
@@ -79,7 +79,7 @@ fn assert_flush_right_and_bottom(
 struct Painted {
     fill: Hsla,
     thickness: f32,
-    expected: f32,
+    device: f32,
 }
 
 fn painted_separator(browser: &Browser, cx: &mut TestAppContext, vertical: bool) -> Painted {
@@ -108,12 +108,30 @@ fn painted_separator(browser: &Browser, cx: &mut TestAppContext, vertical: bool)
     } else {
         quad.bounds.size.height.0
     };
-    let interface = crate::scale::current();
     Painted {
         fill: quad.background.as_solid().expect("a solid fill"),
         thickness,
-        expected: separator_dots(Raster { interface, device }),
+        device,
     }
+}
+
+const EXPECTED_DOTS: [(f32, [f32; 5]); 2] = [
+    (1.0, [1.0, 1.0, 1.0, 1.0, 1.0]),
+    (2.0, [2.0, 2.0, 2.0, 2.0, 3.0]),
+];
+
+const INTERFACE_SIZES: [f32; 5] = [0.8, 0.9, 1.0, 1.25, 1.5];
+
+fn expected_dots(interface: f32, device: f32) -> f32 {
+    let size = INTERFACE_SIZES
+        .iter()
+        .position(|known| (known - interface).abs() < 1e-4)
+        .unwrap_or_else(|| panic!("no expected width at interface size {interface}"));
+    EXPECTED_DOTS
+        .iter()
+        .find(|(known, _)| (known - device).abs() < 1e-4)
+        .map(|(_, widths)| widths[size])
+        .unwrap_or_else(|| panic!("no expected width at display scale {device}"))
 }
 
 fn assert_light_hairline(painted: &Painted) {
@@ -158,7 +176,7 @@ fn the_separator_sits_in_the_gap(cx: &mut TestAppContext, orientation: Orientati
     }
     let painted = painted_separator(&browser, cx, vertical);
     assert_light_hairline(&painted);
-    assert_eq!(painted.thickness, painted.expected);
+    assert_eq!(painted.thickness, expected_dots(1.0, painted.device));
     assert_flush_right_and_bottom(&browser, cx, "split-view");
 }
 
@@ -189,14 +207,19 @@ fn a_dark_frameless_split_paints_a_faint_light_hairline(cx: &mut TestAppContext)
 fn the_hairline_keeps_one_steady_device_width_at_every_interface_size(cx: &mut TestAppContext) {
     let browser = frameless(cx);
     split(&browser, cx, Orientation::Horizontal);
-    for scale in [0.8, 0.9, 1.0, 1.25, 1.5] {
-        setting(&browser, cx, "interfaceScale", serde_json::json!(scale));
+    for interface in INTERFACE_SIZES {
+        setting(&browser, cx, "interfaceScale", serde_json::json!(interface));
+        assert!(
+            (crate::scale::current() - interface).abs() < 1e-4,
+            "the interface size {interface} took effect, found {}",
+            crate::scale::current()
+        );
         let painted = painted_separator(&browser, cx, true);
-        assert!(painted.expected >= 1.0);
+        let expected = expected_dots(interface, painted.device);
         assert_eq!(
-            painted.thickness, painted.expected,
-            "the hairline paints {} device pixels at {scale}",
-            painted.expected
+            painted.thickness, expected,
+            "the hairline paints {expected} device pixels at {interface} on a {}x display",
+            painted.device
         );
         assert_light_hairline(&painted);
     }
@@ -295,7 +318,7 @@ fn dragging_the_divider_over_the_hairline_resizes_the_split_and_moves_the_hairli
         "the hairline follows the divider: moved {travel}, divider {handle_travel}"
     );
     let painted = painted_separator(&browser, cx, true);
-    assert_eq!(painted.thickness, painted.expected);
+    assert_eq!(painted.thickness, expected_dots(1.0, painted.device));
 }
 
 #[gpui::test]
