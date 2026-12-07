@@ -234,7 +234,8 @@ inline constexpr char kThemeScript[] = R"JS((() => {
     watchedHead = head;
     observer.observe(head, { childList: true, subtree: true, attributes: true, attributeFilter: ["content", "media", "name"] });
   };
-  const headReplaced = (records) => records.some((r) => r.type === "childList" && r.target === document.documentElement);
+  const headReplaced = (records) =>
+    !!document.head && document.head !== watchedHead && records.some((r) => r.type === "childList" && r.target === document.documentElement);
   const themeChanged = guard((records) => {
     if (headReplaced(records)) {
       watchHead();

@@ -56,9 +56,15 @@ function page({ top = true, protocol = "https:", metas = [], headerColor = null,
   const probes = [];
   const observed = [];
   let mutations = null;
+  let pendingMutations = [];
   let timers = [];
   let frames = [];
   let nextTimer = 1;
+  let now = 0;
+  documentElement.appendChild = (child) => {
+    child.parentElement = documentElement;
+    pendingMutations.push({ type: "childList", target: documentElement, addedNodes: [child], removedNodes: [] });
+  };
   const documentEvents = eventTarget();
   const windowEvents = eventTarget();
   const document = {
@@ -75,6 +81,11 @@ function page({ top = true, protocol = "https:", metas = [], headerColor = null,
     removeEventListener() {},
     createElement: (tag) => {
       const probe = element(tag);
+      probe.remove = () => {
+        if (probe.parentElement !== documentElement) return;
+        probe.parentElement = null;
+        pendingMutations.push({ type: "childList", target: documentElement, addedNodes: [], removedNodes: [probe] });
+      };
       probes.push(probe);
       return probe;
     },
@@ -102,7 +113,7 @@ function page({ top = true, protocol = "https:", metas = [], headerColor = null,
     requestAnimationFrame: (fn) => frames.push(fn),
     setTimeout: (fn, ms = 0) => {
       const id = nextTimer++;
-      timers.push({ id, fn, ms });
+      timers.push({ id, fn, due: now + ms });
       return id;
     },
     clearTimeout: (id) => {
@@ -120,15 +131,32 @@ function page({ top = true, protocol = "https:", metas = [], headerColor = null,
     run: () => vm.runInContext(themeScript, sandbox),
     themes: () => sent.filter((m) => m.kind === "theme").map((m) => m.data),
     flush: () => {
-      for (let round = 0; round < 50 && (frames.length || timers.length); round++) {
+      const ready = () => timers.filter((t) => t.due <= now);
+      for (let round = 0; round < 50 && (frames.length || pendingMutations.length || ready().length); round++) {
+        const records = pendingMutations;
+        pendingMutations = [];
+        if (records.length && mutations) mutations(records);
         const due = frames;
         frames = [];
         for (const fn of due) fn();
-        const ready = timers;
-        timers = [];
-        for (const t of ready) t.fn();
+        const fired = ready();
+        timers = timers.filter((t) => !fired.includes(t));
+        for (const t of fired) t.fn();
       }
     },
+    advance: (ms) => {
+      const end = now + ms;
+      env.flush();
+      while (true) {
+        const next = timers.filter((t) => t.due <= end).sort((a, b) => a.due - b.due)[0];
+        if (!next) break;
+        now = Math.max(now, next.due);
+        env.flush();
+      }
+      now = end;
+      env.flush();
+    },
+    pending: () => frames.length + pendingMutations.length + timers.length,
     setHeader: (color) => {
       bar = element("header", { backgroundColor: color, position: "sticky" }, body);
     },
@@ -201,23 +229,47 @@ test("a page restored from the back/forward cache sends its colour again, once p
   ]);
 });
 
-test("synthetic restore and load events from the page are ignored", () => {
+for (const [name, fire] of [
+  ["pageshow", (env) => env.window.dispatch("pageshow", { persisted: true, isTrusted: false })],
+  ["prerenderingchange", (env) => env.document.dispatch("prerenderingchange", { isTrusted: false })],
+  ["load", (env) => env.window.dispatch("load", { isTrusted: false })],
+]) {
+  test(`a synthetic ${name} from the page can't force a new sample`, () => {
+    const env = page({ headerColor: "rgb(26, 43, 60)" });
+    env.run();
+    env.advance(5000);
+    env.setHeader("rgb(200, 100, 0)");
+    for (let i = 0; i < 20; i++) fire(env);
+    env.flush();
+    assert.deepEqual(env.themes(), [{ color: "#1A2B3C", source: "header" }]);
+  });
+}
+
+test("a real load does resample, so the synthetic-event checks above can fail", () => {
   const env = page({ headerColor: "rgb(26, 43, 60)" });
   env.run();
+  env.advance(5000);
+  env.setHeader("rgb(200, 100, 0)");
+  env.window.dispatch("load");
   env.flush();
-  for (let i = 0; i < 20; i++) {
-    env.window.dispatch("pageshow", { persisted: true, isTrusted: false });
-    env.document.dispatch("prerenderingchange", { isTrusted: false });
-    env.window.dispatch("load", { isTrusted: false });
-  }
-  env.flush();
-  assert.equal(env.themes().length, 1);
+  assert.deepEqual(env.themes().at(-1), { color: "#C86400", source: "header" });
+});
+
+test("the colour probe the sampler adds to <html> doesn't keep it sampling every frame", () => {
+  const env = page({ metas: [{ content: "rgb(16, 32, 48)" }] });
+  env.run();
+  env.advance(5000);
+  assert.equal(env.pending(), 0, "nothing is left queued once the page settles");
+  env.api().resample();
+  env.advance(5000);
+  assert.equal(env.pending(), 0, "a resample settles too");
+  assert.deepEqual(env.themes(), [{ color: "#102030", source: "meta" }]);
 });
 
 test("a same-document route change that only swaps the header retints the toolbar", () => {
   const env = page({ headerColor: "rgb(26, 43, 60)" });
   env.run();
-  env.flush();
+  env.advance(5000);
   env.setHeader("rgb(200, 100, 0)");
   env.flush();
   assert.equal(env.themes().length, 1, "a body change the observers don't watch sends nothing by itself");
@@ -228,6 +280,21 @@ test("a same-document route change that only swaps the header retints the toolba
     { color: "#1A2B3C", source: "header" },
     { color: "#C86400", source: "header" },
   ]);
+});
+
+test("a route whose header renders after the commit is caught by the settle pass", () => {
+  const env = page({ headerColor: "rgb(26, 43, 60)" });
+  env.run();
+  env.advance(5000);
+  env.api().resample();
+  env.flush();
+  assert.equal(env.themes().length, 1, "the immediate pass sees the old header");
+  env.setHeader("rgb(0, 120, 80)");
+  env.advance(299);
+  assert.equal(env.themes().length, 1, "nothing before the route settles");
+  env.advance(1);
+  assert.deepEqual(env.themes().at(-1), { color: "#007850", source: "header" });
+  assert.equal(env.pending(), 0);
 });
 
 test("a theme-color in a head that replaced the first one is still followed", () => {
