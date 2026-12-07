@@ -1179,7 +1179,9 @@ pub fn command_panel(c: &Chrome, panel: &CommandPanel) -> AnyElement {
                 })
                 .child(body(c, variant, Some(panel))),
         )
-        .child(crate::content::web_slot::page_hole(radius))
+        .child(crate::content::web_slot::bordered_page_hole(
+            radius, HAIRLINE,
+        ))
         .children(menu)
         .into_any_element()
 }

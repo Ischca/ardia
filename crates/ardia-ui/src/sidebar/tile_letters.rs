@@ -27,6 +27,7 @@ pub const GAP: f32 = 8.0;
 pub const ANCHOR_GAP: f32 = 6.0;
 pub const WINDOW_MARGIN: f32 = 8.0;
 pub const RADIUS: f32 = 16.0;
+const BORDER: f32 = 0.5;
 const SECOND_LEVEL: [&str; 9] = ["co", "com", "net", "org", "gov", "edu", "ac", "ne", "or"];
 const SECOND_LEVEL_GO: &str = "go";
 
@@ -337,12 +338,12 @@ impl Render for LettersView {
             .id("tile-letters")
             .debug_selector(|| "tile-letters".into())
             .occlude()
-            .child(crate::content::web_slot::page_hole(RADIUS))
+            .child(crate::content::web_slot::bordered_page_hole(RADIUS, BORDER))
             .w(px(WIDTH))
             .p(px(PAD))
             .rounded(px(RADIUS))
             .bg(self.panel)
-            .border(px(0.5))
+            .border(px(BORDER))
             .border_color(self.panel_border)
             .shadow(vec![shadow(
                 Hsla::black().opacity(self.shadow_alpha),

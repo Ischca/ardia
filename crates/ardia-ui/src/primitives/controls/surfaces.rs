@@ -283,10 +283,10 @@ pub fn glass_panel(
         .occlude()
         .rounded(px(radius))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .child(crate::content::web_slot::page_hole(radius));
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
     if glass {
         shell
+            .child(crate::content::web_slot::page_hole(radius))
             .shadow(crate::primitives::glass::glass_shadow(
                 crate::primitives::glass::GlassShadowSize::Panel,
             ))
@@ -302,6 +302,10 @@ pub fn glass_panel(
             )
     } else {
         shell
+            .child(crate::content::web_slot::bordered_page_hole(
+                radius,
+                POPOVER_BORDER,
+            ))
             .bg(p.popover_fill)
             .border(px(POPOVER_BORDER))
             .border_color(p.popover_border)

@@ -130,6 +130,10 @@ fn record_hole(
 }
 
 pub fn page_hole(radius: f32) -> impl IntoElement {
+    bordered_page_hole(radius, 0.0)
+}
+
+pub fn bordered_page_hole(radius: f32, border: f32) -> impl IntoElement {
     let pane = crate::window::panes::drawing_pane();
     let parts = crate::window::parts::enclosing_parts();
     canvas(
@@ -143,8 +147,17 @@ pub fn page_hole(radius: f32) -> impl IntoElement {
                 return;
             }
             let drawn = window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
-            let bounds = drawn.bounds.intersect(&drawn.content_mask.bounds);
+            let inside = drawn.bounds.intersect(&drawn.content_mask.bounds);
+            if !has_area(inside) {
+                return;
+            }
             let scale = window.scale_factor();
+            let bounds = inside.dilate(gpui::px(border_outset(
+                border,
+                crate::scale::current(),
+                window.paint_scale(),
+                scale,
+            )));
             if let Some(frame) = covering_frame(bounds, scale) {
                 let hole = PageHole::new(
                     frame,
@@ -486,6 +499,20 @@ fn has_area(bounds: Bounds<Pixels>) -> bool {
     f32::from(bounds.size.width) > 0.0 && f32::from(bounds.size.height) > 0.0
 }
 
+fn border_outset(points: f32, ui_scale: f32, paint_scale: f32, device_scale: f32) -> f32 {
+    let device = points * ui_scale * device_scale;
+    if !(device.is_finite() && device > 0.0 && paint_scale.is_finite() && device_scale > 0.0) {
+        return 0.0;
+    }
+    let snapped = (device - 0.5).ceil().max(1.0);
+    let outset = snapped / device_scale * paint_scale;
+    if outset.is_finite() {
+        outset.max(0.0)
+    } else {
+        0.0
+    }
+}
+
 fn hole_radius(points: f32, ui_scale: f32, paint_scale: f32, device_scale: f32) -> f64 {
     let radius = points * ui_scale * paint_scale * device_scale;
     if radius.is_finite() {
@@ -494,6 +521,8 @@ fn hole_radius(points: f32, ui_scale: f32, paint_scale: f32, device_scale: f32) 
         0.0
     }
 }
+
+const DEVICE_EDGE_SLACK: f32 = 1.0 / 256.0;
 
 fn covering_frame(bounds: Bounds<Pixels>, scale: f32) -> Option<Rect> {
     let edges = [
@@ -505,13 +534,13 @@ fn covering_frame(bounds: Bounds<Pixels>, scale: f32) -> Option<Rect> {
     if !edges.iter().all(|edge| edge.is_finite()) || edges[2] <= edges[0] || edges[3] <= edges[1] {
         return None;
     }
-    let left = f64::from(edges[0].floor());
-    let top = f64::from(edges[1].floor());
+    let left = f64::from((edges[0] + DEVICE_EDGE_SLACK).floor());
+    let top = f64::from((edges[1] + DEVICE_EDGE_SLACK).floor());
     let frame = Rect::new(
         left,
         top,
-        f64::from(edges[2].ceil()) - left,
-        f64::from(edges[3].ceil()) - top,
+        f64::from((edges[2] - DEVICE_EDGE_SLACK).ceil()) - left,
+        f64::from((edges[3] - DEVICE_EDGE_SLACK).ceil()) - top,
     );
     (frame.is_valid() && frame.width > 0.0 && frame.height > 0.0).then_some(frame)
 }
@@ -981,6 +1010,14 @@ mod tests {
         assert_eq!(covering_frame(fractional_height, 1.5), None);
         assert!(!has_area(fractional_width));
         assert_eq!(covering_frame(bounds, f32::NAN), None);
+        let device_aligned_with_float_noise = Bounds::from_corners(
+            gpui::point(gpui::px(99.99999), gpui::px(100.00001)),
+            gpui::point(gpui::px(300.00001), gpui::px(199.99999)),
+        );
+        assert_eq!(
+            covering_frame(device_aligned_with_float_noise, 1.5),
+            Some(Rect::new(150.0, 150.0, 300.0, 150.0))
+        );
     }
 
     #[test]
@@ -1065,6 +1102,118 @@ mod tests {
             vec![Rect::new(250.0, 200.0, 100.0, 50.0)],
             "a panel at (100, 100, 200 × 100) under a half-scale ancestor about (400, 300) draws at (250, 200, 100 × 50)"
         );
+    }
+
+    struct BorderedPanelProbe {
+        host: Arc<dyn crate::UiHost>,
+        clipped: bool,
+    }
+
+    impl gpui::Render for BorderedPanelProbe {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let slots = PageSlots::collect(&self.host, &WindowId::new("probe"), window, cx)
+                .expect("the mock host tracks page slots");
+            let palette = crate::look::Look::new(
+                &crate::mock::fresh_state(),
+                "probe",
+                gpui::WindowAppearance::Light,
+            )
+            .p;
+            div()
+                .size_full()
+                .relative()
+                .child(slots.measure(&TabId::new("page")))
+                .child(
+                    crate::primitives::controls::glass_panel(
+                        "bordered-panel",
+                        false,
+                        10.0,
+                        &palette,
+                    )
+                    .absolute()
+                    .left(gpui::px(100.0))
+                    .top(gpui::px(100.0))
+                    .w(gpui::px(200.0))
+                    .h(gpui::px(100.0))
+                    .when(self.clipped, |panel| panel.overflow_hidden()),
+                )
+        }
+    }
+
+    fn bordered_panel_holes(
+        cx: &mut gpui::TestAppContext,
+        device_scale: f32,
+        clipped: bool,
+    ) -> Vec<PageHole> {
+        let mock = crate::mock::MockUiHost::new(Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::default(),
+            ardia_state::IdGen::with_launch("bordered-hole-probe"),
+        )));
+        mock.enable_page_slots();
+        let host: Arc<dyn crate::UiHost> = mock.clone();
+        let window = cx.add_window(|_, _| BorderedPanelProbe { host, clipped });
+        let visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(gpui::size(gpui::px(800.0), gpui::px(600.0)));
+        visual.simulate_scale_factor_change(device_scale);
+        window
+            .update(cx, |_, window, cx| {
+                window.refresh();
+                cx.notify();
+            })
+            .expect("the probe is open");
+        cx.run_until_parked();
+        mock.measured_page_holes()
+    }
+
+    #[gpui::test]
+    fn a_bordered_panel_cuts_the_page_under_its_border_at_every_device_scale(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for (device_scale, clipped) in [
+            (1.0, false),
+            (1.25, false),
+            (1.5, false),
+            (2.0, false),
+            (2.0, true),
+            (2.5, true),
+            (3.0, false),
+        ] {
+            let expected = PageHole::new(
+                Rect::new(
+                    f64::from(100.0 * device_scale),
+                    f64::from(100.0 * device_scale),
+                    f64::from(200.0 * device_scale),
+                    f64::from(100.0 * device_scale),
+                ),
+                f64::from(10.0 * device_scale),
+            );
+            assert_eq!(
+                bordered_panel_holes(cx, device_scale, clipped),
+                vec![expected],
+                "a popover at (100, 100, 200 × 100) with a {POPOVER_BORDER}pt border paints that border at {device_scale}× (clipped: {clipped}), so the page window must be cut under all of it",
+                POPOVER_BORDER = crate::primitives::controls::POPOVER_BORDER,
+            );
+        }
+    }
+
+    #[test]
+    fn border_outsets_match_the_device_pixels_gpui_lays_the_border_out_in() {
+        assert_eq!(border_outset(0.5, 1.0, 1.0, 1.0), 1.0);
+        assert_eq!(border_outset(0.5, 1.0, 1.0, 1.5), 1.0 / 1.5);
+        assert_eq!(border_outset(0.5, 1.0, 1.0, 2.0), 0.5);
+        assert_eq!(border_outset(0.5, 1.0, 1.0, 2.5), 0.4);
+        assert_eq!(border_outset(1.5, 1.0, 1.0, 1.0), 1.0);
+        assert_eq!(border_outset(0.5, 2.0, 1.0, 2.0), 1.0);
+        assert_eq!(border_outset(0.5, 1.0, 0.5, 2.0), 0.25);
+        assert_eq!(border_outset(0.0, 1.0, 1.0, 2.0), 0.0);
+        assert_eq!(border_outset(-1.0, 1.0, 1.0, 1.0), 0.0);
+        assert_eq!(border_outset(f32::NAN, 1.0, 1.0, 1.0), 0.0);
+        assert_eq!(border_outset(0.5, f32::INFINITY, 1.0, 1.0), 0.0);
+        assert_eq!(border_outset(0.5, 1.0, 1.0, 0.0), 0.0);
     }
 
     struct DeferredCoverProbe {
