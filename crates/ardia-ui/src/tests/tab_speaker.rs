@@ -368,12 +368,30 @@ fn pinned_speaker_lifecycle(
     assert!(!muted(browser, &playing), "the pinned face does not mute");
 }
 
+fn share(browser: &Browser, tab: &TabId, capturer: &TabId) {
+    browser.host.set_share_bar(
+        tab,
+        capturer,
+        crate::media::share::TabShare {
+            captured: tab.clone(),
+            origin: "https://meet.example".into(),
+            dismissed: Default::default(),
+        },
+    );
+}
+
+fn step(browser: &Browser, cx: &mut TestAppContext, ms: u64) {
+    crate::sidebar::motion_clock::advance(std::time::Duration::from_millis(ms));
+    browser.redraw(cx);
+}
+
 fn capture_takes_the_pinned_speakers_corner(
     browser: &Browser,
     cx: &mut TestAppContext,
     name: &'static str,
 ) {
     use crate::sidebar::motion_clock;
+    use crate::sidebar::tab_badge_motion::{BADGE_MS, speaker};
     let playing = browser.active();
     pinned_tile(browser, cx, &playing);
     let capturer = browser.new_tab(cx, "https://meet.example/room");
@@ -382,44 +400,76 @@ fn capture_takes_the_pinned_speakers_corner(
         shows(browser, cx, name),
         "a playing pinned tab shows its speaker"
     );
+    let badge = selector("capture-badge", &playing);
     motion_clock::step_by_hand();
-    browser.host.set_share_bar(
-        &playing,
-        &capturer,
-        crate::media::share::TabShare {
-            captured: playing.clone(),
-            origin: "https://meet.example".into(),
-            dismissed: Default::default(),
-        },
-    );
+    let window = browser.window.as_str().to_owned();
+
+    share(browser, &playing, &capturer);
     browser.redraw(cx);
-    assert!(
-        shows(browser, cx, selector("capture-badge", &playing)),
-        "the capture badge shows"
-    );
+    step(browser, cx, BADGE_MS / 2);
+    assert!(shows(browser, cx, badge), "the capture badge fades in");
     assert!(
         !shows(browser, cx, name),
         "the capture badge takes the corner from the speaker"
     );
+    step(browser, cx, BADGE_MS);
+    assert!(shows(browser, cx, badge));
+    assert!(!shows(browser, cx, name));
+
+    let state = browser.state();
+    let mutes = ardia_state::mute::toggle_mute(&state, state.tab(playing.as_str()).expect("open"));
+    for action in mutes {
+        browser.act(cx, action);
+    }
+    browser.redraw(cx);
+    assert!(muted(browser, &playing), "the tab mutes during capture");
+    assert!(
+        !shows(browser, cx, name),
+        "muting during capture keeps the speaker hidden"
+    );
+
     browser.host.clear_share_bar(&playing);
     browser.redraw(cx);
     assert!(
         !shows(browser, cx, name),
-        "the speaker waits while the capture badge fades out"
+        "the capture badge starts fading out"
     );
-    motion_clock::advance(std::time::Duration::from_millis(
-        crate::sidebar::tab_badge_motion::BADGE_MS * 2,
-    ));
-    browser.redraw(cx);
-    browser.redraw(cx);
+    step(browser, cx, BADGE_MS - 1);
+    assert!(
+        !shows(browser, cx, name),
+        "the speaker waits through the last visible capture frame"
+    );
+    step(browser, cx, 2);
     assert!(
         shows(browser, cx, name),
         "the speaker returns once the capture badge is gone"
     );
+    let back = speaker(&window, &playing, true, true);
+    assert!(
+        back.moving && back.presence < 0.01,
+        "the speaker fades in from zero, not from {}",
+        back.presence
+    );
+    assert!(back.muted, "the returned speaker shows the mute");
+    step(browser, cx, BADGE_MS);
     browser.click(cx, name);
+    assert!(!muted(browser, &playing), "the returned speaker unmutes");
+    assert_eq!(browser.active(), capturer, "unmuting selects nothing");
+
+    share(browser, &playing, &capturer);
+    browser.redraw(cx);
+    step(browser, cx, BADGE_MS);
+    assert!(!shows(browser, cx, name));
+    quiet(browser, cx, &playing);
+    browser.host.clear_share_bar(&playing);
+    browser.redraw(cx);
+    step(browser, cx, BADGE_MS * 2);
+    step(browser, cx, BADGE_MS * 2);
+    assert!(
+        !shows(browser, cx, name),
+        "a tab that went quiet during capture comes back without a speaker"
+    );
     motion_clock::run_freely();
-    assert!(muted(browser, &playing), "the returned speaker mutes");
-    assert_eq!(browser.active(), capturer, "muting selects nothing");
 }
 
 #[gpui::test]

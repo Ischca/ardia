@@ -2297,17 +2297,29 @@ fn dock_face_unread(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
     )
 }
 
-fn dock_face_speaker(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
-    let capturing = crate::media::tab_badges::capture_frame(c, tab).visible();
+fn dock_face_speaker(
+    c: &Chrome,
+    tab: &Tab,
+    capture: crate::sidebar::tab_badge_motion::CaptureFrame,
+) -> Option<AnyElement> {
     let mute = ardia_state::mute::mute_state(c.state, tab);
-    let sound = (tab.live.audible || mute.is_some()) && !capturing;
+    if capture.visible() {
+        crate::sidebar::tab_badge_motion::speaker_held(
+            c.window.id.as_str(),
+            &tab.id,
+            mute.is_some(),
+        );
+        return None;
+    }
+    let sound = tab.live.audible || mute.is_some();
     let frame = crate::sidebar::tab_badge_motion::speaker(
         c.window.id.as_str(),
         &tab.id,
         sound,
         mute.is_some(),
     );
-    (frame.visible() && !capturing)
+    frame
+        .visible()
         .then(|| favicon_speaker_badge(c, tab, "strip-pin-mute", frame, sound))
 }
 
@@ -2381,6 +2393,7 @@ fn pinned_dock(c: &Chrome, ids: &[TabId]) -> AnyElement {
                 ));
             }
             let active = c.is_active(id);
+            let capture = crate::media::tab_badges::capture_frame(c, tab);
             let face = div()
                 .id(row_id("strip-pin", id.as_str()))
                 .debug_selector({
@@ -2422,13 +2435,14 @@ fn pinned_dock(c: &Chrome, ids: &[TabId]) -> AnyElement {
                         .justify_center()
                         .min_w(px(FAVICON))
                         .min_h(px(FAVICON))
-                        .child(crate::media::tab_badges::with_badges(
+                        .child(crate::media::tab_badges::with_capture_frame(
                             c,
                             tab,
                             FAVICON,
                             dock_face_glyph(c, tab, active),
+                            capture,
                         ))
-                        .children(dock_face_speaker(c, tab)),
+                        .children(dock_face_speaker(c, tab, capture)),
                 )
                 .when(
                     crate::sidebar::tile_letters::open_tab(c.window.id.as_str()).as_ref()

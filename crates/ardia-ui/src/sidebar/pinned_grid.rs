@@ -267,27 +267,38 @@ pub(crate) fn sized_glass_hue(
         .into_any_element()
 }
 
-fn status(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
+fn status(
+    c: &Chrome,
+    tab: &Tab,
+    capture: crate::sidebar::tab_badge_motion::CaptureFrame,
+) -> Option<AnyElement> {
     let badges_on = c.state.settings.show_top_app_badges;
     let (box_w, box_h) = row_look::TILE_STATUS_BOX;
     let (inset_x, inset_y) = row_look::TILE_STATUS_INSET;
     let mute = ardia_state::mute::mute_state(c.state, tab);
-    let capturing = crate::media::tab_badges::capture_frame(c, tab).visible();
-    let playing = (tab.live.audible || mute.is_some()) && !capturing;
+    let playing = tab.live.audible || mute.is_some();
     let pip_open = badges_on && c.host.media_pip_open(&tab.id);
     let pip_frame = crate::sidebar::tab_badge_motion::pip(c.window.id.as_str(), &tab.id, pip_open);
-    let speaker_frame = crate::sidebar::tab_badge_motion::speaker(
-        c.window.id.as_str(),
-        &tab.id,
-        playing,
-        mute.is_some(),
-    );
+    let speaker_frame = if capture.visible() {
+        crate::sidebar::tab_badge_motion::speaker_held(
+            c.window.id.as_str(),
+            &tab.id,
+            mute.is_some(),
+        )
+    } else {
+        crate::sidebar::tab_badge_motion::speaker(
+            c.window.id.as_str(),
+            &tab.id,
+            playing,
+            mute.is_some(),
+        )
+    };
     let active_unread = badges_on
         .then(|| tab_unread(&c.state.settings, tab))
         .flatten();
     let unread_frame =
         crate::sidebar::tab_badge_motion::unread(c.window.id.as_str(), &tab.id, active_unread);
-    let speaker_shown = speaker_frame.visible() && !capturing;
+    let speaker_shown = speaker_frame.visible();
     if !pip_frame.visible() && !speaker_shown && !unread_frame.visible() {
         return None;
     }
@@ -790,6 +801,7 @@ fn tile(
             cx.new(|_| ghost)
         })
         .on_drop(move |drag: &TabDrag, window, cx| drop_ctx.drop(drag, window, cx));
+    let capture = crate::media::tab_badges::capture_frame(c, tab);
     hover_card::attach(row, c, tab)
         .when(
             crate::sidebar::tile_letters::open_tab(c.window.id.as_str()).as_ref() == Some(&tab.id),
@@ -800,7 +812,7 @@ fn tile(
                 ))
             },
         )
-        .child(crate::media::tab_badges::with_badges(
+        .child(crate::media::tab_badges::with_capture_frame(
             c,
             tab,
             c.look.icon_points(16.),
@@ -813,9 +825,10 @@ fn tile(
                     PEEK_MARK_ICON,
                 ))
                 .into_any_element(),
+            capture,
         ))
         .children(crate::live::views::tile_badge(c, tab))
-        .children(status(c, tab))
+        .children(status(c, tab, capture))
         .into_any_element()
 }
 
