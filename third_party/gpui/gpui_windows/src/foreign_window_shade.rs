@@ -1,4 +1,8 @@
-use std::{cell::RefCell, sync::Once};
+use std::{
+    cell::{Cell, RefCell},
+    rc::{Rc, Weak},
+    sync::Once,
+};
 
 use gpui::ForeignWindowShade;
 use windows::{
@@ -9,7 +13,9 @@ use windows::{
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             GetModuleHandleExW,
         },
+        System::Threading::{GetCurrentProcessId, GetCurrentThreadId},
         UI::{
+            Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::*,
         },
@@ -23,54 +29,161 @@ const PLACEMENT_SLACK: i32 = 1;
 
 #[derive(Default)]
 pub(crate) struct ForeignShades {
-    shaded: RefCell<Vec<Shaded>>,
+    state: Rc<RefCell<State>>,
+}
+
+#[derive(Default)]
+struct State {
+    owner: Option<HWND>,
+    wanted: Vec<ForeignWindowShade>,
+    bound: Vec<Shaded>,
 }
 
 struct Shaded {
+    id: u64,
     page: HWND,
     shade: HWND,
     alpha: u8,
 }
 
+thread_local! {
+    static WAITING: RefCell<Vec<(isize, Weak<RefCell<State>>)>> = const { RefCell::new(Vec::new()) };
+    static WATCH: Cell<Option<HWINEVENTHOOK>> = const { Cell::new(None) };
+}
+
 impl ForeignShades {
     pub(crate) fn set(&self, owner: HWND, wanted: &[ForeignWindowShade]) {
-        let targets: Vec<(HWND, u8)> = wanted
-            .iter()
-            .filter_map(|shade| {
-                owned_window_at(owner, shade.bounds).map(|page| (page, shade_alpha(shade.opacity)))
-            })
-            .collect();
-        let mut shaded = self.shaded.borrow_mut();
-        shaded.retain(|entry| {
-            targets.iter().any(|(page, _)| *page == entry.page) && entry.is_alive()
-        });
-        for (page, alpha) in targets {
-            if let Some(entry) = shaded.iter_mut().find(|entry| entry.page == page) {
-                entry.set_alpha(alpha);
-                continue;
-            }
-            if let Some(entry) = Shaded::new(owner, page, alpha) {
-                shaded.push(entry);
-            }
+        {
+            let mut state = self.state.borrow_mut();
+            state.owner = Some(owner);
+            state.wanted = wanted.to_vec();
         }
+        resolve(&self.state);
     }
 
     pub(crate) fn clear(&self) {
-        self.shaded.borrow_mut().clear();
+        let owner = {
+            let mut state = self.state.borrow_mut();
+            state.wanted.clear();
+            state.bound.clear();
+            state.owner.take()
+        };
+        if let Some(owner) = owner {
+            wait_for_placement(owner, &self.state, false);
+        }
     }
 
     #[cfg(test)]
     fn shade_of(&self, page: HWND) -> Option<HWND> {
-        self.shaded
+        self.state
             .borrow()
+            .bound
             .iter()
             .find(|entry| entry.page == page)
             .map(|entry| entry.shade)
     }
 }
 
+impl Drop for ForeignShades {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+fn resolve(state: &Rc<RefCell<State>>) {
+    let Ok(mut current) = state.try_borrow_mut() else {
+        return;
+    };
+    let Some(owner) = current.owner else {
+        return;
+    };
+    let wanted = current.wanted.clone();
+    current.bound.retain(|entry| {
+        wanted.iter().any(|shade| shade.id == entry.id) && entry.still_bound(owner)
+    });
+    let mut waiting = false;
+    for shade in &wanted {
+        let alpha = shade_alpha(shade.opacity);
+        if let Some(entry) = current.bound.iter_mut().find(|entry| entry.id == shade.id) {
+            entry.set_alpha(alpha);
+            continue;
+        }
+        let taken: Vec<HWND> = current.bound.iter().map(|entry| entry.page).collect();
+        match owned_window_at(owner, shade.bounds, &taken) {
+            Some(page) => {
+                if let Some(entry) = Shaded::new(shade.id, owner, page, alpha) {
+                    current.bound.push(entry);
+                }
+            }
+            None => waiting = true,
+        }
+    }
+    drop(current);
+    wait_for_placement(owner, state, waiting);
+}
+
+fn wait_for_placement(owner: HWND, state: &Rc<RefCell<State>>, waiting: bool) {
+    WAITING.with_borrow_mut(|list| {
+        list.retain(|(waiter, weak)| *waiter != owner.0 as isize && weak.strong_count() > 0);
+        if waiting {
+            list.push((owner.0 as isize, Rc::downgrade(state)));
+        }
+        match (list.is_empty(), WATCH.get()) {
+            (false, None) => {
+                let hook = unsafe {
+                    SetWinEventHook(
+                        EVENT_OBJECT_SHOW,
+                        EVENT_OBJECT_LOCATIONCHANGE,
+                        None,
+                        Some(placement_changed),
+                        GetCurrentProcessId(),
+                        GetCurrentThreadId(),
+                        WINEVENT_OUTOFCONTEXT,
+                    )
+                };
+                if !hook.is_invalid() {
+                    WATCH.set(Some(hook));
+                }
+            }
+            (true, Some(hook)) => {
+                unsafe {
+                    let _ = UnhookWinEvent(hook);
+                }
+                WATCH.set(None);
+            }
+            _ => {}
+        }
+    });
+}
+
+unsafe extern "system" fn placement_changed(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    window: HWND,
+    object: i32,
+    child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    let placed = matches!(event, EVENT_OBJECT_SHOW | EVENT_OBJECT_LOCATIONCHANGE);
+    if !placed || object != OBJID_WINDOW.0 || child != CHILDID_SELF as i32 {
+        return;
+    }
+    let Ok(owner) = (unsafe { GetWindow(window, GW_OWNER) }) else {
+        return;
+    };
+    let waiter = WAITING.with_borrow(|list| {
+        list.iter()
+            .find(|(waiter, _)| *waiter == owner.0 as isize)
+            .and_then(|(_, weak)| weak.upgrade())
+    });
+    if let Some(state) = waiter {
+        resolve(&state);
+    }
+}
+
 impl Shaded {
-    fn new(owner: HWND, page: HWND, alpha: u8) -> Option<Self> {
+    fn new(id: u64, owner: HWND, page: HWND, alpha: u8) -> Option<Self> {
         let instance = module_instance();
         register_shade_class(instance);
         let shade = unsafe {
@@ -98,6 +211,7 @@ impl Shaded {
         };
         unsafe { SetWindowLongPtrW(shade, GWLP_USERDATA, owner.0 as isize) };
         let mut entry = Self {
+            id,
             page,
             shade,
             alpha: 0,
@@ -133,8 +247,13 @@ impl Shaded {
         }
     }
 
-    fn is_alive(&self) -> bool {
-        unsafe { IsWindow(Some(self.page)).as_bool() && IsWindow(Some(self.shade)).as_bool() }
+    fn still_bound(&self, owner: HWND) -> bool {
+        unsafe {
+            IsWindow(Some(self.page)).as_bool()
+                && IsWindow(Some(self.shade)).as_bool()
+                && IsWindowVisible(self.page).as_bool()
+                && GetWindow(self.page, GW_OWNER).ok() == Some(owner)
+        }
     }
 }
 
@@ -181,15 +300,20 @@ fn screen_rect(owner: HWND, bounds: gpui::Bounds<gpui::DevicePixels>) -> Option<
     })
 }
 
-fn owned_window_at(owner: HWND, bounds: gpui::Bounds<gpui::DevicePixels>) -> Option<HWND> {
+fn owned_window_at(
+    owner: HWND,
+    bounds: gpui::Bounds<gpui::DevicePixels>,
+    taken: &[HWND],
+) -> Option<HWND> {
     if bounds.size.width.0 <= 0 || bounds.size.height.0 <= 0 {
         return None;
     }
     let wanted = screen_rect(owner, bounds)?;
-    owned_windows(owner).into_iter().find(|window| {
+    owned_windows(owner).into_iter().rev().find(|window| {
         let mut found = RECT::default();
         let visible = unsafe { IsWindowVisible(*window) }.as_bool();
         visible
+            && !taken.contains(window)
             && !is_gpui_window(*window)
             && unsafe { GetWindowRect(*window, &mut found) }.is_ok()
             && same_place(found, wanted)
@@ -469,12 +593,34 @@ mod tests {
     }
 
     fn page_shade(opacity: f32) -> ForeignWindowShade {
+        shade_at(PAGE, opacity)
+    }
+
+    fn shade_at(rect: [i32; 4], opacity: f32) -> ForeignWindowShade {
         ForeignWindowShade {
+            id: 7,
             bounds: Bounds {
-                origin: point(DevicePixels(PAGE[0]), DevicePixels(PAGE[1])),
-                size: size(DevicePixels(PAGE[2]), DevicePixels(PAGE[3])),
+                origin: point(DevicePixels(rect[0]), DevicePixels(rect[1])),
+                size: size(DevicePixels(rect[2]), DevicePixels(rect[3])),
             },
             opacity,
+        }
+    }
+
+    fn move_page(scene: &Scene, rect: [i32; 4]) {
+        let mut origin = POINT::default();
+        unsafe {
+            ClientToScreen(scene.owner, &mut origin).ok().ok();
+            SetWindowPos(
+                scene.page,
+                None,
+                origin.x + rect[0],
+                origin.y + rect[1],
+                rect[2],
+                rect[3],
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+            .ok();
         }
     }
 
@@ -736,5 +882,75 @@ mod tests {
             (120..=135).contains(&behind_cutout),
             "the cutout shows the owner's gray, not the shade: {behind_cutout}"
         );
+    }
+
+    #[test]
+    fn a_shade_asked_for_before_its_page_arrives_binds_when_the_page_is_placed() {
+        let scene = scene();
+        let moved = [60, 50, 360, 280];
+        let shades = ForeignShades::default();
+        shades.set(scene.owner, &[shade_at(moved, 0.45)]);
+        assert!(
+            shades.shade_of(scene.page).is_none(),
+            "no page sits at the new slot yet"
+        );
+        move_page(&scene, moved);
+        pump();
+        let shade = shades
+            .shade_of(scene.page)
+            .expect("the page placed at the slot is shaded without another request");
+        assert_eq!(rect_of(shade), rect_of(scene.page));
+    }
+
+    #[test]
+    fn a_bound_shade_stays_with_its_page_while_the_slot_moves_ahead_of_it() {
+        let scene = scene();
+        let shades = ForeignShades::default();
+        shades.set(scene.owner, &[page_shade(0.45)]);
+        let shade = shades.shade_of(scene.page).expect("the page is shaded");
+        let resized = [20, 30, 520, 340];
+        shades.set(scene.owner, &[shade_at(resized, 0.45)]);
+        assert_eq!(
+            shades.shade_of(scene.page),
+            Some(shade),
+            "a slot that moves before its page keeps the page's shade"
+        );
+        move_page(&scene, resized);
+        pump();
+        assert_eq!(shades.shade_of(scene.page), Some(shade));
+        assert_eq!(
+            rect_of(shade),
+            rect_of(scene.page),
+            "the shade follows the page"
+        );
+    }
+
+    #[test]
+    fn of_two_windows_at_the_same_place_the_lower_one_is_shaded() {
+        let scene = scene();
+        let rect = rect_of(scene.page);
+        let peek = popup(
+            w!("ForeignShadeTestPage"),
+            Some(scene.owner),
+            [
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+            ],
+        );
+        let shades = ForeignShades::default();
+        shades.set(scene.owner, &[page_shade(0.45)]);
+        let shade = shades
+            .shade_of(scene.page)
+            .expect("the page under the Peek is shaded");
+        assert!(
+            shades.shade_of(peek).is_none(),
+            "the Peek above it stays bright"
+        );
+        unsafe {
+            assert_eq!(GetWindow(peek, GW_HWNDNEXT).ok(), Some(shade));
+            DestroyWindow(peek).ok();
+        }
     }
 }

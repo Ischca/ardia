@@ -22,6 +22,7 @@ pub struct NativeViewId(u64);
 #[allow(missing_docs)]
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ForeignWindowShade {
+    pub id: u64,
     pub bounds: crate::Bounds<crate::DevicePixels>,
     pub opacity: f32,
 }

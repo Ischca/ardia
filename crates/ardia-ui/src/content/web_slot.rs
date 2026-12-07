@@ -107,14 +107,16 @@ fn page_shades(measured: &Measured) -> Vec<ForeignWindowShade> {
     let device = |value: f64| DevicePixels(value.round() as i32);
     let mut shades: Vec<ForeignWindowShade> = Vec::new();
     for (below, opacity) in &measured.shades {
-        for (_, frame) in measured.frames.iter().take(*below) {
+        for (tab, frame) in measured.frames.iter().take(*below) {
+            let id = shade_id(tab);
             let bounds = Bounds {
                 origin: gpui::point(device(frame.x), device(frame.y)),
                 size: gpui::size(device(frame.width), device(frame.height)),
             };
-            match shades.iter_mut().find(|shade| shade.bounds == bounds) {
+            match shades.iter_mut().find(|shade| shade.id == id) {
                 Some(shade) => shade.opacity = shade.opacity.max(*opacity),
                 None => shades.push(ForeignWindowShade {
+                    id,
                     bounds,
                     opacity: *opacity,
                 }),
@@ -122,6 +124,13 @@ fn page_shades(measured: &Measured) -> Vec<ForeignWindowShade> {
         }
     }
     shades
+}
+
+fn shade_id(tab: &TabId) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    tab.hash(&mut hasher);
+    hasher.finish()
 }
 
 pub fn page_shade(opacity: f32) -> impl IntoElement {
@@ -1059,6 +1068,11 @@ mod tests {
             shaded,
             vec![(0, 400, 0.45), (400, 400, 0.25)],
             "the pages beneath the scrim are shaded at its opacity, the darker of two wins, and the Peek's own page never is"
+        );
+        assert_eq!(shades[0].id, shade_id(&TabId::new("main")));
+        assert_ne!(
+            shades[0].id, shades[1].id,
+            "each page keeps its own shade while its slot moves"
         );
     }
 
