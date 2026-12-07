@@ -5707,7 +5707,7 @@ mod tests {
             emit: Emit::inert(),
             pins: Rc::new(pins),
             groups: Rc::new(HashMap::new()),
-            tiles: Rc::new(tiles.clone()),
+            tiles: Rc::new(tiles),
             order: Rc::new(order),
             profile: ProfileId::default_profile(),
             current: true,
