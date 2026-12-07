@@ -29,6 +29,7 @@ pub const HANDLE_HOVER_OPACITY: f32 = 0.32;
 pub const HANDLE_DRAG_OPACITY: f32 = 0.55;
 pub const FOCUS_RING_WIDTH: f32 = 2.0;
 pub const FOCUS_RING_GAP: f32 = 1.0;
+pub const SEPARATOR_THICKNESS: f32 = 1.0;
 pub const PANE_GROUP: &str = "split-pane";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -157,6 +158,47 @@ pub fn handle_rect(divider: &Divider) -> Rect {
     } else {
         Rect::new(r.x, r.y - HANDLE_SLOP, r.w, r.h + 2.0 * HANDLE_SLOP)
     }
+}
+
+pub fn separator_rect(divider: &Divider) -> Rect {
+    let r = divider.rect;
+    let span = if divider.vertical { r.w } else { r.h };
+    let offset = ((span - SEPARATOR_THICKNESS) / 2.0).floor().max(0.0);
+    let thickness = SEPARATOR_THICKNESS.min(span.max(0.0));
+    if divider.vertical {
+        Rect::new(r.x + offset, r.y, thickness, r.h)
+    } else {
+        Rect::new(r.x, r.y + offset, r.w, thickness)
+    }
+}
+
+pub fn separator_rects(dividers: &[Divider], framed: bool) -> Vec<(DividerKind, Rect)> {
+    if framed {
+        return Vec::new();
+    }
+    dividers
+        .iter()
+        .map(|divider| (divider.kind, separator_rect(divider)))
+        .collect()
+}
+
+fn pane_separator(kind: DividerKind, rect: Rect, color: Hsla) -> gpui::Stateful<gpui::Div> {
+    let key = match kind {
+        DividerKind::Root(index) => index,
+        DividerKind::Stack => usize::MAX,
+    };
+    div()
+        .id(("split-separator", key))
+        .debug_selector(move || match kind {
+            DividerKind::Root(index) => format!("split-separator-{index}"),
+            DividerKind::Stack => "split-separator-stack".to_owned(),
+        })
+        .absolute()
+        .left(px(rect.x))
+        .top(px(rect.y))
+        .w(px(rect.w))
+        .h(px(rect.h))
+        .bg(color)
 }
 
 pub fn handle_rects(split: &SplitView, width: f32, height: f32, gap: f32) -> Vec<(usize, Rect)> {
@@ -1437,6 +1479,11 @@ pub fn split_view(
                 .child(crate::content::toolbar::lower_pane(c, &tab, rect, content))
         }))
         .children(
+            separator_rects(&dividers, framed)
+                .into_iter()
+                .map(|(kind, rect)| pane_separator(kind, rect, p.hairline)),
+        )
+        .children(
             dividers
                 .into_iter()
                 .map(|divider| divider_handle(c, split, divider, page, mark)),
@@ -1519,6 +1566,30 @@ mod tests {
         assert_eq!(rects[1].1, Rect::new(505.0, 0.0, 495.0, 600.0));
         let handles = handle_rects(&two(), 1000.0, 600.0, 9.0);
         assert_eq!(handles, vec![(0, Rect::new(494.0, 0.0, 13.0, 600.0))]);
+    }
+
+    #[test]
+    fn a_frameless_split_draws_a_one_point_hairline_inside_each_gap() {
+        let gap = ardia_theme::layout::PageFrame::default_window(0.0).split_gap;
+        let dividers = split_geometry(&two(), 1000.0, 600.0, gap).1;
+        let panes = pane_rects(&two(), 1000.0, 600.0, gap);
+        let lines = separator_rects(&dividers, false);
+        assert_eq!(lines.len(), 1);
+        let (kind, line) = lines[0];
+        assert_eq!(kind, DividerKind::Root(0));
+        assert_eq!(line.w, SEPARATOR_THICKNESS);
+        assert_eq!((line.y, line.h), (0.0, 600.0));
+        assert!(line.x >= panes[0].1.right() && line.right() <= panes[1].1.x);
+        assert!(separator_rects(&dividers, true).is_empty());
+
+        let mut stacked = two();
+        stacked.orientation = Orientation::Vertical;
+        let dividers = split_geometry(&stacked, 1000.0, 600.0, gap).1;
+        let panes = pane_rects(&stacked, 1000.0, 600.0, gap);
+        let (_, line) = separator_rects(&dividers, false)[0];
+        assert_eq!(line.h, SEPARATOR_THICKNESS);
+        assert_eq!((line.x, line.w), (0.0, 1000.0));
+        assert!(line.y >= panes[0].1.bottom() && line.bottom() <= panes[1].1.y);
     }
 
     #[test]
