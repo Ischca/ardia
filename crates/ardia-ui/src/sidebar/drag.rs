@@ -1169,10 +1169,17 @@ impl DragState {
         self.scroll_shift_now() - self.scroll_base
     }
 
-    pub fn place_grid(&mut self, bounds: Bounds<Pixels>, place: GridPlace) {
-        self.tiles = Some(bounds);
+    pub fn painted_grid(&self, bounds: Bounds<Pixels>) -> GridPaint {
+        GridPaint {
+            bounds,
+            scroll: self.scroll_shift_now(),
+        }
+    }
+
+    pub fn place_grid(&mut self, paint: GridPaint, place: GridPlace) {
+        self.tiles = Some(paint.bounds);
         self.tiles_floor = f32::from(px(place.floor()));
-        self.tiles_shift = place.scrolls().then(|| self.scroll_shift_now());
+        self.tiles_shift = place.scrolls().then_some(paint.scroll);
         self.pin_zone = false;
     }
 
@@ -3423,6 +3430,12 @@ pub fn tile_slot(
     (row * columns + column).min(total.saturating_sub(1))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridPaint {
+    pub bounds: Bounds<Pixels>,
+    pub scroll: f32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GridPlace {
     Fixed,
@@ -3505,7 +3518,8 @@ impl GridTarget {
         }
         let pointer = event.event.position;
         note_sidebar(&self.window, self.sidebar);
-        self.aim(event.bounds, pointer, event.drag(cx).tab.clone(), win, cx);
+        let paint = with_drag(&self.window, |s| s.painted_grid(event.bounds));
+        self.aim(paint, pointer, event.drag(cx).tab.clone(), win, cx);
         aim_edge(&self.window, &self.emit, self.sidebar, pointer, win, cx);
     }
 
@@ -3523,10 +3537,11 @@ impl GridTarget {
                     (matches!(s.lift, LiftPhase::Lifted) && stale)
                         .then(|| s.pointer.zip(s.dragging.clone()))
                         .flatten()
+                        .map(|(pointer, dragged)| (s.painted_grid(bounds), pointer, dragged))
                 });
-                if let Some((pointer, dragged)) = resting {
+                if let Some((paint, pointer, dragged)) = resting {
                     window.on_next_frame(move |window, cx| {
-                        self.aim(bounds, pointer, dragged, window, cx)
+                        self.aim(paint, pointer, dragged, window, cx)
                     });
                 }
             },
@@ -3539,7 +3554,7 @@ impl GridTarget {
 
     fn aim(
         &self,
-        bounds: Bounds<Pixels>,
+        paint: GridPaint,
         pointer: Point<Pixels>,
         dragged: TabId,
         win: &mut Window,
@@ -3547,7 +3562,7 @@ impl GridTarget {
     ) {
         let width = fitted_grid(self.cells + 1, self.inner, self.balanced, self.scale).width;
         with_drag(&self.window, |s| {
-            s.place_grid(bounds, self.place);
+            s.place_grid(paint, self.place);
             s.tile_target = Some(width);
             s.grid = Some(Rc::new(self.clone()));
         });
@@ -5557,17 +5572,15 @@ mod tests {
             lifted_over_grid(window, &scroll);
             scroll_list_to(&scroll, pre_scrolled - 40.0);
             let captured_bottom = 100.0 + pre_scrolled - 40.0 + 80.0;
-            with_drag(window, |s| {
-                s.place_grid(
-                    Bounds::new(
-                        at(0., captured_bottom - 80.),
-                        size(gpui::px(200.), gpui::px(80.)),
-                    ),
-                    GridPlace::Scrolling,
-                )
+            let paint = with_drag(window, |s| {
+                s.painted_grid(Bounds::new(
+                    at(0., captured_bottom - 80.),
+                    size(gpui::px(200.), gpui::px(80.)),
+                ))
             });
 
             scroll_list_to(&scroll, pre_scrolled - 100.0);
+            with_drag(window, |s| s.place_grid(paint, GridPlace::Scrolling));
             let bottom = 100.0 + pre_scrolled - 100.0 + 80.0;
             let between = (bottom + captured_bottom) / 2.0;
             assert_eq!(
@@ -5653,10 +5666,13 @@ mod tests {
         lifted_over_grid(window, &scroll);
         cx.update(|win, cx| {
             grid.aim(
-                Bounds::new(
-                    at(0., grid_top_at(-260.0)),
-                    size(gpui::px(inner), gpui::px(grid_height)),
-                ),
+                GridPaint {
+                    bounds: Bounds::new(
+                        at(0., grid_top_at(-260.0)),
+                        size(gpui::px(inner), gpui::px(grid_height)),
+                    ),
+                    scroll: -260.0,
+                },
                 pointer,
                 dragged.clone(),
                 win,
@@ -5721,7 +5737,10 @@ mod tests {
             let scroll = gpui::ScrollHandle::new();
             scroll_list_to(&scroll, pre_scrolled);
             lifted_over_grid(window, &scroll);
-            with_drag(window, |s| s.place_grid(grid, GridPlace::Fixed));
+            with_drag(window, |s| {
+                let paint = s.painted_grid(grid);
+                s.place_grid(paint, GridPlace::Fixed)
+            });
             scroll_list_to(&scroll, scrolled_to);
             assert_eq!(
                 fresh_grid_hits(window, at(100., 100.), cx),
