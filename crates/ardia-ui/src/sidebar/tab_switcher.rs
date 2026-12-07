@@ -56,6 +56,7 @@ pub const LIST_INSET: f32 = 10.0;
 pub const LIST_LINE_GAP: f32 = 1.0;
 pub const STALE_AFTER_MS: Millis = 12 * 60 * 60 * 1000;
 pub const PICTURE_LOOK_AHEAD: usize = 2;
+pub const MAX_ASKED_CARDS: usize = MAX_CARDS + 1 + 2 * PICTURE_LOOK_AHEAD;
 
 pub fn keys_held(binding: Modifiers, control: bool, command: bool, option: bool) -> bool {
     (binding.control && control) || (binding.command && command) || (binding.option && option)
@@ -1042,11 +1043,20 @@ fn sync_tabs(state: &BrowserState, window: &str) {
             .filter(|t| switchable(state, owner, t))
             .map(|t| t.id.clone())
             .collect();
-        if open.ids.iter().all(|id| present.contains(id)) {
+        let live_split = |id: &TabId| state.split_of(id.as_str()).map(|split| split.id.clone());
+        let mut splits_listed = HashSet::new();
+        let unchanged = open.ids.iter().all(|id| present.contains(id))
+            && open
+                .ids
+                .iter()
+                .filter_map(live_split)
+                .all(|split| splits_listed.insert(split));
+        if unchanged {
             return;
         }
         let mut kept: Vec<TabId> = Vec::with_capacity(open.ids.len());
         let mut listed: HashSet<TabId> = HashSet::new();
+        let mut split_rows: HashMap<ardia_state::SplitId, usize> = HashMap::new();
         let mut split_entries: HashMap<TabId, SplitEntry> = HashMap::new();
         let mut index = None;
         let shown: HashSet<&TabId> = open.ids.iter().collect();
@@ -1060,11 +1070,32 @@ fn sync_tabs(state: &BrowserState, window: &str) {
             let Some(entry) = entry.filter(|entry| listed.insert(entry.clone())) else {
                 continue;
             };
+            let joined = live_split(&entry);
+            if let Some(row) = joined.as_ref().and_then(|live| split_rows.get(live)) {
+                if at == open.index {
+                    index = Some(*row);
+                }
+                continue;
+            }
             if at == open.index {
                 index = Some(kept.len());
             }
-            if let Some(split) = split {
-                split_entries.insert(entry.clone(), split.clone());
+            match (joined, state.split_of(entry.as_str())) {
+                (Some(live), Some(now)) => {
+                    split_rows.insert(live.clone(), kept.len());
+                    split_entries.insert(
+                        entry.clone(),
+                        SplitEntry {
+                            split: live,
+                            panes: now.tab_ids(),
+                        },
+                    );
+                }
+                _ => {
+                    if let Some(split) = split {
+                        split_entries.insert(entry.clone(), split.clone());
+                    }
+                }
             }
             kept.push(entry);
         }
@@ -1331,7 +1362,27 @@ fn pane_shot(
         })
 }
 
-fn pane_label(c: &Chrome, tab: &Tab, colors: &SwitcherColors) -> AnyElement {
+fn pane_ink(tab: &Tab, entry: &TabId, colors: &SwitcherColors) -> Hsla {
+    rgba(if tab.id == *entry {
+        colors.title
+    } else {
+        colors.on_panel
+    })
+    .into()
+}
+
+fn pictured_panes(state: &BrowserState, window: &str, entry: &TabId) -> Vec<TabId> {
+    entry_panes(state, window, entry)
+        .into_iter()
+        .filter(|pane| {
+            state
+                .tab(pane.as_str())
+                .is_some_and(|tab| !tab.page.is_asleep())
+        })
+        .collect()
+}
+
+fn pane_label(c: &Chrome, tab: &Tab, ink: Hsla, colors: &SwitcherColors) -> AnyElement {
     let debug_id = tab.id.clone();
     div()
         .debug_selector(move || format!("switcher-pane-label:{debug_id}"))
@@ -1348,7 +1399,7 @@ fn pane_label(c: &Chrome, tab: &Tab, colors: &SwitcherColors) -> AnyElement {
                 .truncate()
                 .text_size(px(title_size()))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgba(colors.title))
+                .text_color(ink)
                 .child(SharedString::from(tab.display_title())),
         )
         .into_any_element()
@@ -1422,12 +1473,22 @@ fn card(
                 .flex()
                 .items_center()
                 .gap(px(if split { PANE_LABEL_GAP } else { LABEL_GAP }))
-                .children(panes.iter().map(|pane| pane_label(c, pane, colors))),
+                .children(
+                    panes
+                        .iter()
+                        .map(|pane| pane_label(c, pane, pane_ink(pane, entry, colors), colors)),
+                ),
         )
         .into_any_element()
 }
 
-fn list_pane(c: &Chrome, tab: &Tab, focused: bool, colors: &SwitcherColors) -> AnyElement {
+fn list_pane(
+    c: &Chrome,
+    tab: &Tab,
+    focused: bool,
+    ink: Hsla,
+    colors: &SwitcherColors,
+) -> AnyElement {
     let site = if tab.url.is_empty() {
         String::new()
     } else {
@@ -1458,7 +1519,7 @@ fn list_pane(c: &Chrome, tab: &Tab, focused: bool, colors: &SwitcherColors) -> A
                         } else {
                             FontWeight::MEDIUM
                         })
-                        .text_color(rgba(colors.title))
+                        .text_color(ink)
                         .child(SharedString::from(tab.display_title())),
                 )
                 .when(!site.is_empty(), |this| {
@@ -1500,7 +1561,11 @@ fn list_row(
             MouseButton::Left,
             pick_on_click(key, entry.clone(), overflows, emit),
         )
-        .children(panes.iter().map(|pane| list_pane(c, pane, focused, colors)))
+        .children(
+            panes
+                .iter()
+                .map(|pane| list_pane(c, pane, focused, pane_ink(pane, entry, colors), colors)),
+        )
         .into_any_element()
 }
 
@@ -1532,7 +1597,7 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
             let early = pictured_range(open.ids.len(), offset, size.viewport, CARD + GAP);
             let early: Vec<TabId> = open.ids[early]
                 .iter()
-                .flat_map(|id| entry_panes(c.state, &key, id))
+                .flat_map(|id| pictured_panes(c.state, &key, id))
                 .collect();
             pictures_for(c, &early);
         }
@@ -1589,7 +1654,10 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
     let asked: Vec<TabId> = if list {
         Vec::new()
     } else {
-        shown_panes.iter().flatten().cloned().collect()
+        open.ids[slice.range.clone()]
+            .iter()
+            .flat_map(|id| pictured_panes(c.state, &key, id))
+            .collect()
     };
     let pictures = pictures_for(c, &asked);
     note_late_pictures(&key, &asked, pictures.keys().cloned());

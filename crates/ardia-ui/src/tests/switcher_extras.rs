@@ -867,10 +867,128 @@ fn a_split_that_gains_a_pane_while_the_switcher_is_open_keeps_its_entry(cx: &mut
     let open = open_now(&browser).expect("the switcher stays open");
     assert_eq!(
         open.ids,
-        [outside, a.clone(), joins],
-        "the grown split keeps its entry on a pane still in it"
+        [outside, a.clone()],
+        "the grown split keeps one entry, on a pane still in it"
     );
     assert_eq!(open.index, 1);
+}
+
+#[gpui::test]
+fn a_listed_tab_joining_a_split_while_the_switcher_is_open_leaves_one_entry(
+    cx: &mut TestAppContext,
+) {
+    for picked in [1usize, 2] {
+        let browser = switching(cx, "recent", "thumbnails");
+        let clock = Clock::new();
+        let outside = browser.active();
+        let a = browser.new_tab(cx, "https://a.example/");
+        let b = browser.new_tab(cx, "https://b.example/");
+        let joins = browser.new_tab(cx, "https://joins.example/");
+        split_of(&browser, cx, &[&a, &b]);
+        for tab in [&joins, &a, &b, &outside] {
+            clock.focus(&browser, cx, tab);
+        }
+        browser.keys(cx, "ctrl-tab");
+        assert_eq!(
+            open_now(&browser).expect("the switcher opens").ids,
+            [outside.clone(), b.clone(), joins.clone()]
+        );
+        tab_switcher::move_focus(browser.window.as_str(), picked as i32 - 1);
+        browser.act(
+            cx,
+            ardia_state::Action::DropIntoSplit {
+                tab: joins.clone(),
+                anchor: b.clone(),
+                side: ardia_state::splits::SplitSide::Right,
+            },
+        );
+        browser.redraw(cx);
+        let open = open_now(&browser).expect("the switcher stays open");
+        assert_eq!(
+            open.ids,
+            [outside.clone(), b.clone()],
+            "pick {picked}: the split that took a listed tab is one entry"
+        );
+        assert_eq!(open.index, 1, "pick {picked}: the pick stays on the split");
+        assert_eq!(
+            open.split_entries.get(&b).map(|entry| entry.panes.len()),
+            Some(3),
+            "pick {picked}: the entry knows the grown split"
+        );
+        browser.keys(cx, "enter");
+        browser.redraw(cx);
+        assert_eq!(browser.active(), b, "pick {picked}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn close_a_pinned_pane(
+    cx: &mut TestAppContext,
+    from_switcher: bool,
+) -> Vec<Option<(bool, Option<usize>)>> {
+    let browser = switching(cx, "recent", "thumbnails");
+    let clock = Clock::new();
+    let outside = browser.active();
+    let first = browser.new_tab(cx, "https://first.example/");
+    let second = browser.new_tab(cx, "https://second.example/");
+    let loose = browser.new_tab(cx, "https://loose.example/");
+    browser.act(
+        cx,
+        ardia_state::Action::PinTabs {
+            tabs: vec![first.clone(), second.clone()],
+            pin: Some(ardia_state::model::TabPin::Row),
+        },
+    );
+    split_of(&browser, cx, &[&first, &second, &loose]);
+    assert_eq!(
+        browser
+            .state()
+            .split_of(first.as_str())
+            .map(|s| s.pane_count()),
+        Some(3),
+        "two pinned panes and a loose one share the split"
+    );
+    for tab in [&loose, &second, &first, &outside] {
+        clock.focus(&browser, cx, tab);
+    }
+    if from_switcher {
+        show(&browser, cx);
+        let open = open_now(&browser).expect("the switcher is open");
+        assert_eq!(open.ids[open.index], first, "the split's entry is picked");
+        browser.keys(cx, "cmd-w");
+        browser.redraw(cx);
+        tab_switcher::cancel(browser.window.as_str());
+    } else {
+        browser
+            .handle
+            .update(cx, |view, window, cx| {
+                view.handle(crate::msg::Msg::PressTabClose(first.clone()), window, cx)
+            })
+            .expect("the sidebar closes the pane");
+        cx.run_until_parked();
+    }
+    let state = browser.state();
+    [&first, &second, &loose]
+        .into_iter()
+        .map(|tab| {
+            state.tab(tab.as_str()).map(|t| {
+                (
+                    t.page.is_asleep(),
+                    state.split_of(tab.as_str()).map(|s| s.pane_count()),
+                )
+            })
+        })
+        .collect()
+}
+
+#[gpui::test]
+#[cfg(target_os = "macos")]
+fn closing_a_pinned_pane_from_the_switcher_matches_closing_it_from_the_sidebar(
+    cx: &mut TestAppContext,
+) {
+    let from_sidebar = close_a_pinned_pane(cx, false);
+    let from_switcher = close_a_pinned_pane(cx, true);
+    assert_eq!(from_switcher, from_sidebar);
 }
 
 #[gpui::test]
