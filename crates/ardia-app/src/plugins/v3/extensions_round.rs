@@ -183,7 +183,13 @@ impl<'a> Round<'a> {
         self.journal.lock().begin(slot.clone())?;
         let service = if wanted.crx { INSTALL_CRX } else { INSTALL };
         let args = json!({ "path": path_text(&wanted.path) });
-        let preexisting: BTreeSet<String> = list.iter().map(|item| item.id.clone()).collect();
+        let preexisting: BTreeSet<String> = {
+            let journal = self.journal.lock();
+            list.iter()
+                .filter(|item| !journal.owns(profile, &item.id))
+                .map(|item| item.id.clone())
+                .collect()
+        };
         match self
             .host
             .call_pending(profile, service, args, &slot, &preexisting)

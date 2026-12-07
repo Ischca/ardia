@@ -535,3 +535,82 @@ fn switching_between_crx_and_unpacked_is_refused_without_uninstalling() {
     assert_eq!(engine.installed.lock()["A"], vec![(id, crx_store)]);
     assert_eq!(journal.lock().of("p"), vec![prior]);
 }
+
+#[test]
+fn a_timed_out_crx_refresh_still_tracks_late_success_after_plugin_removal() {
+    let data = tempfile::tempdir().unwrap();
+    let (raw, target) = (
+        [7u8; crx::ID_BYTES],
+        staging::staged_dir(data.path(), "p", "tool")
+            .unwrap()
+            .with_extension("crx"),
+    );
+    let id = crx::encode_id(&raw);
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, crx::package(&raw, b"zip")).unwrap();
+    let journal = Mutex::new(Journal::in_memory());
+    let mut prior = owned("p", "tool", "A", &id);
+    prior.crx = true;
+    journal.lock().record(prior).unwrap();
+    let engine = FakeEngine::with_profiles(&["A"]);
+    engine.installed.lock().insert(
+        "A".into(),
+        vec![(id.clone(), format!("/profiles/A/Extensions/{id}/1.0"))],
+    );
+    let captured = Mutex::new(BTreeSet::new());
+    struct Capture<'a>(&'a FakeEngine, &'a Mutex<BTreeSet<String>>);
+    impl extensions::ExtensionHost for Capture<'_> {
+        fn profiles(&self) -> Vec<String> {
+            self.0.profiles()
+        }
+        fn call(
+            &self,
+            p: &str,
+            s: &str,
+            a: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            self.0.call(p, s, a)
+        }
+        fn call_pending(
+            &self,
+            _: &str,
+            _: &str,
+            _: serde_json::Value,
+            _: &super::staging::Pending,
+            preexisting: &BTreeSet<String>,
+        ) -> Result<serde_json::Value, String> {
+            *self.1.lock() = preexisting.clone();
+            Err(super::lane::TIMED_OUT.into())
+        }
+    }
+    let host = Capture(engine.as_ref(), &captured);
+    let wanted = [Wanted {
+        name: "tool".into(),
+        path: target,
+        crx: true,
+        digest: "new".into(),
+    }];
+    extensions::sync(&host, &journal, data.path(), "p", &wanted, &BTreeSet::new());
+    let preexisting = captured.lock().clone();
+    assert!(!preexisting.contains(&id));
+    let slot = journal.lock().pending()[0].clone();
+    let tag = journal.lock().slot_tag(&slot);
+    extensions::remove_all(&host, &journal, data.path(), "p");
+    journal
+        .lock()
+        .land_late(
+            &slot,
+            tag,
+            &id,
+            preexisting.contains(&id),
+            super::extensions_round::now_ms(),
+        )
+        .unwrap();
+    assert!(
+        journal
+            .lock()
+            .pending()
+            .iter()
+            .any(|p| p.landed && p.expected_id.as_deref() == Some(id.as_str()))
+    );
+}
