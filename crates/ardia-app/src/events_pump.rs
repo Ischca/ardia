@@ -828,6 +828,7 @@ impl AppCoordinator {
                 }
             }
             EngineEvent::TabWillClose { tab } => {
+                self.bridge.lock().resize_acks.forget(tab);
                 self.finish_adopting_offer(tab, false);
                 self.hidden_tab_will_close(tab);
                 self.on_tab_will_close(tab);
@@ -1304,6 +1305,9 @@ impl AppCoordinator {
             }
             EngineEvent::PreferredSizeChanged { tab, size } => {
                 self.popup_resized(tab, size.width, size.height);
+            }
+            EngineEvent::ResizeAcked { tab, latency_ms } => {
+                self.bridge.lock().resize_acks.note(tab, latency_ms);
             }
             EngineEvent::ExtensionSidePanel { tab, panel } => {
                 self.side_panel_requested(tab, &panel);

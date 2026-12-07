@@ -237,6 +237,154 @@ fn dock_slide_resizes_the_native_page_with_the_card(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn dock_slide_holds_a_slow_page_at_one_width_and_resizes_it_once_at_the_end(
+    cx: &mut TestAppContext,
+) {
+    use super::usage_sharing::{Sharing, sharing_on};
+    use crate::sidebar::motion_clock;
+    use std::time::Duration;
+
+    struct RestoreClock;
+    impl Drop for RestoreClock {
+        fn drop(&mut self) {
+            motion_clock::run_freely();
+        }
+    }
+
+    let sharing = sharing_on("dock-slide-held-page");
+    motion_clock::step_by_hand();
+    let _clock = RestoreClock;
+    let browser = Browser::open(cx);
+    browser.host.set_native_views(
+        browser.active(),
+        Some(ardia_engine::NativeViewHandle(
+            0x4400_0200 as *mut std::ffi::c_void,
+        )),
+        None,
+    );
+    let render = |cx: &mut TestAppContext| {
+        browser.redraw(cx);
+        browser
+            .handle
+            .update(cx, |_, window, _| {
+                let scene = window.rendered_scene().flatten_groups();
+                let page = scene.attached_native_views().next().expect("native page");
+                (
+                    page.layout_size.width.0,
+                    page.bounds
+                        .intersect(&page.content_mask.bounds)
+                        .size
+                        .width
+                        .0,
+                )
+            })
+            .expect("open")
+    };
+    let slide = |cx: &mut TestAppContext| {
+        browser.act(
+            cx,
+            Action::ToggleSidebar {
+                window: browser.window.clone(),
+            },
+        );
+        let mut frames = vec![render(cx)];
+        for _ in 0..8 {
+            motion_clock::advance(Duration::from_millis(30));
+            frames.push(render(cx));
+        }
+        frames
+    };
+    let widths = |frames: &[(f32, f32)]| {
+        let mut widths: Vec<f32> = frames.iter().map(|frame| frame.0).collect();
+        widths.dedup();
+        widths
+    };
+
+    browser
+        .host
+        .set_resize_ack_latency(browser.active(), Some(Duration::from_millis(40)));
+    let docked = render(cx);
+    assert_eq!(docked.0, docked.1);
+    let out = slide(cx);
+    assert!(
+        widths(&out).len() >= 5,
+        "a page that lays out fast isn't resized on every frame: {out:?}"
+    );
+    assert!(
+        out.iter().all(|(width, visible)| width == visible),
+        "{out:?}"
+    );
+    let expanded = *out.last().expect("frames");
+    assert!(expanded.0 > docked.0);
+    let back = slide(cx);
+    assert!(
+        widths(&back).len() >= 5,
+        "a page that lays out fast isn't resized on every frame: {back:?}"
+    );
+    assert_eq!(*back.last().expect("frames"), docked);
+    let counts = sharing.taken();
+    assert_eq!(Sharing::count_of(&counts, "sidebar_slides"), 2);
+    assert_eq!(
+        Sharing::count_of(&counts, "sidebar_slides_held_page_width"),
+        0
+    );
+    let timings = sharing.timings_taken();
+    assert_eq!(
+        Sharing::count_of(&timings, "sidebar_slide_page_resize_ack_n"),
+        2
+    );
+    assert_eq!(
+        Sharing::count_of(&timings, "sidebar_slide_page_resize_ack_max"),
+        40
+    );
+
+    browser
+        .host
+        .set_resize_ack_latency(browser.active(), Some(Duration::from_millis(450)));
+    let out = slide(cx);
+    assert_eq!(
+        widths(&out),
+        vec![expanded.0],
+        "a page that lays out slowly is resized more than once as the sidebar leaves"
+    );
+    assert!(
+        out[..6].iter().all(|(width, visible)| visible < width),
+        "the held page isn't clipped to the card: {out:?}"
+    );
+    assert_eq!(*out.last().expect("frames"), expanded);
+    let back = slide(cx);
+    assert_eq!(
+        widths(&back),
+        vec![expanded.0, docked.0],
+        "a page that lays out slowly isn't held until the sidebar lands"
+    );
+    assert!(
+        back[..7].iter().all(|(width, _)| *width == expanded.0),
+        "{back:?}"
+    );
+    assert_eq!(*back.last().expect("frames"), docked);
+    let counts = sharing.taken();
+    assert_eq!(Sharing::count_of(&counts, "sidebar_slides"), 2);
+    assert_eq!(
+        Sharing::count_of(&counts, "sidebar_slides_held_page_width"),
+        2
+    );
+    let timings = sharing.timings_taken();
+    assert_eq!(
+        Sharing::count_of(&timings, "sidebar_slide_page_resize_ack_n"),
+        2
+    );
+    assert_eq!(
+        Sharing::count_of(&timings, "sidebar_slide_page_resize_ack_max"),
+        450
+    );
+    browser
+        .handle
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("open");
+}
+
+#[gpui::test]
 fn dock_slide_resizes_split_viewports_with_the_card_and_follows_live_window_resize(
     cx: &mut TestAppContext,
 ) {

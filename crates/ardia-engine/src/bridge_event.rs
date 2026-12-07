@@ -122,6 +122,7 @@ pub const MAC_ONLY_EVENTS: &[&str] = &[
     "windowClosed",
     "scrollAck",
     "overscroll",
+    "resizeAck",
 ];
 
 pub const APP_OWNED_EVENTS: &[&str] = &["started"];
@@ -426,6 +427,10 @@ fn decode_tab_event(name: &str, tab: EngineTabId, event: &Value) -> Option<Engin
                 height: number(event, "height"),
             },
         },
+        "resizeAck" => EngineEvent::ResizeAcked {
+            tab,
+            latency_ms: number(event, "ms"),
+        },
         "externalApp" => EngineEvent::ExternalAppRequest {
             tab,
             request: object(event, "request"),
@@ -685,6 +690,13 @@ mod tests {
             (
                 json!({"event": "willClose", "tab": 9}),
                 EngineEvent::TabWillClose { tab: tab(9) },
+            ),
+            (
+                json!({"event": "resizeAck", "tab": 4, "ms": 412.5}),
+                EngineEvent::ResizeAcked {
+                    tab: tab(4),
+                    latency_ms: 412.5,
+                },
             ),
         ];
         for (input, expected) in cases {
