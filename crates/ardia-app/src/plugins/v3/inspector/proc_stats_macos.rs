@@ -3,21 +3,12 @@ use std::time::Duration;
 
 use super::Sample;
 
-#[repr(C)]
-struct Timebase {
-    numer: u32,
-    denom: u32,
-}
-
-unsafe extern "C" {
-    fn mach_timebase_info(info: *mut Timebase) -> i32;
-}
-
+#[allow(deprecated)]
 fn ticks_to_nanos() -> f64 {
     static RATIO: OnceLock<f64> = OnceLock::new();
     *RATIO.get_or_init(|| {
-        let mut info = Timebase { numer: 0, denom: 0 };
-        let read = unsafe { mach_timebase_info(&mut info) };
+        let mut info = libc::mach_timebase_info { numer: 0, denom: 0 };
+        let read = unsafe { libc::mach_timebase_info(&mut info) };
         if read != 0 || info.denom == 0 {
             1.0
         } else {
