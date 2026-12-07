@@ -455,7 +455,7 @@ fn serve(stream: TcpStream, id: u64, shared: &Arc<Shared>, slot: HandshakeSlot) 
     let Some(mut socket) = handshake(stream, watched, open) else {
         return refuse(&control, "the handshake failed");
     };
-    let _ = control.set_read_timeout(Some(READ_WAIT));
+    let _ = socket.get_ref().set_read_timeout(Some(READ_WAIT));
     let authed = loop {
         if !open() {
             break false;
@@ -504,7 +504,7 @@ fn serve(stream: TcpStream, id: u64, shared: &Arc<Shared>, slot: HandshakeSlot) 
         return refuse(&control, why);
     }
     drop(slot);
-    let _ = control.set_write_timeout(Some(AUTH_WINDOW));
+    let _ = socket.get_ref().set_write_timeout(Some(AUTH_WINDOW));
     if socket
         .send(Message::text(
             json!({ "type": "ready", "client": id }).to_string(),
