@@ -186,6 +186,19 @@ pub fn request_plugin_page(name: &str, cx: &mut App) {
     request(SettingsDestination::plugin(name), cx);
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SiteSheet {
+    #[default]
+    Closed,
+    Open(Option<&'static str>),
+}
+
+impl SiteSheet {
+    pub(crate) fn is_open(self) -> bool {
+        matches!(self, Self::Open(_))
+    }
+}
+
 pub struct SettingsWindowView {
     pub(crate) host: Arc<dyn UiHost>,
     pub(crate) state: Arc<BrowserState>,
@@ -237,7 +250,7 @@ pub struct SettingsWindowView {
     pub(crate) sheet_amount: Entity<TextInput>,
     pub(crate) site_input: Entity<TextInput>,
     pub(crate) site_typed: String,
-    pub(crate) site_sheet: Option<Option<&'static str>>,
+    pub(crate) site_sheet: SiteSheet,
     pub(crate) clean_up_sheet: Option<(&'static str, bool)>,
     pub(crate) automations: automations::Automations,
     pub(crate) extras: extras::Extras,
@@ -374,7 +387,7 @@ impl SettingsWindowView {
             cx,
             Self::on_host_data,
         );
-        host.refresh_sync_status();
+        host.sync_command(crate::host::SyncCommand::Refresh);
         let sync_status = host.sync_status();
         let mut view = SettingsWindowView {
             emit: Emit::new(cx.weak_entity(), Self::handle),
@@ -425,7 +438,7 @@ impl SettingsWindowView {
             sheet_amount,
             site_input,
             site_typed: String::new(),
-            site_sheet: None,
+            site_sheet: SiteSheet::Closed,
             clean_up_sheet: None,
             automations,
             extras,
@@ -491,7 +504,7 @@ impl SettingsWindowView {
             automations::close_sheet(self, cx);
             window.focus(&self.focus, cx);
         }
-        if self.rename_sheet.is_some() || self.site_sheet.is_some() || self.clean_up_sheet.is_some()
+        if self.rename_sheet.is_some() || self.site_sheet.is_open() || self.clean_up_sheet.is_some()
         {
             self.close_sheets(window, cx);
         }
@@ -503,7 +516,7 @@ impl SettingsWindowView {
         let place_changed = destination.pane != self.pane || destination.detail != self.sub.detail;
         if place_changed || profile_changed {
             if destination.pane == Pane::General && self.pane != Pane::General {
-                self.host.refresh_sync_status();
+                self.host.sync_command(crate::host::SyncCommand::Refresh);
             }
             self.save_new_tab_edit();
             self.history.visit(
@@ -629,7 +642,7 @@ impl SettingsWindowView {
 
     pub fn go_to(&mut self, pane: Pane, cx: &mut Context<Self>) {
         if pane == Pane::General && self.pane != Pane::General {
-            self.host.refresh_sync_status();
+            self.host.sync_command(crate::host::SyncCommand::Refresh);
         }
         if pane != self.pane || self.sub.detail.is_some() {
             self.save_new_tab_edit();
@@ -673,7 +686,7 @@ impl SettingsWindowView {
         }) = target
         {
             if pane == Pane::General {
-                self.host.refresh_sync_status();
+                self.host.sync_command(crate::host::SyncCommand::Refresh);
             }
             self.pane = pane;
             if let Some(profile) = profile.filter(|id| self.state.profile(id.as_str()).is_some()) {
@@ -897,7 +910,7 @@ impl SettingsWindowView {
         }
         let answer = self
             .host
-            .confirm_attached(window, delete_profile_question(&name));
+            .confirm_attached(window, cx, delete_profile_question(&name));
         let host = self.host.clone();
         cx.spawn(async move |_, _| {
             if answer.await.unwrap_or(false) {
@@ -1088,7 +1101,7 @@ impl SettingsWindowView {
                     self.reveal(row.id, cx);
                 }
             }
-            _ => {}
+            InputEvent::Tab => {}
         }
     }
 
@@ -1104,7 +1117,7 @@ impl SettingsWindowView {
             InputEvent::Cancel => self.dismiss_top(window, cx),
             InputEvent::Changed { .. } => {
                 self.site_typed = input.read(cx).text().to_owned();
-                if let Some(error) = self.site_sheet.as_mut() {
+                if let SiteSheet::Open(error) = &mut self.site_sheet {
                     *error = None;
                 }
                 cx.notify();
@@ -1114,7 +1127,7 @@ impl SettingsWindowView {
     }
 
     pub fn open_kept_site_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.site_sheet = Some(None);
+        self.site_sheet = SiteSheet::Open(None);
         self.site_typed.clear();
         self.site_input
             .update(cx, |input, cx| input.set_text("", false, cx));
@@ -1125,12 +1138,12 @@ impl SettingsWindowView {
     }
 
     fn add_kept_site(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.site_sheet.is_none() || self.site_typed.trim().is_empty() {
+        if !self.site_sheet.is_open() || self.site_typed.trim().is_empty() {
             return;
         }
         let site = rows::keep_active_site_of(&self.site_typed);
         if !rows::keep_active_site_valid(&site) {
-            self.site_sheet = Some(Some("Enter a site, like youtube.com."));
+            self.site_sheet = SiteSheet::Open(Some("Enter a site, like youtube.com."));
             cx.notify();
             return;
         }
@@ -1147,7 +1160,7 @@ impl SettingsWindowView {
 
     fn close_sheets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.rename_sheet = None;
-        self.site_sheet = None;
+        self.site_sheet = SiteSheet::Closed;
         self.clean_up_sheet = None;
         window.focus(&self.focus, cx);
         cx.notify();
@@ -1774,11 +1787,17 @@ impl SettingsWindowView {
             }
             other if other.starts_with("settings:syncType:") => {
                 if let Some((kind, on)) = other["settings:syncType:".len()..].rsplit_once(':') {
-                    self.host.set_sync_type(kind.to_owned(), on == "true");
+                    self.host.sync_command(crate::host::SyncCommand::SetType {
+                        data_type: kind.to_owned(),
+                        on: on == "true",
+                    });
                 }
             }
             other if other.starts_with("settings:syncAllTabs:") => {
-                self.host.set_open_tabs_synced(other.ends_with(":true"));
+                self.host
+                    .sync_command(crate::host::SyncCommand::SetOpenTabs(
+                        other.ends_with(":true"),
+                    ));
             }
             "std:closeWindow:" | "closeWindow" | "closeTab" => {
                 if !self.query.trim().is_empty() {
@@ -2188,7 +2207,7 @@ impl SettingsWindowView {
         } else if self.automations.has_sheet() && self.menu.is_none() && !self.scale_menu {
             automations::close_sheet(self, cx);
         } else if (self.clean_up_sheet.is_some()
-            || self.site_sheet.is_some()
+            || self.site_sheet.is_open()
             || self.rename_sheet.is_some())
             && self.menu.is_none()
             && !self.scale_menu
@@ -2710,8 +2729,9 @@ impl SettingsWindowView {
             .when_some(self.clean_up_sheet, |this, (unit, invalid)| {
                 this.child(panes::clean_up_sheet(self, unit, invalid))
             })
-            .when_some(self.site_sheet, |this, error| {
-                this.child(panes::kept_site_sheet(self, error))
+            .when(self.site_sheet.is_open(), |this| match self.site_sheet {
+                SiteSheet::Open(error) => this.child(panes::kept_site_sheet(self, error)),
+                SiteSheet::Closed => this,
             })
             .children(automations::sheet(self, cx))
             .when(self.rename_sheet.is_some(), |this| {

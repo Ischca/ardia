@@ -10,6 +10,8 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 
+import { failed as failedFeatures, freePort, markdown as featuresMarkdown, runFeatureChecks } from "../verify-packaged-features.mjs";
+
 const USAGE = `usage: node scripts/linux/smoke-gpui.mjs (--app DIR | --package FILE) --out DIR [options]
 
 Verifies a packaged Linux GPUI Ardia build end to end under Xvfb, or natively on a headless sway with --wayland:
@@ -30,6 +32,9 @@ Verifies a packaged Linux GPUI Ardia build end to end under Xvfb, or natively on
        command bar Ctrl+T over the page shows the bar over it and Escape shows the whole page again
        (wayland-command-bar.png, wayland-command-bar-closed.png), and the browser process maps
        only the packaged lib/ardia/libwayland-client.so.0
+     - the packaged features (scripts/verify-packaged-features.mjs, in this same launch): content blocking answers
+       Settings, uBlock Origin blocks an ad request, Settings › Updates is set up, Settings copy names no other
+       platform, extensions are listed and chrome://extensions renders (features/features.md beside smoke-gpui.md)
      - quit (quitting=true, clean exit code 0)
   4. Checks scratch-data/logs/launch.log for app start failures.
   When Ardia dies from a signal before opening its socket, it runs once more under gdb
@@ -58,6 +63,8 @@ Options:
                          _NET_WM_CM_S<default screen> or start xcompmgr and wait for it, so Chromium sees a
                          compositing desktop as on GNOME, KDE and XWayland and hosted pages take the frame-hint path;
                          the launch fails if no compositor comes up or the one it started goes away
+  --no-features          skip the packaged feature checks (scripts/verify-packaged-features.mjs)
+  --features-known ID    report feature check ID as a known gap on top of its KNOWN_GAPS (repeatable)
   -h, --help             show this help`;
 
 export const SOCKET_NAME = "ArdiaControl.sock";
@@ -81,6 +88,8 @@ export function parseArgs(argv) {
     compositor: false,
     allowUnpainted: false,
     allowChromeInputGap: false,
+    features: true,
+    featuresKnown: [],
     help: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -107,6 +116,8 @@ export function parseArgs(argv) {
     else if (flag === "--compositor") options.compositor = true;
     else if (flag === "--allow-unpainted") options.allowUnpainted = true;
     else if (flag === "--allow-chrome-input-gap") options.allowChromeInputGap = true;
+    else if (flag === "--no-features") options.features = false;
+    else if (flag === "--features-known") options.featuresKnown.push(value());
     else if (flag === "-h" || flag === "--help") options.help = true;
     else throw new Error(`unknown argument ${flag}`);
   }
@@ -495,7 +506,7 @@ export function backtraceCommand({ debuggerPath, launcher, args, xvfb, composito
 export const XVFB_ARGS = ["-a", "-s", "-screen 0 1280x1024x24"];
 export const SHARED_WAYLAND_LIBRARY = "libwayland-client.so.0";
 
-export function displayLaunch({ xvfb = true, wayland = null, noSandbox = false, compositor = false }, launcher, baseEnv) {
+export function displayLaunch({ xvfb = true, wayland = null, noSandbox = false, compositor = false, remoteDebuggingPort = null }, launcher, baseEnv) {
   const env = { ...baseEnv };
   const ardiaArgs = ["--no-onboarding"];
   delete env.WAYLAND_SOCKET;
@@ -513,7 +524,8 @@ export function displayLaunch({ xvfb = true, wayland = null, noSandbox = false, 
   if (noSandbox) ardiaArgs.push("--no-sandbox");
   const underXvfb = xvfb && !wayland;
   const composited = compositor && !wayland;
-  const [command, args] = wayland ? [launcher, ardiaArgs] : launchCommand({ launcher, args: ardiaArgs, xvfb: underXvfb, compositor: composited });
+  const firstArgs = remoteDebuggingPort ? [...ardiaArgs, `--remote-debugging-port=${remoteDebuggingPort}`] : ardiaArgs;
+  const [command, args] = wayland ? [launcher, firstArgs] : launchCommand({ launcher, args: firstArgs, xvfb: underXvfb, compositor: composited });
   return { command, args, ardiaArgs, env, xvfb: underXvfb, compositor: composited };
 }
 
@@ -1001,7 +1013,7 @@ export async function verifyWaylandChromeInput({ sway, listTabs, exited, results
   const before = (await listTabs()).length;
   await runTool(tools.wtype ?? "wtype", NEW_TAB_KEYS, env, "wtype", 30_000);
   let count = before;
-  const deadline = Date.now() + 15_000;
+  const deadline = Date.now() + (tools.stageTimeoutMs ?? 15_000);
   while (Date.now() < deadline) {
     if (exited()) throw new Error(`Ardia exited (code=${exited().code}) while waiting for Ctrl+T to open a tab`);
     count = (await listTabs()).length;
@@ -1060,7 +1072,7 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     await swaymsg("seat", "-", "cursor", "press", "button1");
     await waitTick(50);
     await swaymsg("seat", "-", "cursor", "release", "button1");
-    await waitUntil(() => server.events("click").length > 0, 10_000, "the page to count a click", exited);
+    await waitUntil(() => server.events("click").length > 0, tools.stageTimeoutMs ?? 10_000, "the page to count a click", exited);
     await waitTick(500);
     const clicks = server.events("click").length;
     if (clicks !== 1) throw new Error(`pointer: one swaymsg click at (${x},${y}) reached the page ${clicks} times`);
@@ -1068,7 +1080,7 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
 
     await runTool(tools.wtype ?? "wtype", ["-s", "1000", "-d", "30", TYPED_TEXT], env, "wtype", 60_000);
     const typed = () => server.events("input").at(-1)?.value;
-    await waitUntil(() => typed() === TYPED_TEXT || (typed() ?? "").length > TYPED_TEXT.length, 15_000, `the page to see '${TYPED_TEXT}' typed`, exited).catch((error) => {
+    await waitUntil(() => typed() === TYPED_TEXT || (typed() ?? "").length > TYPED_TEXT.length, tools.stageTimeoutMs ?? 15_000, `the page to see '${TYPED_TEXT}' typed`, exited).catch((error) => {
       throw new Error(`keyboard: ${error.message} (it holds '${typed() ?? ""}')`);
     });
     await waitTick(500);
@@ -1096,7 +1108,7 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     await waitTick(50);
     await swaymsg("seat", "-", "cursor", "release", "button3");
     let covered = 0;
-    const menuDeadline = Date.now() + 5_000;
+    const menuDeadline = Date.now() + (tools.stageTimeoutMs ?? 5_000);
     while (Date.now() < menuDeadline) {
       covered = 1 - pageShare(await capture("wayland-menu.png"), box);
       if (covered >= 0.9) break;
@@ -1106,7 +1118,7 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     results.push(`PASS  menu: the sidebar's context menu draws over the page, covering ${(covered * 100).toFixed(1)}% of the ${box.width}x${box.height} box at (${box.x},${box.y}) (wayland-menu.png)`);
     await runTool(tools.wtype ?? "wtype", ESCAPE_KEYS, env, "wtype");
     let shown = 0;
-    const closeDeadline = Date.now() + 5_000;
+    const closeDeadline = Date.now() + (tools.stageTimeoutMs ?? 5_000);
     while (Date.now() < closeDeadline) {
       shown = pageShare(await capture("wayland-menu-closed.png"), box);
       if (shown >= 0.98) break;
@@ -1122,7 +1134,7 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     await runTool(tools.wtype ?? "wtype", NEW_TAB_KEYS, env, "wtype");
     const barMinimum = Math.round(COMMAND_BAR_MIN_POINTS * viewport.scale * viewport.scale);
     let barPixels = 0;
-    const barDeadline = Date.now() + 5_000;
+    const barDeadline = Date.now() + (tools.stageTimeoutMs ?? 5_000);
     while (Date.now() < barDeadline) {
       barPixels = coveredPagePixels(await capture("wayland-command-bar.png"), page);
       if (barPixels >= barMinimum) break;
@@ -1132,7 +1144,7 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     results.push(`PASS  command bar: Ctrl+T over the page opened the command bar over it, covering ${barPixels} of the page's pixels (wayland-command-bar.png)`);
     await runTool(tools.wtype ?? "wtype", ESCAPE_KEYS, env, "wtype");
     let leftCovered = barPixels;
-    const barCloseDeadline = Date.now() + 5_000;
+    const barCloseDeadline = Date.now() + (tools.stageTimeoutMs ?? 5_000);
     while (Date.now() < barCloseDeadline) {
       leftCovered = coveredPagePixels(await capture("wayland-command-bar-closed.png"), page);
       if (leftCovered <= page.width * page.height * 0.02) break;
@@ -1656,9 +1668,10 @@ export async function runSmoke(options) {
     seedSession(dataDir);
     server = await startSmokeServer();
 
+    const cdpPort = options.features ? await freePort() : null;
     const baseEnv = { ...process.env, ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: dataDir, RUST_LOG: "info", [RUN_MARKER]: randomUUID() };
     const { command, args, ardiaArgs, env, xvfb, compositor } = displayLaunch(
-      { xvfb: options.xvfb, wayland: sway, noSandbox: options.noSandbox, compositor: options.compositor },
+      { xvfb: options.xvfb, wayland: sway, noSandbox: options.noSandbox, compositor: options.compositor, remoteDebuggingPort: cdpPort },
       layout.launcher,
       baseEnv,
     );
@@ -1739,7 +1752,7 @@ export async function runSmoke(options) {
         const listed = await client.request(chromeId, "list_tabs", {});
         return Array.isArray(listed) ? listed : [];
       };
-      await verifyWaylandChromeInput({ sway, listTabs, exited: () => exitInfo, results, allowGap: options.allowChromeInputGap, tools: { wtype: options.wtype } });
+      await verifyWaylandChromeInput({ sway, listTabs, exited: () => exitInfo, results, allowGap: options.allowChromeInputGap, tools: { wtype: options.wtype, stageTimeoutMs: options.stageTimeoutMs } });
     }
 
     const opened = await client.request(3, "new_tab", { url: server.url });
@@ -1767,7 +1780,7 @@ export async function runSmoke(options) {
     results.push(`PASS  new_tab + list_tabs -> loaded ${loadedTab.id} (${loadedTab.url}, title='${loadedTab.title}', hits=${server.hits()}, total tabs=${tabs.length})`);
 
     if (sway) {
-      const tools = { swaymsg: options.swaymsg, grim: options.grim, wtype: options.wtype, procRoot: options.procRoot, frameTimeoutMs: options.frameTimeoutMs };
+      const tools = { swaymsg: options.swaymsg, grim: options.grim, wtype: options.wtype, procRoot: options.procRoot, frameTimeoutMs: options.frameTimeoutMs, stageTimeoutMs: options.stageTimeoutMs };
       const setSettings = async (values) => {
         const set = await client.request(reqId, "settings.set", { values });
         reqId += 1;
@@ -1781,6 +1794,29 @@ export async function runSmoke(options) {
       const paint = await waitForPaint(display, options.sampleScreen ?? sampleScreenWithX11, Date.now() + (options.paintSeconds ?? 30) * 1000);
       if (exitInfo) throw new Error(`Ardia exited early (code=${exitInfo.code}, signal=${exitInfo.signal}) while the smoke checked its page painted`);
       results.push(paintVerdict(paint, options.allowUnpainted));
+    }
+
+    if (options.features) {
+      let featureId = 10_000;
+      const control = {
+        call: (method, params = {}, timeoutMs = 20_000) => {
+          featureId += 1;
+          return client.request(featureId, method, params, timeoutMs);
+        },
+      };
+      const report = await runFeatureChecks({
+        control,
+        cdpPort,
+        platform: "linux",
+        out: join(outRoot, "features"),
+        app: layout.root,
+        expectedVersion: options.expectedVersion,
+        known: options.featuresKnown,
+      });
+      for (const result of report.results) results.push(`${result.status.padEnd(5)} feature ${result.id}: ${result.detail}`);
+      if (exitInfo || !report.ok) process.stderr.write(featuresMarkdown(report));
+      if (exitInfo) throw new Error(`Ardia exited early (code=${exitInfo.code}, signal=${exitInfo.signal}) during the packaged feature checks`);
+      if (!report.ok) throw new Error(`packaged feature checks failed: ${failedFeatures(report.results).map((result) => result.id).join(", ")} (features/features.md)`);
     }
 
     if (info.handsOff && basename(info.chrome) === PACKAGED_BROWSER) {

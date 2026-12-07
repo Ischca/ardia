@@ -40,10 +40,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ("control_signals.rs add_observer block", "per-event"),
     ("control_signals.rs watch_user_idle thread", "per-event"),
     ("coordinator.rs arc_themes thread", "no-telemetry"),
-    (
-        "coordinator.rs save_intro_music_muted thread",
-        "no-telemetry",
-    ),
+    ("coordinator.rs intro_music thread", "no-telemetry"),
     ("coordinator.rs save_onboarding thread", "no-telemetry"),
     (
         "download_hooks.rs recover_download_moves thread",
@@ -120,7 +117,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ("plugins/process.rs spawn thread", "per-event"),
     ("plugins/process.rs spawn thread", "per-event"),
     ("plugins/service.rs stop_process_if thread", "no-telemetry"),
-    ("plugins/v3/mod.rs install_ui executor", "no-telemetry"),
+    ("plugins/v3/mod.rs watch_theme executor", "no-telemetry"),
     ("plugins/v3/ui.rs install executor", "per-event"),
     (
         "plugins/service/program_links.rs queue_program_job thread",
