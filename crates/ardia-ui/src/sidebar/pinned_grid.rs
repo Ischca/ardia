@@ -1254,10 +1254,12 @@ pub fn pinned_grid(
             !matches!(cell, TileCell::Folder { folder, .. } if Some(&folder.id) == dragged_folder.as_ref())
         })
         .collect();
-    let held_slot = home.filter(|_| !cells.is_empty()).map(|_| cells.len());
+    let aimed = dragging.spot.is_some();
+    let resting_gap = home
+        .filter(|_| !aimed || !cells.is_empty())
+        .map(|_| drag::resting_tile_gap(home, cells.len(), aimed));
     let gap_at = drag::tile_gap_index(c)
-        .or_else(|| home.filter(|_| dragging.spot.is_none()))
-        .or(held_slot)
+        .or(resting_gap)
         .map(|i| i.min(cells.len()));
     let total = cells.len() + usize::from(gap_at.is_some());
     let scale = DeviceScale::of(c);

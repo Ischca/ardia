@@ -843,3 +843,63 @@ fn a_top_app_dragged_out_of_a_solo_last_row_lights_the_folder_under_the_pointer(
         "the Top App drops into Github: {seen}"
     );
 }
+
+#[gpui::test]
+fn a_top_app_brought_back_onto_the_spare_slot_lands_there_not_in_the_folder_above(
+    cx: &mut TestAppContext,
+) {
+    let scene = scene(cx, 5, false);
+    scene.browser.act(
+        cx,
+        Action::AddToTileFolder {
+            tabs: vec![scene.tiles[4].clone()],
+            onto: scene.tiles[3].clone(),
+            before: None,
+        },
+    );
+    scene.browser.redraw(cx);
+    scene.browser.settle_rows(cx);
+    let window = scene.browser.window.as_str().to_owned();
+    let first = tile_bounds(&scene, cx, 0);
+    let third = tile_bounds(&scene, cx, 2);
+    let grid = scene
+        .browser
+        .bounds(cx, "pinned-grid")
+        .expect("the Top Apps grid");
+    assert!(
+        third.top() == first.top() && grid.bottom() > first.bottom() + first.size.height / 2.0,
+        "three Top Apps fill the first row and the folder sits alone below: grid {grid:?}"
+    );
+    let spare = point(first.center().x, grid.bottom() - first.size.height / 2.0);
+    let list = tab_row(&scene.browser, cx, &scene.today[2]).center();
+    let mut drag = lift_tile(&scene, cx, 0);
+    let below = point(spare.x, list.y);
+    walk(&mut drag.visual, drag.from + point(px(0.), px(12.)), below);
+    hold(&mut drag.visual, below);
+    walk(&mut drag.visual, below, spare);
+    hold(&mut drag.visual, spare);
+    let (spot, over) = with_drag(&window, |s| (s.spot.clone(), s.over_tiles));
+    let shown = drag.visual.debug_bounds("pinned-grid");
+    drop_at(&mut drag.visual, spare);
+    let seen = format!("pointer {spare:?}, spot {spot:?}, over {over}, grid {shown:?}");
+    assert!(over, "the spare slot targets Top Apps: {seen}");
+    assert_eq!(
+        spot,
+        Some(DropSpot::Tile(3)),
+        "the spare slot is the gap at the end of the grid: {seen}"
+    );
+    let state = scene.browser.state();
+    assert_eq!(
+        state
+            .tab(scene.tiles[0].as_str())
+            .and_then(|t| t.pin.clone()),
+        Some(TabPin::TILE),
+        "the Top App stays a Top App outside the folder: {seen}"
+    );
+    let order = tile_order(&scene);
+    assert_eq!(
+        order.iter().position(|id| *id == scene.tiles[0]),
+        Some(order.len() - 1),
+        "the Top App lands in the spare slot at the end: {order:?}"
+    );
+}
