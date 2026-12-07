@@ -106,9 +106,38 @@ struct Shared {
     port: u16,
     closed: AtomicBool,
     next: AtomicU64,
+    handshakes: AtomicUsize,
     clients: Mutex<BTreeMap<u64, Client>>,
     waiting: Mutex<BTreeMap<u64, (Instant, TcpStream)>>,
     events: Events,
+}
+
+struct HandshakeSlot(Arc<Shared>);
+
+impl HandshakeSlot {
+    fn acquire(shared: &Arc<Shared>) -> Option<Self> {
+        let mut current = shared.handshakes.load(Ordering::Acquire);
+        loop {
+            if current >= MAX_WAITING {
+                return None;
+            }
+            match shared.handshakes.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Self(Arc::clone(shared))),
+                Err(seen) => current = seen,
+            }
+        }
+    }
+}
+
+impl Drop for HandshakeSlot {
+    fn drop(&mut self) {
+        self.0.handshakes.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 pub struct Bridge {
@@ -129,6 +158,7 @@ impl Bridge {
             port,
             closed: AtomicBool::new(false),
             next: AtomicU64::new(1),
+            handshakes: AtomicUsize::new(0),
             clients: Mutex::new(BTreeMap::new()),
             waiting: Mutex::new(BTreeMap::new()),
             events,
@@ -318,6 +348,17 @@ fn accept_all(listener: &TcpListener, shared: &Arc<Shared>) {
             refuse(&stream, "only loopback may connect");
             continue;
         }
+        let Some(slot) = HandshakeSlot::acquire(shared) else {
+            let mut waiting = shared.waiting.lock();
+            if waiting.len() >= MAX_WAITING {
+                evict_oldest(&mut waiting);
+            }
+            refuse(
+                &stream,
+                "the bridge already has its most pending handshakes",
+            );
+            continue;
+        };
         let Ok(control) = stream.try_clone() else {
             continue;
         };
@@ -334,7 +375,7 @@ fn accept_all(listener: &TcpListener, shared: &Arc<Shared>) {
             &format!("ardia-plugin-bridge-client-{}", shared.plugin_id),
             crate::counted::token(),
             move || {
-                serve(stream, id, &serving);
+                serve(stream, id, &serving, slot);
                 serving.waiting.lock().remove(&id);
                 let was = serving.clients.lock().remove(&id);
                 if was.is_some_and(|client| client.authed) {
@@ -368,7 +409,7 @@ fn refuse(stream: &TcpStream, why: &str) {
 }
 
 #[allow(clippy::result_large_err)]
-fn serve(stream: TcpStream, id: u64, shared: &Arc<Shared>) {
+fn serve(stream: TcpStream, id: u64, shared: &Arc<Shared>, slot: HandshakeSlot) {
     let control = match stream.try_clone() {
         Ok(control) => control,
         Err(_) => return,
@@ -449,6 +490,7 @@ fn serve(stream: TcpStream, id: u64, shared: &Arc<Shared>) {
         let _ = socket.close(None);
         return refuse(&control, why);
     }
+    drop(slot);
     let _ = control.set_write_timeout(Some(AUTH_WINDOW));
     if socket
         .send(Message::text(
