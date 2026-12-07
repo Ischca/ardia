@@ -89,19 +89,37 @@ class TabInterceptorHost
   }
 
   const TabInterceptorPolicy& policy() const { return policy_; }
-  uint64_t BeginPolicyUpdate() { return policy_gate_.BeginUpdate(); }
+  uint64_t BeginPolicyUpdate(bool arming_files) {
+    const uint64_t seq = policy_gate_.BeginUpdate();
+    pending_chooser_seq_ = arming_files ? seq : 0;
+    pending_chooser_binding_ =
+        arming_files ? CaptureFileChooserBinding(web_contents(), primary_nav_epoch_)
+                     : ArmedFileChooserBinding();
+    return seq;
+  }
   bool IsCurrentPolicySeq(uint64_t seq) const { return policy_gate_.IsCurrentRequest(seq); }
+  bool PendingFileChooserOriginMatches(uint64_t seq) const {
+    return pending_chooser_seq_ != seq ||
+           FileChooserFrameAllowed(web_contents(), web_contents()->GetPrimaryMainFrame(),
+                                   pending_chooser_binding_, primary_nav_epoch_);
+  }
   uint64_t applied_policy_version() const { return policy_gate_.applied_version; }
   bool IsCurrentAppliedPolicyVersion(uint64_t v) const { return policy_gate_.IsCurrentApplied(v); }
 
   void SetPolicy(TabInterceptorPolicy policy) {
+    const bool dialog_changed =
+        policy_.dialog.mode != policy.dialog.mode ||
+        policy_.dialog.timeout_ms != policy.dialog.timeout_ms ||
+        policy_.dialog.accept != policy.dialog.accept ||
+        policy_.dialog.prompt_text != policy.dialog.prompt_text;
     policy_ = std::move(policy);
-    armed_chooser_ =
-        policy_.file_chooser.mode == FileChooserPolicyMode::kFiles
-            ? CaptureFileChooserBinding(web_contents(), primary_nav_epoch_)
-            : ArmedFileChooserBinding();
+    armed_chooser_ = policy_.file_chooser.mode == FileChooserPolicyMode::kFiles
+                         ? CaptureFileChooserBinding(web_contents(), primary_nav_epoch_)
+                         : ArmedFileChooserBinding();
+    pending_chooser_seq_ = 0;
+    pending_chooser_binding_ = {};
     policy_gate_.MarkApplied();
-    if (policy_.dialog.mode != DialogPolicyMode::kQueue)
+    if (policy_.dialog.mode != DialogPolicyMode::kQueue || dialog_changed)
       CancelAllPendingDialogs("policy_changed");
     EnsureDownloadNotifier();
   }
@@ -427,6 +445,8 @@ class TabInterceptorHost
   TabInterceptorPolicy policy_;
   InterceptorPolicyGate policy_gate_;
   ArmedFileChooserBinding armed_chooser_;
+  ArmedFileChooserBinding pending_chooser_binding_;
+  uint64_t pending_chooser_seq_ = 0;
   uint64_t primary_nav_epoch_ = 1;
   int64_t next_dialog_id_ = 1;
   std::deque<CapturedDialog> dialogs_;
@@ -521,20 +541,18 @@ bool PrepareTabInterceptorsPatch(content::WebContents* contents,
       *dir_to_check = next.download.directory;
   }
   TabInterceptorHost* host = TabInterceptorHost::GetOrCreateForPolicy(contents);
-  if (request_seq) *request_seq = host->BeginPolicyUpdate();
+  if (request_seq)
+    *request_seq = host->BeginPolicyUpdate(next.file_chooser.mode == FileChooserPolicyMode::kFiles);
   return true;
 }
 
-bool IsCurrentTabInterceptorSeq(content::WebContents* contents,
-                                uint64_t request_seq) {
+bool IsCurrentTabInterceptorSeq(content::WebContents* contents, uint64_t request_seq) {
   TabInterceptorHost* host = TabInterceptorHost::FromWebContents(contents);
   return host && host->IsCurrentPolicySeq(request_seq);
 }
 
 base::expected<base::DictValue, std::string> CommitTabInterceptors(
-    content::WebContents* contents,
-    const base::DictValue& args,
-    uint64_t expected_seq) {
+    content::WebContents* contents, const base::DictValue& args, uint64_t expected_seq) {
   TabInterceptorHost* host = TabInterceptorHost::FromWebContents(contents);
   if (!host || !host->IsCurrentPolicySeq(expected_seq))
     return base::unexpected("superseded by newer interceptor update");
@@ -542,6 +560,9 @@ base::expected<base::DictValue, std::string> CommitTabInterceptors(
   std::string error;
   if (!ParseInterceptorPolicyPatch(args, &next, false, &error))
     return base::unexpected(std::move(error));
+  if (next.file_chooser.mode == FileChooserPolicyMode::kFiles &&
+      !host->PendingFileChooserOriginMatches(expected_seq))
+    return base::unexpected("the page navigated before fileChooser.files could be armed");
   host->SetPolicy(std::move(next));
   return host->Snapshot();
 }
