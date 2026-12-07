@@ -1320,9 +1320,6 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
         } else if over_tiles {
             s.rest = None;
             s.gap = None;
-            if let Some(row) = s.seam_row.take() {
-                s.room.start(RoomKey::Above(row), 0.0);
-            }
             if s.pin_zone {
                 s.spot = Some(DropSpot::Tile(0));
             }
@@ -1528,7 +1525,7 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
 fn hand_seam_room(s: &mut DragState, pointer: Point<Pixels>, m: Metrics) -> Option<DropSpot> {
     let grid = s.tiles.filter(|_| !s.pin_zone && s.tiles_growth > 0.0)?;
     let below = f32::from(pointer.y) - f32::from(grid.bottom());
-    if below < 0.0 || below >= s.tiles_floor + m.height {
+    if below < 0.0 || m.height < 0.0 {
         return None;
     }
     let seam = f32::from(grid.bottom()) - s.tiles_growth - s.scrolled();
@@ -4411,7 +4408,7 @@ impl Render for GhostView {
         };
         let look = self.look.get_or_insert_with(|| GhostLook::new(target));
         look.aim(target, now);
-        if into {
+        if into && m.height < 0.0 {
             look.settle_tile();
         }
         let moving = look.moving(now);

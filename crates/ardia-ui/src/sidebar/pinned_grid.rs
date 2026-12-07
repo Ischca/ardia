@@ -1262,7 +1262,7 @@ pub fn pinned_grid(
         })
         .collect();
     let gap_at = drag::tile_gap_index(c)
-        .or_else(|| home.filter(|_| dragging.spot.is_none() && dragging.into.is_none()))
+        .or_else(|| home.filter(|_| dragging.spot.is_none()))
         .map(|i| i.min(cells.len()));
     let total = cells.len() + usize::from(gap_at.is_some());
     let scale = DeviceScale::of(c);
