@@ -276,7 +276,7 @@ struct AttachedView {
     id: NativeViewId,
     generation: u64,
     key: usize,
-    parked_uncommitted: bool,
+    unplaced: bool,
     attach_reported: bool,
     subsurface: Option<wl_subsurface::WlSubsurface>,
     surface: wl_surface::WlSurface,
@@ -575,7 +575,7 @@ impl WaylandNativeViews {
             id,
             generation,
             key,
-            parked_uncommitted: true,
+            unplaced: true,
             attach_reported: false,
             subsurface: None,
             surface,
@@ -588,7 +588,6 @@ impl WaylandNativeViews {
         OWNERS.with_borrow_mut(|owners| {
             owners.insert(key, (Rc::downgrade(self), id));
         });
-        self.connection.flush().log_err();
         Some(Box::new(WaylandNativeViewAttachment {
             views: Rc::downgrade(self),
             id,
@@ -812,13 +811,12 @@ impl WaylandNativeViews {
             .map(|(id, placement, _)| (id, placement))
             .collect();
         let mut to_report = Vec::new();
-        let mut mapped_a_page = false;
         for attached in self.views.borrow_mut().iter_mut() {
             let placement = placements
                 .iter()
                 .find(|(id, _)| *id == attached.id)
                 .map(|(_, placement)| *placement);
-            attached.parked_uncommitted = false;
+            attached.unplaced = false;
             let moved = attached.placement != placement;
             let unsent = placement.is_some() && attached.sent != placement;
             if !moved && !unsent {
@@ -832,24 +830,14 @@ impl WaylandNativeViews {
                 });
             if moved {
                 attached.placement = placement;
-                match placement {
-                    Some(placement) => {
-                        if attached.subsurface.is_none() {
-                            attached.subsurface = self.page_subsurface(&attached.surface);
-                            mapped_a_page = true;
-                        }
-                        if let Some(subsurface) = &attached.subsurface {
-                            subsurface.set_position(
-                                placement.visible.origin.x,
-                                placement.visible.origin.y,
-                            );
-                        }
+                match (placement, &attached.subsurface) {
+                    (Some(placement), Some(subsurface)) => subsurface
+                        .set_position(placement.visible.origin.x, placement.visible.origin.y),
+                    (None, Some(subsurface)) => {
+                        subsurface.destroy();
+                        attached.subsurface = None;
                     }
-                    None => {
-                        if let Some(subsurface) = attached.subsurface.take() {
-                            subsurface.destroy();
-                        }
-                    }
+                    _ => {}
                 }
             }
             let Some(placement) = placement else {
@@ -899,6 +887,16 @@ impl WaylandNativeViews {
         }
         let area = backdrop_area(placements.iter().map(|(_, placement)| placement.visible));
         let backdrop_created = self.place_backdrop(area, background.unwrap_or_default());
+        let mut mapped_a_page = false;
+        for attached in self.views.borrow_mut().iter_mut() {
+            if let (Some(placement), None) = (attached.placement, &attached.subsurface) {
+                attached.subsurface = self.page_subsurface(&attached.surface);
+                if let Some(subsurface) = &attached.subsurface {
+                    subsurface.set_position(placement.visible.origin.x, placement.visible.origin.y);
+                }
+                mapped_a_page = true;
+            }
+        }
         if backdrop_created || mapped_a_page || *self.stacked.borrow() != shown_order {
             if let Some(backdrop) = self.backdrop.borrow().as_ref() {
                 backdrop.subsurface.place_below(&self.parent);
@@ -1045,7 +1043,7 @@ impl WaylandNativeViews {
             };
             views
                 .iter_mut()
-                .filter(|attached| !attached.attach_reported && !attached.parked_uncommitted)
+                .filter(|attached| !attached.attach_reported && !attached.unplaced)
                 .map(|attached| {
                     attached.attach_reported = true;
                     (attached.key as u64, attached.generation)
@@ -1573,7 +1571,7 @@ mod tests {
             id,
             generation: 1,
             key: 77,
-            parked_uncommitted: true,
+            unplaced: true,
             attach_reported: false,
             subsurface: None,
             surface: inert(),
