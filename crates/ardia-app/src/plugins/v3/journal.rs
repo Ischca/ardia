@@ -224,10 +224,17 @@ impl Journal {
         slot: &Pending,
         tag: Option<u64>,
         id: &str,
+        preexisting: bool,
         now_ms: i64,
     ) -> Result<(), String> {
         let mismatched = slot.crx && slot.expected_id.as_deref() != Some(id);
         let same_request = tag.is_some() && self.slot_tag(slot) == tag;
+        if preexisting && !self.owns(&slot.profile, id) {
+            if same_request {
+                self.settle(|known| !known.same_slot(slot) || known.landed)?;
+            }
+            return Ok(());
+        }
         if mismatched {
             if self.owns(&slot.profile, id) {
                 return Ok(());

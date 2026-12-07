@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
@@ -123,6 +124,7 @@ struct PendingReply {
     slot_state: Arc<ReplySlot>,
     journal: Arc<Mutex<Journal>>,
     pending: JournalPending,
+    preexisting: BTreeSet<String>,
     tag: Option<u64>,
     answered: bool,
 }
@@ -141,7 +143,13 @@ impl PendingReply {
         let mut journal = self.journal.lock();
         match landed {
             Some(id) => {
-                let _ = journal.land_late(&self.pending, self.tag, &id, now_ms());
+                let _ = journal.land_late(
+                    &self.pending,
+                    self.tag,
+                    &id,
+                    self.preexisting.contains(&id),
+                    now_ms(),
+                );
             }
             None => {
                 let _ = journal.cancel_late(&self.pending, self.tag);
@@ -173,6 +181,7 @@ impl EnvHost {
         service: &str,
         args: Value,
         slot: &JournalPending,
+        preexisting: &BTreeSet<String>,
         wait: Duration,
     ) -> Result<Value, String> {
         let tag = self.journal.lock().slot_tag(slot);
@@ -184,6 +193,7 @@ impl EnvHost {
             slot_state: Arc::clone(&slot_state),
             journal: Arc::clone(&self.journal),
             pending: slot.clone(),
+            preexisting: preexisting.clone(),
             tag,
             answered: false,
         };
@@ -236,7 +246,8 @@ impl ExtensionHost for EnvHost {
         service: &str,
         args: Value,
         slot: &JournalPending,
+        preexisting: &BTreeSet<String>,
     ) -> Result<Value, String> {
-        self.call_pending_within(profile, service, args, slot, ENGINE_WAIT)
+        self.call_pending_within(profile, service, args, slot, preexisting, ENGINE_WAIT)
     }
 }

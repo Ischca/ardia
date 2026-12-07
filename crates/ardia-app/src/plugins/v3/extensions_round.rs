@@ -177,14 +177,16 @@ impl<'a> Round<'a> {
         profile: &str,
         wanted: &Wanted,
         expected: Option<String>,
+        list: &[Listed],
     ) -> Result<(Pending, String), String> {
         let slot = self.pending(profile, wanted, expected);
         self.journal.lock().begin(slot.clone())?;
         let service = if wanted.crx { INSTALL_CRX } else { INSTALL };
         let args = json!({ "path": path_text(&wanted.path) });
+        let preexisting: BTreeSet<String> = list.iter().map(|item| item.id.clone()).collect();
         match self
             .host
-            .call_pending(profile, service, args, &slot)
+            .call_pending(profile, service, args, &slot, &preexisting)
             .and_then(|reply| installed_id(&reply))
         {
             Ok(id) => Ok((slot, id)),
@@ -219,7 +221,7 @@ impl<'a> Round<'a> {
         {
             return self.problem(profile, &wanted.name, ALREADY_HAD);
         }
-        let (slot, id) = match self.launch(profile, wanted, expected.clone()) {
+        let (slot, id) = match self.launch(profile, wanted, expected.clone(), list) {
             Ok(launched) => launched,
             Err(problem) => return self.problem(profile, &wanted.name, &problem),
         };
@@ -253,7 +255,7 @@ impl<'a> Round<'a> {
             Ok(Some(expected)) if expected == owned.id => {}
             Ok(_) => return self.problem(profile, &wanted.name, OTHER_ID),
         }
-        let (slot, id) = match self.launch(profile, wanted, Some(owned.id.clone())) {
+        let (slot, id) = match self.launch(profile, wanted, Some(owned.id.clone()), list) {
             Ok(launched) => launched,
             Err(problem) => return self.problem(profile, &wanted.name, &problem),
         };

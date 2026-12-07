@@ -318,6 +318,7 @@ fn a_late_install_reply_after_timeout_marks_the_pending_record_landed() {
         super::extensions::INSTALL_CRX,
         serde_json::json!({ "path": "/tmp/tool.crx" }),
         &slot,
+        &BTreeSet::new(),
         std::time::Duration::from_millis(10),
     );
     assert_eq!(timed_out, Err(super::lane::TIMED_OUT.to_owned()));
@@ -393,6 +394,7 @@ fn a_dropped_pending_install_returns_dropped_immediately() {
         super::extensions::INSTALL_CRX,
         serde_json::json!({ "path": "/tmp/tool.crx" }),
         &slot,
+        &BTreeSet::new(),
         std::time::Duration::from_secs(10),
     );
     assert_eq!(result, Err(super::lane::DROPPED.to_owned()));
@@ -430,6 +432,7 @@ fn a_late_mismatched_crx_queues_discard_instead_of_adopting() {
         super::extensions::INSTALL_CRX,
         serde_json::json!({ "path": "/tmp/tool.crx" }),
         &slot,
+        &BTreeSet::new(),
         std::time::Duration::from_millis(5),
     );
     assert_eq!(timed_out, Err(super::lane::TIMED_OUT.to_owned()));
@@ -473,6 +476,7 @@ fn an_older_timed_out_reply_cannot_erase_a_newer_retry_record() {
             super::extensions::INSTALL_CRX,
             serde_json::json!({ "path": "/tmp/tool.crx" }),
             &slot,
+            &BTreeSet::new(),
             std::time::Duration::from_millis(5),
         ),
         Err(super::lane::TIMED_OUT.to_owned())
@@ -484,6 +488,7 @@ fn an_older_timed_out_reply_cannot_erase_a_newer_retry_record() {
             super::extensions::INSTALL_CRX,
             serde_json::json!({ "path": "/tmp/tool.crx" }),
             &slot,
+            &BTreeSet::new(),
             std::time::Duration::from_millis(5),
         ),
         Err(super::lane::TIMED_OUT.to_owned())
@@ -525,7 +530,9 @@ fn an_older_crx_that_lands_after_a_new_package_queues_discard_without_replacing_
     };
     journal.begin(newer).unwrap();
     let newer_tag = journal.slot_tag(&older);
-    journal.land_late(&older, older_tag, &old_id, now).unwrap();
+    journal
+        .land_late(&older, older_tag, &old_id, false, now)
+        .unwrap();
     assert_eq!(journal.slot_tag(&older), newer_tag);
     let pending = journal.pending();
     assert_eq!(pending.len(), 2);
@@ -539,4 +546,27 @@ fn an_older_crx_that_lands_after_a_new_package_queues_discard_without_replacing_
             .iter()
             .any(|p| p.discard && p.landed && p.expected_id.as_deref() == Some(old_id.as_str()))
     );
+}
+
+#[test]
+fn a_late_mismatched_crx_that_preexisted_never_queues_discard() {
+    let mut journal = super::journal::Journal::in_memory();
+    let expected = "a".repeat(32);
+    let user_ext = "c".repeat(32);
+    let now = super::extensions_round::now_ms();
+    let slot = super::journal::Pending {
+        plugin: "p".into(),
+        name: "tool".into(),
+        profile: "Default".into(),
+        expected_id: Some(expected),
+        path: "/tmp/tool.crx".into(),
+        crx: true,
+        discard: false,
+        landed: false,
+        since_ms: now,
+    };
+    journal.begin(slot.clone()).unwrap();
+    let tag = journal.slot_tag(&slot);
+    journal.land_late(&slot, tag, &user_ext, true, now).unwrap();
+    assert!(journal.pending().is_empty());
 }

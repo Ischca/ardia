@@ -27,8 +27,9 @@ pub trait ExtensionHost: Send + Sync {
         service: &str,
         args: Value,
         slot: &Pending,
+        preexisting: &BTreeSet<String>,
     ) -> Result<Value, String> {
-        let _ = slot;
+        let _ = (slot, preexisting);
         self.call(profile, service, args)
     }
 }
