@@ -1233,6 +1233,14 @@ impl PlatformWindow for WindowsWindow {
         self.native_views.set_hit_test_callback(callback);
     }
 
+    fn shades_native_views(&self) -> bool {
+        true
+    }
+
+    fn set_native_view_shades(&self, shades: &[(NativeViewId, gpui::NativeViewShade)]) {
+        self.native_views.set_shades(shades);
+    }
+
     fn on_native_view_focused(&self, callback: Box<dyn FnMut(NativeViewId)>) {
         self.native_views.set_focused_callback(callback);
     }

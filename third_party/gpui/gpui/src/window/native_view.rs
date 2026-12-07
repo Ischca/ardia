@@ -21,6 +21,20 @@ pub struct NativeViewId(u64);
 
 #[allow(missing_docs)]
 #[derive(Copy, Clone, Debug, PartialEq)]
+pub struct NativeViewCutout {
+    pub bounds: crate::Bounds<crate::DevicePixels>,
+    pub radius: crate::DevicePixels,
+}
+
+#[allow(missing_docs)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct NativeViewShade {
+    pub opacity: f32,
+    pub cutouts: Vec<NativeViewCutout>,
+}
+
+#[allow(missing_docs)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub enum NativeViewInputStep {
     ToView(Bounds<Pixels>),
     ToWindow(Bounds<Pixels>),

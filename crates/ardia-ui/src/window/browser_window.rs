@@ -5603,17 +5603,20 @@ impl BrowserWindowView {
         }
         let sidebar_toggle = layout.layout != EffectiveLayout::TopStrip && self.has_sidebar();
         let page_slots = PageSlots::collect(&self.host, &self.window_id, window, cx);
+        if let Some(slots) = page_slots.as_ref() {
+            slots.note_views(
+                natives.iter().filter_map(|(tab, (page, _))| {
+                    page.as_ref().map(|view| (tab.clone(), view.id()))
+                }),
+            );
+        }
+        let peek_scrim =
+            crate::content::peek_overlay::PeekScrim::over_pages(page_slots.is_some(), window);
         let peek_tab = state
             .shown_peek(self.window_id.as_str())
             .filter(|_| !page_full)
             .and_then(|peek| state.tab(peek.tab_id.as_str()).cloned());
         let peek_shown = peek_tab.as_ref().and_then(|_| self.peek_shown(cx));
-        let peek_backdrop = self.peek_backdrop(
-            page_slots.is_some(),
-            peek_tab.is_some(),
-            active_id.as_ref(),
-            layout.page(),
-        );
         let site_leaving = crate::popovers::closing::site_panel_leaving(
             self.window_id.as_str(),
             popover.as_ref(),
@@ -6161,7 +6164,7 @@ impl BrowserWindowView {
                     tab,
                     body.into_any_element(),
                     shown,
-                    &peek_backdrop,
+                    peek_scrim,
                 ))
             })
             .children(sidebar_edge.filter(|_| !root_replaced))

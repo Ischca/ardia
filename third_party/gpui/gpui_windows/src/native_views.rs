@@ -8,7 +8,7 @@ use std::{
 };
 
 use gpui::{
-    Bounds, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent, NativeViewId,
+    Bounds, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent, NativeViewId, NativeViewShade,
     NavigationDirection, PaintNativeView, Pixels, PlatformInput, Point, ScaledPixels, Scene,
 };
 use windows::{
@@ -21,6 +21,7 @@ use windows::{
     core::*,
 };
 
+use crate::native_view_shade::Shade;
 use crate::*;
 
 type HitTestCallback = Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>;
@@ -87,6 +88,7 @@ struct AttachedView {
     original_parent: Option<HWND>,
     original_style: isize,
     placement: Option<NativeViewPlacement>,
+    shade: Option<Shade>,
 }
 
 #[derive(Default)]
@@ -99,6 +101,7 @@ pub(crate) struct NativeViews {
     focused_callback: Cell<Option<FocusedCallback>>,
     key_down_before: Cell<Option<KeyDownBeforeCallback>>,
     host_owner: Cell<Option<HWND>>,
+    shades: RefCell<Vec<(NativeViewId, NativeViewShade)>>,
 }
 
 pub(crate) struct NativeViewAttachment {
@@ -232,6 +235,7 @@ impl NativeViews {
             original_parent,
             original_style,
             placement: None,
+            shade: None,
         });
         Some(Box::new(NativeViewAttachment {
             window: Rc::downgrade(window),
@@ -324,6 +328,7 @@ impl NativeViews {
         for (container, view, placement) in changes {
             apply_placement(container, view, placement);
         }
+        self.apply_shades();
         let restack = *self.stacked.borrow() != shown_order;
         if restack {
             let containers = shown_order
@@ -345,6 +350,38 @@ impl NativeViews {
                 }
             }
             *self.stacked.borrow_mut() = shown_order;
+        }
+    }
+
+    pub(crate) fn set_shades(&self, shades: &[(NativeViewId, NativeViewShade)]) {
+        *self.shades.borrow_mut() = shades.to_vec();
+        self.apply_shades();
+    }
+
+    fn apply_shades(&self) {
+        let wanted = self.shades.borrow();
+        let mut views = self.views.borrow_mut();
+        if wanted.is_empty() && views.iter().all(|attached| attached.shade.is_none()) {
+            return;
+        }
+        for attached in views.iter_mut() {
+            let shown = wanted
+                .iter()
+                .find(|(id, _)| *id == attached.id)
+                .map(|(_, shade)| shade)
+                .zip(attached.placement)
+                .filter(|_| is_still_hosted(attached));
+            match shown {
+                Some((shade, placement)) => {
+                    if attached.shade.is_none() {
+                        attached.shade = Shade::new(attached.container, module_instance());
+                    }
+                    if let Some(shown) = attached.shade.as_mut() {
+                        shown.show(shade, placement.container);
+                    }
+                }
+                None => attached.shade = None,
+            }
         }
     }
 

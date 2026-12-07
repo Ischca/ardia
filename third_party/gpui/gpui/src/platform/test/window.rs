@@ -727,6 +727,10 @@ impl PlatformWindow for TestWindow {
         self.0.lock().native_view_placements_shown
     }
 
+    fn shades_native_views(&self) -> bool {
+        true
+    }
+
     fn wake_native_view_behind(&self, id: NativeViewId, behind: NativeViewId) -> bool {
         let mut state = self.0.lock();
         if state.refuses_native_view_wakes {

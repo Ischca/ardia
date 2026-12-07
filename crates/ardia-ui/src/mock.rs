@@ -308,8 +308,6 @@ struct Recorded {
     page_presses: std::collections::HashSet<WindowId>,
     inert_pages: std::collections::HashSet<WindowId>,
     tab_pictures: HashMap<TabId, Arc<gpui::RenderImage>>,
-    peek_stills: HashMap<TabId, Arc<gpui::Image>>,
-    peek_backdrop_asks: Vec<(WindowId, Option<TabId>)>,
     retired_tab_pictures: Vec<Arc<gpui::RenderImage>>,
     wanted_pictures: Vec<TabId>,
     media_access: HashMap<TabId, crate::host_data::MediaCapture>,
@@ -459,15 +457,6 @@ impl MockUiHost {
     pub(crate) fn press_page(&self, window: &WindowId) {
         self.recorded.lock().page_presses.insert(window.clone());
         self.signal.emit(HostTopics::PAGE_PRESSED);
-    }
-
-    pub fn set_peek_still(&self, tab: &TabId, still: Arc<gpui::Image>) {
-        self.recorded.lock().peek_stills.insert(tab.clone(), still);
-        self.signal.emit(HostTopics::PAGE);
-    }
-
-    pub fn peek_backdrop_asks(&self) -> Vec<(WindowId, Option<TabId>)> {
-        self.recorded.lock().peek_backdrop_asks.clone()
     }
 
     pub fn set_tab_picture(&self, tab: &TabId, picture: Arc<gpui::RenderImage>) {
@@ -1192,18 +1181,6 @@ impl UiHost for MockUiHost {
             .frozen_tab_pictures
             .get(tab_id)
             .cloned()
-    }
-
-    fn peek_backdrop(
-        &self,
-        window_id: &WindowId,
-        under: Option<&TabId>,
-    ) -> Option<Arc<gpui::Image>> {
-        let mut recorded = self.recorded.lock();
-        recorded
-            .peek_backdrop_asks
-            .push((window_id.clone(), under.cloned()));
-        under.and_then(|tab| recorded.peek_stills.get(tab).cloned())
     }
 
     fn tab_picture(&self, tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {

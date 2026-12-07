@@ -905,10 +905,6 @@ pub trait UiHost: Send + Sync + 'static {
         None
     }
 
-    fn peek_backdrop(&self, _window_id: &WindowId, _under: Option<&TabId>) -> Option<Arc<Image>> {
-        None
-    }
-
     fn tab_picture(&self, _tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {
         None
     }

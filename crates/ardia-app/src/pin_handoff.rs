@@ -24,10 +24,7 @@ pub fn still_from_reply(reply: &Value) -> Option<Arc<Image>> {
     Some(Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes)))
 }
 
-pub(crate) async fn capture_still(
-    engine: Arc<dyn BrowserEngine>,
-    tab: EngineTabId,
-) -> Option<Arc<Image>> {
+async fn capture_still(engine: Arc<dyn BrowserEngine>, tab: EngineTabId) -> Option<Arc<Image>> {
     let reply = engine
         .devtools_call(
             tab,
@@ -39,7 +36,7 @@ pub(crate) async fn capture_still(
     match reply {
         Ok(answer) => still_from_reply(&answer),
         Err(problem) => {
-            log::debug!("the page's still wasn't taken: {problem}");
+            log::debug!("the pinned page's picture wasn't taken: {problem}");
             None
         }
     }

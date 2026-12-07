@@ -392,7 +392,6 @@ pub struct Bridge {
     pub menu_signature: Option<u64>,
     pub replace_notes: HashMap<TabId, ardia_ui::host::ReplaceNote>,
     pub pin_handoffs: crate::pin_handoff::Handoffs,
-    pub(crate) peek_stills: crate::peek_stills::PeekStills<Arc<gpui::Image>>,
     pub tab_pictures: crate::tab_pictures::TabPictures,
     pub capture: crate::capture::Captures,
     pub webkit: crate::webkit::tabs::WebKitBook,
@@ -5861,14 +5860,6 @@ impl UiHost for AppCoordinator {
         tab_id: &TabId,
     ) -> Option<Arc<gpui::Image>> {
         self.frozen_picture_of_tab(tab_id)
-    }
-
-    fn peek_backdrop(
-        &self,
-        window_id: &WindowId,
-        under: Option<&TabId>,
-    ) -> Option<Arc<gpui::Image>> {
-        self.peek_still(window_id, under)
     }
 
     fn tab_picture(&self, tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {

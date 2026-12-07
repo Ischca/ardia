@@ -9,8 +9,9 @@ use ardia_state::omnibox::url::display_url;
 use ardia_state::tabs::Tab;
 use ardia_state::{TabId, WindowId};
 use gpui::{
-    AnyElement, App, Bounds, FontWeight, IntoElement, NativeView, ParentElement, Pixels,
-    SharedString, Styled, Window, canvas, div, prelude::*, relative,
+    AnyElement, App, Bounds, DevicePixels, FontWeight, IntoElement, NativeView, NativeViewCutout,
+    NativeViewId, NativeViewShade, ParentElement, Pixels, SharedString, Styled, Window, canvas,
+    div, prelude::*, relative,
 };
 
 use crate::look::Palette;
@@ -22,6 +23,8 @@ use crate::window::chrome::{Chrome, tab_title};
 struct Measured {
     frames: Vec<(TabId, Rect)>,
     holes: Vec<(usize, PageHole)>,
+    shades: Vec<(usize, f32)>,
+    views: HashMap<TabId, NativeViewId>,
 }
 
 type Shared = Rc<RefCell<Measured>>;
@@ -49,7 +52,7 @@ impl PageSlots {
         OPEN_SLOTS.with_borrow_mut(|open| open.insert(window_id, Rc::clone(&slots.0)));
         let host = Arc::clone(host);
         let id = id.clone();
-        window.defer(cx, move |_, _| {
+        window.defer(cx, move |window, _| {
             OPEN_SLOTS.with_borrow_mut(|open| {
                 if open
                     .get(&window_id)
@@ -60,9 +63,16 @@ impl PageSlots {
             });
             let measured = taken.0.take();
             let holes = holes_by_tab(&measured.frames, &measured.holes);
+            if window.shades_native_views() {
+                window.set_native_view_shades(shades_by_view(&measured, &holes));
+            }
             host.page_slots(id, measured.frames, holes);
         });
         Some(slots)
+    }
+
+    pub(crate) fn note_views(&self, views: impl IntoIterator<Item = (TabId, NativeViewId)>) {
+        self.0.borrow_mut().views.extend(views);
     }
 
     pub(crate) fn current(window: &Window) -> Option<Self> {
@@ -97,6 +107,71 @@ fn holes_by_tab(frames: &[(TabId, Rect)], holes: &[(usize, PageHole)]) -> Vec<(T
                 .map(move |(tab, _)| (tab.clone(), *hole))
         })
         .collect()
+}
+
+fn shades_by_view(
+    measured: &Measured,
+    holes: &[(TabId, PageHole)],
+) -> Vec<(NativeViewId, NativeViewShade)> {
+    let mut shades: Vec<(NativeViewId, NativeViewShade)> = Vec::new();
+    for (below, opacity) in &measured.shades {
+        for (tab, _) in measured.frames.iter().take(*below) {
+            let Some(view) = measured.views.get(tab).copied() else {
+                continue;
+            };
+            match shades.iter_mut().find(|(shaded, _)| *shaded == view) {
+                Some((_, shade)) => shade.opacity = shade.opacity.max(*opacity),
+                None => shades.push((
+                    view,
+                    NativeViewShade {
+                        opacity: *opacity,
+                        cutouts: cutouts_of(tab, holes),
+                    },
+                )),
+            }
+        }
+    }
+    shades
+}
+
+fn cutouts_of(tab: &TabId, holes: &[(TabId, PageHole)]) -> Vec<NativeViewCutout> {
+    let device = |value: f64| DevicePixels(value.round() as i32);
+    holes
+        .iter()
+        .filter(|(cut, _)| cut == tab)
+        .map(|(_, hole)| NativeViewCutout {
+            bounds: Bounds {
+                origin: gpui::point(device(hole.frame.x), device(hole.frame.y)),
+                size: gpui::size(device(hole.frame.width), device(hole.frame.height)),
+            },
+            radius: device(hole.radius),
+        })
+        .collect()
+}
+
+pub fn page_shade(opacity: f32) -> impl IntoElement {
+    let pane = crate::window::panes::drawing_pane();
+    let parts = crate::window::parts::enclosing_parts();
+    canvas(
+        move |_, window, _| {
+            if opacity.is_nan() || opacity <= 0.0 {
+                return;
+            }
+            let window_id = window.window_handle().window_id();
+            let Some(measured) = OPEN_SLOTS.with_borrow(|open| open.get(&window_id).cloned())
+            else {
+                return;
+            };
+            let mut shaded = measured.borrow_mut();
+            let below = shaded.frames.len();
+            shaded.shades.push((below, opacity.min(1.0)));
+            crate::window::panes::note_hole_in(pane);
+            crate::window::parts::note_hole_in(&parts);
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 pub fn page_cover() -> impl IntoElement {
@@ -981,6 +1056,60 @@ mod tests {
         assert_eq!(covering_frame(fractional_height, 1.5), None);
         assert!(!has_area(fractional_width));
         assert_eq!(covering_frame(bounds, f32::NAN), None);
+    }
+
+    #[test]
+    fn a_shade_darkens_only_the_pages_beneath_it_and_carries_their_holes() {
+        let main = TabId::new("main");
+        let side = TabId::new("side");
+        let peek = TabId::new("peek");
+        let card = PageHole::new(Rect::new(100.0, 80.0, 600.0, 440.0), 12.0);
+        let menu = PageHole::new(Rect::new(20.0, 20.0, 80.0, 60.0), 6.0);
+        let mut measured = Measured {
+            frames: vec![
+                (main.clone(), Rect::new(0.0, 0.0, 400.0, 600.0)),
+                (side.clone(), Rect::new(400.0, 0.0, 400.0, 600.0)),
+                (peek.clone(), Rect::new(100.0, 120.0, 600.0, 400.0)),
+            ],
+            shades: vec![(2, 0.25), (1, 0.45)],
+            ..Default::default()
+        };
+        let views = [
+            (main.clone(), gpui::NativeViewId::for_test(1)),
+            (side.clone(), gpui::NativeViewId::for_test(2)),
+            (peek, gpui::NativeViewId::for_test(3)),
+        ];
+        measured.views.extend(views);
+        let holes = vec![(main.clone(), card), (main, menu), (side, card)];
+        let shades = shades_by_view(&measured, &holes);
+        assert_eq!(shades.len(), 2, "the Peek's own page is never shaded");
+        let (view, shade) = &shades[0];
+        assert_eq!(*view, gpui::NativeViewId::for_test(1));
+        assert_eq!(
+            shade.opacity, 0.45,
+            "two shades over a page keep the darker"
+        );
+        assert_eq!(
+            shade
+                .cutouts
+                .iter()
+                .map(|cut| (cut.bounds.origin.x.0, cut.bounds.size.width.0, cut.radius.0))
+                .collect::<Vec<_>>(),
+            vec![(100, 600, 12), (20, 80, 6)]
+        );
+        assert_eq!(shades[1].0, gpui::NativeViewId::for_test(2));
+        assert_eq!(shades[1].1.opacity, 0.25);
+        assert_eq!(shades[1].1.cutouts.len(), 1);
+    }
+
+    #[test]
+    fn a_page_without_an_attached_view_gets_no_shade() {
+        let measured = Measured {
+            frames: vec![(TabId::new("main"), Rect::new(0.0, 0.0, 400.0, 600.0))],
+            shades: vec![(1, 0.45)],
+            ..Default::default()
+        };
+        assert!(shades_by_view(&measured, &[]).is_empty());
     }
 
     #[test]
