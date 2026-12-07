@@ -442,6 +442,92 @@ fn the_star_on_an_inactive_split_pane_bookmarks_that_pane(cx: &mut TestAppContex
     );
 }
 
+fn bookmark_from_each_pane(cx: &mut TestAppContext, orientation: ardia_state::model::Orientation) {
+    use crate::bookmarks_bar::dialog::RIGHT_INSET;
+    const FIRST: &str = "https://first.example/";
+    const SECOND: &str = "https://second.example/";
+    let browser = Browser::open(cx);
+    for (key, value) in [("addressBar", "toolbar"), ("addressBarButtons", "always")] {
+        browser.act(
+            cx,
+            Action::UpdateSettings {
+                patch: SettingsPatch::new().set(key, value),
+                from_sync: false,
+            },
+        );
+    }
+    let first = browser.new_tab(cx, FIRST);
+    let second = browser.new_tab(cx, SECOND);
+    browser.act(
+        cx,
+        Action::SplitTabs {
+            tabs: vec![first.clone(), second.clone()],
+            orientation,
+        },
+    );
+    browser.redraw(cx);
+    let split = browser.bounds(cx, "split-view").expect("the split");
+    let mut rings = Vec::new();
+    for (tab, case) in [(first, "first pane"), (second, "second pane")] {
+        let case = format!("{orientation:?} split, {case}");
+        browser.act(cx, Action::ActivateTab { tab });
+        browser.redraw(cx);
+        let ring = browser
+            .bounds(cx, "split-focus-ring")
+            .unwrap_or_else(|| panic!("{case}: the active pane's focus ring"));
+        browser
+            .handle
+            .update(cx, |view, window, cx| {
+                view.run_command("bookmarkPage", window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        browser.redraw(cx);
+        let dialog = browser
+            .bounds(cx, "bookmark-dialog")
+            .unwrap_or_else(|| panic!("{case}: no Bookmark Added dialog"));
+        let inset = ring.right() - dialog.right();
+        assert!(
+            inset >= gpui::px(0.) && inset <= gpui::px(RIGHT_INSET + 8.),
+            "{case}: the dialog at {dialog:?} does not hang from the right of the active pane {ring:?}"
+        );
+        let drop = dialog.top() - ring.top();
+        assert!(
+            drop > gpui::px(0.) && drop < gpui::px(96.),
+            "{case}: the dialog at {dialog:?} does not hang from the active pane's toolbar {ring:?}"
+        );
+        let window = browser
+            .handle
+            .update(cx, |_, window, _| window.bounds().size)
+            .unwrap();
+        assert!(
+            dialog.left() >= gpui::px(0.)
+                && dialog.right() <= window.width
+                && dialog.bottom() <= window.height,
+            "{case}: the dialog at {dialog:?} leaves the window {window:?}"
+        );
+        browser.click(cx, "bookmark-dialog-button:Remove");
+        browser.redraw(cx);
+        assert!(browser.bounds(cx, "bookmark-dialog").is_none());
+        rings.push(ring);
+    }
+    assert!(
+        rings[0].right() < split.right() - gpui::px(1.)
+            || rings[1].top() > split.top() + gpui::px(1.),
+        "{orientation:?} split: the panes {rings:?} do not divide the split {split:?}"
+    );
+}
+
+#[gpui::test]
+fn the_bookmark_dialog_hangs_from_the_active_side_by_side_pane(cx: &mut TestAppContext) {
+    bookmark_from_each_pane(cx, ardia_state::model::Orientation::Horizontal);
+}
+
+#[gpui::test]
+fn the_bookmark_dialog_hangs_from_the_active_stacked_pane(cx: &mut TestAppContext) {
+    bookmark_from_each_pane(cx, ardia_state::model::Orientation::Vertical);
+}
+
 fn point_at(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) {
     let at = browser
         .bounds(cx, selector)
