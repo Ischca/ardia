@@ -360,9 +360,21 @@ fn row_drag_cancels_with_escape_or_reorders_on_release(cx: &mut TestAppContext) 
     let (b, [a, mid, c]) = H::open_hosts(cx, ["a", "b", "c"]);
     let (from, onto) = (b.row(cx, &a), b.row(cx, &c));
     let target = onto.center() + point(px(0.), px(8.));
+    struct RestoreClock;
+    impl Drop for RestoreClock {
+        fn drop(&mut self) {
+            crate::sidebar::motion_clock::run_freely();
+        }
+    }
+
+    crate::sidebar::motion_clock::step_by_hand();
+    let _clock = RestoreClock;
     let mut v = b.visual(cx);
     lift(&mut v, from.center(), 12.);
     drag_to(&mut v, target, 2);
+    crate::sidebar::motion_clock::advance(Duration::from_millis(2_000));
+    v.update(|window, _| window.refresh());
+    v.run_until_parked();
     let window = b.window.as_str().to_owned();
     assert!(drag::live_drag(&window).is_some());
     v.simulate_keystrokes("escape");
@@ -372,6 +384,9 @@ fn row_drag_cancels_with_escape_or_reorders_on_release(cx: &mut TestAppContext) 
     let ord = b.order();
     assert_before(&ord, &[(&a, &mid), (&a, &c)]);
 
+    b.settle_rows(cx);
+    let (from, onto) = (b.row(cx, &a), b.row(cx, &c));
+    let target = onto.center() + point(px(0.), px(8.));
     b.drag(cx, from.center(), target, 2);
     let ord = b.order();
     assert_before(&ord, &[(&mid, &a), (&c, &a)]);
