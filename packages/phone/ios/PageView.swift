@@ -21,6 +21,7 @@ final class PageView: ExpoView {
   var topClearance: CGFloat = 0 {
     didSet { if topClearance != oldValue { applyObscuredInsets() } }
   }
+  var fittedBottomInset: CGFloat = 0 { didSet { if fittedBottomInset != oldValue { applyFittedViewport() } } }
   var obscuresSafeTop = false {
     didSet { if obscuresSafeTop != oldValue { applyObscuredInsets() } }
   }
@@ -334,7 +335,7 @@ final class PageView: ExpoView {
       MainActor.assumeIsolated { self?.scrollMoved() }
     }
     contentSizeObservation = webView.scrollView.observe(\.contentSize, options: []) { [weak self] _, _ in
-      MainActor.assumeIsolated { self?.keepOffsetWithinContent() }
+      MainActor.assumeIsolated { self?.contentSizeChanged() }
     }
     scheduleToneSample(after: .milliseconds(120))
     reportDrawnSoon()
@@ -558,7 +559,7 @@ final class PageView: ExpoView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    if let hostedWebView, hostedWebView.superview === self { place(hostedWebView, in: webViewFrame) }
+    placeHostedWebView()
     MainActor.assumeIsolated {
       layoutPasswordChrome()
       if let stage = summaryStage, stage.phase == .held, stage.pageSize != webViewFrame.size { endPinchNow() }

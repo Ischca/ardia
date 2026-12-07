@@ -124,6 +124,33 @@ extension PageView {
     }
   }
 
+  func placeHostedWebView() {
+    guard let hostedWebView, hostedWebView.superview === self else { return }
+    place(hostedWebView, in: webViewFrame)
+    applyFittedViewport()
+  }
+
+  func contentSizeChanged() {
+    keepOffsetWithinContent()
+    applyFittedViewport()
+  }
+
+  func applyFittedViewport() {
+    guard let hostedWebView, hostedWebView.superview === self else { return }
+    let scrollView = hostedWebView.scrollView
+    let fits = PageFit.fits(
+      contentHeight: scrollView.contentSize.height,
+      viewHeight: hostedWebView.bounds.height,
+      zoomScale: scrollView.zoomScale,
+      minimumZoomScale: scrollView.minimumZoomScale
+    )
+    let bottom = PageFit.viewportBottomInset(fitted: fittedBottomInset, fits: fits)
+    let inset = UIEdgeInsets(top: 0, left: 0, bottom: bottom, right: 0)
+    if hostedWebView.minimumViewportInset != inset || hostedWebView.maximumViewportInset != inset {
+      hostedWebView.setMinimumViewportInset(inset, maximumViewportInset: inset)
+    }
+  }
+
   func applyObscuredInsets() {
     guard let hostedWebView, hostedWebView.superview === self else { return }
     let scrollView = hostedWebView.scrollView
@@ -156,6 +183,7 @@ extension PageView {
     isActivelyPinned = plan.activePin
     updatePinWatch(active: plan.activePin)
     place(hostedWebView, in: webViewFrame)
+    applyFittedViewport()
     let insets = UIEdgeInsets(top: plan.obscuredInsets.top, left: plan.obscuredInsets.left, bottom: plan.obscuredInsets.bottom, right: plan.obscuredInsets.right)
     if hostedWebView.obscuredContentInsets != insets { hostedWebView.obscuredContentInsets = insets }
     let adjustment: UIScrollView.ContentInsetAdjustmentBehavior = plan.activePin ? .never : .always

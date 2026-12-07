@@ -28,3 +28,5 @@ export function pageInsets(collapses: boolean, barHeight: number, overlap: numbe
 export type BarCover = { insetsScroll: boolean; bar: number; collapses: boolean; cleared: boolean };
 
 export const obscuredBottom = ({ insetsScroll, bar, collapses, cleared }: BarCover) => (insetsScroll ? bar : collapses || cleared ? 0 : bar);
+
+export const fittedBottom = ({ bar, cleared }: Pick<BarCover, "bar" | "cleared">) => (cleared ? 0 : Math.max(bar, 0));

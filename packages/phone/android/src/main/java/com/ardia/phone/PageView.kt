@@ -87,6 +87,8 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
             toneResamples.value = toneSampleRevision
         }
     var obscuredInsets: Pair<Double, Double> = 0.0 to 0.0
+    var fittedBottomInset: Double = 0.0
+    private var pageFits = false
     var bottomInsetTransitionMs = 0
     var summaryBottomInset: Double = 0.0
         set(value) {
@@ -426,7 +428,8 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         cancelInsetSettlement()
         observedWeb = null
         insetSettlement.touching = false
-        appliedObscuredInsets = obscuredInsets
+        pageFits = false
+        appliedObscuredInsets = wantedInsets()
         dismissSummary(animated = false)
         (page as? com.ardia.browser.WebViewPage)?.logins?.hide(this)
         showLoginChip(null, null)
@@ -449,7 +452,28 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
     private val asksWhenShown = android.view.ViewTreeObserver.OnPreDrawListener {
         if (PhonePages.permissionAsks.pending > 0) PhonePages.permissionAsks.pump()
         drawn.frame()
+        checkPageFits()
         true
+    }
+
+    private fun wantedInsets(): Pair<Double, Double> = obscuredInsets.first to PageFit.bottom(obscuredInsets.second, fittedBottomInset, pageFits)
+
+    private fun checkPageFits() {
+        val web = PageDrawnWatch.webViewIn(host)
+        val fits = when {
+            fittedBottomInset <= 0.0 || web == null -> false
+            page?.state?.value?.isLoading == true -> pageFits
+            else -> {
+                val density = resources.displayMetrics.density
+                @Suppress("DEPRECATION")
+                val contentPx = (web.contentHeight * web.scale).roundToInt()
+                PageFit.fits(contentPx, height, (obscuredInsets.first * density).roundToInt(), (obscuredInsets.second * density).roundToInt())
+            }
+        }
+        if (fits == pageFits) return
+        pageFits = fits
+        lab { "page view ${page?.id ?: pageId} ${if (fits) "fits the screen, clears the bar" else "scrolls under the bar"}" }
+        updateObscuredInsets()
     }
 
     override fun onAttachedToWindow() {
@@ -525,22 +549,23 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
     }
 
     fun updateObscuredInsets() {
-        if (appliedObscuredInsets == obscuredInsets) {
+        val wanted = wantedInsets()
+        if (appliedObscuredInsets == wanted) {
             cancelInsetSettlement()
             return
         }
         val web = PageDrawnWatch.webViewIn(host)
-        val defers = bottomInsetTransitionMs > 0 && appliedObscuredInsets.first == obscuredInsets.first &&
-            appliedObscuredInsets.second > 0 && obscuredInsets.second > 0 && page?.id == pageId && web != null && isAttachedToWindow
+        val defers = bottomInsetTransitionMs > 0 && appliedObscuredInsets.first == wanted.first &&
+            appliedObscuredInsets.second > 0 && wanted.second > 0 && page?.id == pageId && web != null && isAttachedToWindow
         if (!defers) {
             applyObscuredInsets()
             return
         }
-        if (insetPage === page && insetWeb === web && insetSettlement.target == obscuredInsets.second) return
+        if (insetPage === page && insetWeb === web && insetSettlement.target == wanted.second) return
         removeCallbacks(settleInsets)
         insetPage = page
         insetWeb = web
-        insetSettlement.changed(obscuredInsets.second, SystemClock.uptimeMillis())
+        insetSettlement.changed(wanted.second, SystemClock.uptimeMillis())
         postDelayed(settleInsets, bottomInsetTransitionMs.toLong())
     }
 
@@ -553,9 +578,10 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
 
     private fun applyObscuredInsets() {
         cancelInsetSettlement()
-        if (appliedObscuredInsets == obscuredInsets) return
-        lab { "page view ${page?.id ?: pageId} bottom inset ${appliedObscuredInsets.second} -> ${obscuredInsets.second}" }
-        appliedObscuredInsets = obscuredInsets
+        val wanted = wantedInsets()
+        if (appliedObscuredInsets == wanted) return
+        lab { "page view ${page?.id ?: pageId} bottom inset ${appliedObscuredInsets.second} -> ${wanted.second}" }
+        appliedObscuredInsets = wanted
         layOutChildren()
         invalidate()
     }

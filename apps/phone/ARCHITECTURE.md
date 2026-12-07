@@ -4404,6 +4404,16 @@ Not audited at all: Compose's `SyncSetupContent` internals inside onboarding.
     The owner chose that over the band on 2026-11-22.
   - **Android, with Collapse Bottom Bar off:** the bar never moves, so the page stops at its top and the band
     under it takes the page's bottom tone; otherwise the page's end could never scroll clear of it.
+  - **A page that fits the screen** (#7361): a page whose own document can't scroll gives no scroll to fold the bar
+    with, so its fixed footer (a checkout or Add to Cart button) would stay under the bar for good. `BrowsingScreen`
+    passes `fittedBottomInset` (the bar's height, 0 while full-screen video, Find or the search tray clears the bar,
+    `fittedBottom` in `lib/barCollapse.ts`), and each page view reserves it only while the page fits:
+    - iPhone sets `minimumViewportInset` and `maximumViewportInset` to it, so `vh` units and fixed elements lay out
+      above the bar; it fits while `contentSize.height` is within the web view's height at minimum zoom
+      (`PageFit` in `ArdiaDesign`, checked on content size and layout changes);
+    - Android adds it to the bottom band (`PageFit`, checked each frame once the page stops loading), measuring the
+      content against the height the page had without the band so the choice never flips back and forth.
+    A page that scrolls keeps the owner's 2026-11-22 choice above: full screen under the bar until a scroll folds it.
   - **One shape in JavaScript:** `pageObscuresInsets()` is true on both, and the bar code passes the same
     `obscuredInsets` and `toneInsets` on both (`obscuredBottom` in `lib/barCollapse.ts`). It also passes
     `obscuredColors`, the colours its own bars use: the page's remembered tone, or the theme's surface before it

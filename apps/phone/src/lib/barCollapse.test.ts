@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BAR_SHOWN, barShown, bottomBarCollapses, followScroll, obscuredBottom, pageInsets } from "./barCollapse.ts";
+import { BAR_SHOWN, barShown, bottomBarCollapses, fittedBottom, followScroll, obscuredBottom, pageInsets } from "./barCollapse.ts";
 
 test("bottom bar collapse defaults on for both phone designs, off for the original, and keeps any explicit choice", () => {
   assert.equal(bottomBarCollapses("material", null), true);
@@ -72,4 +72,14 @@ test("a bar that never collapses keeps the page above it, so the last lines and 
 
 test("where the page view scrolls past the bar, as on iPhone, the bottom stays the bar's height", () => {
   assert.equal(obscuredBottom({ insetsScroll: true, bar: 75, collapses: true, cleared: true }), 75);
+});
+
+test("a page that fits the screen gets the whole bar's height as room below it on both phones, so a fixed footer it can't scroll out from under the bar stays reachable", () => {
+  assert.equal(fittedBottom({ bar: 75, cleared: false }), 75);
+  assert.equal(fittedBottom({ bar: 90, cleared: false }), 90);
+});
+
+test("full-screen video, Find and the search tray clear the bar, so a page that fits keeps the whole screen", () => {
+  assert.equal(fittedBottom({ bar: 75, cleared: true }), 0);
+  assert.equal(fittedBottom({ bar: -4, cleared: false }), 0);
 });
