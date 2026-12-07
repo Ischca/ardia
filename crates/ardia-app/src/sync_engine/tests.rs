@@ -1272,6 +1272,33 @@ fn an_enabled_sync_keeps_its_deleted_legacy_icloud_folder_so_settings_can_recrea
 }
 
 #[test]
+fn windows_folder_matching_folds_unicode_case_and_keeps_root_meaning() {
+    use ardia_ui::platform_copy::Platform::{Linux, Windows};
+    let same = |a: &str, b: &str| super::folder_key(Windows, a) == super::folder_key(Windows, b);
+    assert!(same(
+        "C:\\Users\\Élodie\\Ardia Sync",
+        "c:/users/élodie/Ardia Sync/"
+    ));
+    assert!(same("C:\\", "C:/"));
+    assert!(same("C:\\", "c:\\\\"));
+    assert!(!same("C:\\", "C:"));
+    assert!(!same("C:/", "C:"));
+    assert!(same("\\\\server\\share\\", "\\\\server\\share"));
+    assert!(same("\\\\Server\\Share", "//server/share/"));
+    assert!(!same("\\\\server\\share", "\\\\server\\other"));
+    assert_eq!(super::folder_key(Windows, "C:\\"), "c:\\");
+    assert_eq!(super::folder_key(Windows, "C:"), "c:");
+    assert_eq!(super::folder_key(Windows, "\\\\"), "\\\\");
+    assert_eq!(super::folder_key(Linux, "/"), "/");
+    assert_eq!(super::folder_key(Linux, "//"), "/");
+    assert_eq!(super::folder_key(Linux, "/home/Élodie/"), "/home/Élodie");
+    assert_ne!(
+        super::folder_key(Linux, "/home/Élodie"),
+        super::folder_key(Linux, "/home/élodie")
+    );
+}
+
+#[test]
 #[cfg(unix)]
 fn an_enabled_sync_reports_its_deleted_legacy_icloud_folder_as_missing() {
     let root = tmp();

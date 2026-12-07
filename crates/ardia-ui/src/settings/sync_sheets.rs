@@ -430,13 +430,14 @@ pub fn phrase_folder_placeholder(change: PhraseChange) -> &'static str {
 }
 
 pub fn locked_phrase_folder(info: Option<FolderInfo>, saved: Option<String>) -> Option<FolderInfo> {
-    info.filter(|info| !info.path.trim().is_empty())
-        .or_else(|| {
-            saved.map(|path| FolderInfo {
-                path,
+    let saved = saved.filter(|path| !path.trim().is_empty())?;
+    Some(
+        info.filter(|info| info.path == saved)
+            .unwrap_or_else(|| FolderInfo {
+                path: saved,
                 ..FolderInfo::default()
-            })
-        })
+            }),
+    )
 }
 
 pub const CHOOSE_FOLDER_TITLE: &str = "Choose a sync folder";
@@ -1280,6 +1281,10 @@ fn phrase_sheet(
                 .truncate()
                 .text_size(px(type_size::caption()))
                 .text_color(p.text_secondary)
+                .when(
+                    folder_label.is_none() && change == PhraseChange::None,
+                    |this| this.debug_selector(|| "sync-phrase-no-saved-folder".into()),
+                )
                 .child(SharedString::from(folder_label.clone().unwrap_or_else(
                     || phrase_folder_placeholder(change).to_owned(),
                 ))),
@@ -2511,6 +2516,29 @@ mod tests {
         let stale = locked_phrase_folder(Some(blank.clone()), Some(disconnected.path.clone()));
         assert_eq!(stale.map(|info| info.path), Some(disconnected.path.clone()));
         assert_eq!(locked_phrase_folder(None, None), None);
+        let other = FolderInfo {
+            path: "/home/me/Dropbox/Old Sync".into(),
+            exists: true,
+            has_sync_data: true,
+            ..FolderInfo::default()
+        };
+        assert_eq!(
+            locked_phrase_folder(Some(other.clone()), Some(disconnected.path.clone())),
+            Some(FolderInfo {
+                path: disconnected.path.clone(),
+                ..FolderInfo::default()
+            })
+        );
+        let matching = FolderInfo {
+            exists: true,
+            ..disconnected.clone()
+        };
+        assert_eq!(
+            locked_phrase_folder(Some(matching.clone()), Some(disconnected.path.clone())),
+            Some(matching)
+        );
+        assert_eq!(locked_phrase_folder(Some(other.clone()), None), None);
+        assert_eq!(locked_phrase_folder(Some(other), Some("  ".into())), None);
         for platform in [Platform::Windows, Platform::Linux, Platform::Mac] {
             assert!(
                 phrase_folder_ready_on(platform, PhraseChange::None, Some(&disconnected)),

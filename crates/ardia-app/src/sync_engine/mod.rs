@@ -276,15 +276,27 @@ pub fn answer_folder_path(
 }
 
 fn folder_key(platform: ardia_ui::platform_copy::Platform, path: &str) -> String {
-    let windows = matches!(platform, ardia_ui::platform_copy::Platform::Windows);
-    let (mut key, separator) = if windows {
-        (path.replace('/', "\\").to_ascii_lowercase(), '\\')
-    } else {
-        (path.to_owned(), '/')
-    };
-    let kept = key.trim_end_matches(separator).len().max(1).min(key.len());
-    key.truncate(kept);
-    key
+    if !matches!(platform, ardia_ui::platform_copy::Platform::Windows) {
+        let kept = path.trim_end_matches('/').len().max(1).min(path.len());
+        return path[..kept].to_owned();
+    }
+    let key = path.replace('/', "\\").to_lowercase();
+    let trimmed = key.trim_end_matches('\\');
+    if trimmed.is_empty() {
+        return key;
+    }
+    if trimmed.len() < key.len() && is_drive(trimmed) {
+        return format!("{trimmed}\\");
+    }
+    trimmed.to_owned()
+}
+
+fn is_drive(path: &str) -> bool {
+    let mut chars = path.chars();
+    matches!(
+        (chars.next(), chars.next(), chars.next()),
+        (Some(letter), Some(':'), None) if letter.is_ascii_alphabetic()
+    )
 }
 
 pub fn this_device_details() -> DeviceDetails {
