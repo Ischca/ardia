@@ -242,18 +242,11 @@ mod tests {
     #[test]
     fn every_space_symbol_draws_its_own_bundled_glyph_without_system_symbols() {
         for symbol in PROFILE_SYMBOLS {
-            let glyph = crate::icon_picker::symbols::fallback_icon(symbol.name);
-            assert_eq!(
-                glyph.map(crate::primitives::icons::Icon::symbol_name),
-                Some(symbol.name),
-                "{}",
-                symbol.name
-            );
-            let tree = usvg::Tree::from_str(
-                glyph.map_or("", crate::primitives::icons::Icon::svg),
-                &usvg::Options::default(),
-            )
-            .unwrap_or_else(|error| panic!("{}: {error}", symbol.name));
+            let glyph = crate::icon_picker::symbols::fallback_icon(symbol.name)
+                .unwrap_or_else(|| panic!("{} has no bundled glyph", symbol.name));
+            assert_eq!(glyph.symbol_name(), symbol.name);
+            let tree = usvg::Tree::from_str(glyph.svg(), &usvg::Options::default())
+                .unwrap_or_else(|error| panic!("{}: {error}", symbol.name));
             let mut pixmap = resvg::tiny_skia::Pixmap::new(32, 32).unwrap();
             resvg::render(
                 &tree,
