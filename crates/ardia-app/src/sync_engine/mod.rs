@@ -256,6 +256,18 @@ pub fn folder_answer_with(
     })
 }
 
+pub fn answer_folder_path(
+    platform: ardia_ui::platform_copy::Platform,
+    path: Option<String>,
+    enabled_folder: Option<&str>,
+    has_sync_data: impl FnOnce(&str) -> bool,
+) -> Option<String> {
+    match path {
+        Some(path) if !path.is_empty() && enabled_folder == Some(path.as_str()) => Some(path),
+        path => ardia_ui::sync_api::chosen_folder(platform, path, has_sync_data),
+    }
+}
+
 pub fn this_device_details() -> DeviceDetails {
     let version = Some(crate::cli::current_app_version());
     let os = os_version().map(|v| format!("{OS_NAME} {v}"));
@@ -520,12 +532,18 @@ impl SyncEngine {
     }
 
     pub fn folder_answer(&self, path: Option<String>) -> Option<FolderInfo> {
-        let chosen =
-            ardia_ui::sync_api::chosen_folder(ardia_ui::platform_copy::PLATFORM, path, |path| {
-                vault::has_sync_data(Path::new(path))
-            })
-            .or_else(|| self.default_folder_path())
-            .map(|path| self.folder_info(Some(&path)));
+        let enabled_folder = {
+            let doc = self.doc.lock();
+            doc.enabled.then(|| doc.folder.clone()).flatten()
+        };
+        let chosen = answer_folder_path(
+            ardia_ui::platform_copy::PLATFORM,
+            path,
+            enabled_folder.as_deref(),
+            |path| vault::has_sync_data(Path::new(path)),
+        )
+        .or_else(|| self.default_folder_path())
+        .map(|path| self.folder_info(Some(&path)));
         folder_answer_with(
             chosen,
             self.pending_drive_cleanup().is_some(),

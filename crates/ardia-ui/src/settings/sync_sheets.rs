@@ -397,6 +397,23 @@ pub fn needs_folder_on(platform: Platform, info: Option<&FolderInfo>) -> bool {
     })
 }
 
+pub fn phrase_folder_ready(change: PhraseChange, info: Option<&FolderInfo>) -> bool {
+    phrase_folder_ready_on(PLATFORM, change, info)
+}
+
+pub fn phrase_folder_ready_on(
+    platform: Platform,
+    change: PhraseChange,
+    info: Option<&FolderInfo>,
+) -> bool {
+    info.is_some_and(|info| match change {
+        PhraseChange::None => !info.path.is_empty(),
+        PhraseChange::PickThenEnter | PhraseChange::ChooseThenReenter => {
+            !needs_folder_on(platform, Some(info))
+        }
+    })
+}
+
 pub fn offers_folder_prompt(platform: Platform, info: Option<&FolderInfo>) -> bool {
     !platform.is_mac() && needs_folder_on(platform, info)
 }
@@ -885,13 +902,14 @@ fn confirm_then(
 fn submit_phrase(view: &mut SettingsWindowView, cx: &mut Context<SettingsWindowView>) {
     let Some(SyncSheet::Phrase {
         folder: Some(folder),
+        change,
         busy: false,
         ..
     }) = view.sync.sheet.clone()
     else {
         return;
     };
-    if needs_folder(Some(&folder)) {
+    if !phrase_folder_ready(change, Some(&folder)) {
         return;
     }
     let Some(input) = view.sync.phrase_input.clone() else {
@@ -1216,7 +1234,9 @@ fn phrase_sheet(
                 })
                 .child(SharedString::from(word_counter(count))),
         );
-    let chosen = folder.as_ref().filter(|info| !needs_folder(Some(info)));
+    let chosen = folder
+        .as_ref()
+        .filter(|info| phrase_folder_ready(change, Some(info)));
     let folder_label = chosen.map(label_of);
     let folder_row = (chosen.is_some() || change != PhraseChange::None).then(|| {
         div()
@@ -2448,6 +2468,34 @@ mod tests {
         assert!(!needs_folder_on(Platform::Mac, Some(&mac)));
         assert!(!offers_folder_prompt(Platform::Mac, None));
         assert!(offers_folder_prompt(Platform::Linux, None));
+    }
+
+    #[test]
+    fn a_locked_phrase_sheet_retries_its_saved_legacy_folder_after_a_disconnect() {
+        let disconnected = FolderInfo {
+            path: "/home/me/Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync".into(),
+            ..FolderInfo::default()
+        };
+        for platform in [Platform::Windows, Platform::Linux, Platform::Mac] {
+            assert!(
+                phrase_folder_ready_on(platform, PhraseChange::None, Some(&disconnected)),
+                "{platform:?}"
+            );
+            assert!(!phrase_folder_ready_on(
+                platform,
+                PhraseChange::None,
+                Some(&FolderInfo::default())
+            ));
+            assert!(!phrase_folder_ready_on(platform, PhraseChange::None, None));
+        }
+        for platform in [Platform::Windows, Platform::Linux] {
+            for change in [PhraseChange::PickThenEnter, PhraseChange::ChooseThenReenter] {
+                assert!(
+                    !phrase_folder_ready_on(platform, change, Some(&disconnected)),
+                    "{platform:?} {change:?}"
+                );
+            }
+        }
     }
 
     #[test]

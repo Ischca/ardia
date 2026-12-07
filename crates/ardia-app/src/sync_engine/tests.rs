@@ -1207,6 +1207,60 @@ fn a_pending_drive_cleanup_shows_only_where_google_drive_can_retry_it() {
 }
 
 #[test]
+fn an_enabled_sync_keeps_its_deleted_legacy_icloud_folder_so_settings_can_recreate_it() {
+    use ardia_ui::platform_copy::Platform;
+    let legacy = "/home/me/Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync";
+    for platform in [Platform::Windows, Platform::Linux] {
+        assert_eq!(
+            super::answer_folder_path(platform, Some(legacy.into()), Some(legacy), |_| false),
+            Some(legacy.to_owned()),
+            "{platform:?}"
+        );
+        assert_eq!(
+            super::answer_folder_path(platform, Some(legacy.into()), None, |_| false),
+            None,
+            "{platform:?}"
+        );
+        assert_eq!(
+            super::answer_folder_path(
+                platform,
+                Some(legacy.into()),
+                Some("/home/me/Dropbox/Ardia Sync"),
+                |_| false
+            ),
+            None,
+            "{platform:?}"
+        );
+        assert_eq!(
+            super::answer_folder_path(platform, Some(String::new()), Some(""), |_| false),
+            None,
+            "{platform:?}"
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn an_enabled_sync_reports_its_deleted_legacy_icloud_folder_as_missing() {
+    let root = tmp();
+    let folder = root
+        .path()
+        .join("Library/Mobile Documents/com~apple~CloudDocs")
+        .join(super::vault::FOLDER_NAME);
+    let path = pstr(&folder);
+    let machine = mac("Deleted Legacy Folder");
+    machine.engine.turn_on(&path).unwrap();
+    machine.cycles(1);
+    fs::remove_dir_all(&folder).unwrap();
+    let info = machine
+        .engine
+        .folder_answer(Some(path.clone()))
+        .expect("the enabled sync's folder");
+    assert_eq!(info.path, path);
+    assert!(!info.exists && !info.has_sync_data);
+}
+
+#[test]
 fn a_legacy_icloud_folder_counts_as_chosen_only_when_it_holds_sync_data() {
     let root = tmp();
     let machine = mac("Legacy Folder");
