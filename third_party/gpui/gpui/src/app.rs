@@ -278,6 +278,26 @@ pub(crate) fn update_app_when_unborrowed(
     }
 }
 
+pub(crate) fn poll_while_app_unborrowed<R>(
+    app: Weak<AppCell>,
+    future: impl Future<Output = R>,
+) -> impl Future<Output = R> {
+    async move {
+        let mut future = std::pin::pin!(future);
+        std::future::poll_fn(move |task| {
+            if let Some(app) = app.upgrade()
+                && app.app.try_borrow_mut().is_err()
+            {
+                let waker = task.waker().clone();
+                app.update_when_unborrowed(move |_| waker.wake());
+                return std::task::Poll::Pending;
+            }
+            future.as_mut().poll(task)
+        })
+        .await
+    }
+}
+
 /// A reference to a GPUI application, typically constructed in the `main` function of your app.
 /// You won't interact with this type much outside of initial configuration and startup.
 pub struct Application(Rc<AppCell>);
@@ -2785,9 +2805,10 @@ impl App {
         R: 'static,
     {
         let mut cx = self.prepare_spawn();
+        let app = cx.app.clone();
 
         self.foreground_executor
-            .spawn(async move { f(&mut cx).await }.boxed_local())
+            .spawn(poll_while_app_unborrowed(app, async move { f(&mut cx).await }).boxed_local())
     }
 
     /// Spawns the future returned by the given function on the main thread with
@@ -2803,9 +2824,12 @@ impl App {
         };
 
         let mut cx = self.to_async();
+        let app = cx.app.clone();
 
-        self.foreground_executor
-            .spawn_with_priority(priority, async move { f(&mut cx).await }.boxed_local())
+        self.foreground_executor.spawn_with_priority(
+            priority,
+            poll_while_app_unborrowed(app, async move { f(&mut cx).await }).boxed_local(),
+        )
     }
 
     /// Schedules the given function to be run at the end of the current effect cycle, allowing entities
@@ -4209,6 +4233,71 @@ mod test {
             move |_| ran.set(ran.get() + 1)
         });
         assert_eq!(ran.get(), 2);
+    }
+
+    #[gpui::test]
+    fn a_foreground_task_polled_inside_an_update_waits_for_the_update_to_end(
+        cx: &mut TestAppContext,
+    ) {
+        let updates = Rc::new(Cell::new(0));
+        let bump = {
+            let updates = updates.clone();
+            move |_: &mut crate::App| updates.set(updates.get() + 1)
+        };
+        let window = cx.add_window(|_, _| crate::EmptyView);
+        let (resume, resumed) = futures::channel::oneshot::channel::<()>();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            cx.spawn({
+                let bump = bump.clone();
+                async move |cx| cx.update(bump)
+            })
+            .detach();
+            cx.spawn_with_priority(crate::Priority::High, {
+                let bump = bump.clone();
+                async move |cx| cx.update(bump)
+            })
+            .detach();
+            cx.to_async()
+                .spawn({
+                    let bump = bump.clone();
+                    async move |cx| cx.update(bump)
+                })
+                .detach();
+            window
+                .spawn(cx, {
+                    let bump = bump.clone();
+                    async move |cx| cx.update(|_, cx| bump(cx))
+                })
+                .detach();
+            window
+                .to_async(cx)
+                .spawn({
+                    let bump = bump.clone();
+                    async move |cx| cx.update(|_, cx| bump(cx))
+                })
+                .detach();
+            cx.spawn({
+                async move |cx| {
+                    resumed.await.ok();
+                    cx.update(bump)
+                }
+            })
+            .detach();
+            cx.background_executor().run_until_parked();
+            assert_eq!(updates.get(), 0);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(updates.get(), 5);
+
+        cx.update(|cx| {
+            resume.send(()).unwrap();
+            cx.background_executor().run_until_parked();
+            assert_eq!(updates.get(), 5);
+        });
+        cx.run_until_parked();
+        assert_eq!(updates.get(), 6);
     }
 
     #[gpui::test]
