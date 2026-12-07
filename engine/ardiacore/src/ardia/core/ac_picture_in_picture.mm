@@ -3,7 +3,6 @@
 #include "ardia/core/ac_picture_in_picture.h"
 
 #import <AppKit/AppKit.h>
-#import <objc/runtime.h>
 
 #include <deque>
 #include <optional>
@@ -36,6 +35,7 @@
 #include "ui/gfx/native_ui_types.h"
 #include "ardia/core/ac_browser.h"
 #include "ardia/core/ac_host_visibility.h"
+#include "ardia/core/ac_invisible_window.h"
 #include "ardia/core/ac_launch_switches.h"
 #import "ardia/core/ardiacore_internal.h"
 
@@ -134,41 +134,6 @@ void RecordClose(content::WebContents* opener, NSString* kind, bool entered_auto
       RecentActivations(base::TimeTicks::Now()).c_str()));
   while (state.records.size() > kCloseRecordLimit) {
     state.records.pop_front();
-  }
-}
-
-}
-}
-
-@interface ACInvisibleWindowPin : NSObject
-@end
-
-@implementation ACInvisibleWindowPin
-
-- (void)observeValueForKeyPath:(NSString*)keyPath
-                      ofObject:(id)object
-                        change:(NSDictionary*)change
-                       context:(void*)context {
-  NSWindow* window = object;
-  if (window.alphaValue != 0) {
-    window.alphaValue = 0;
-  }
-}
-
-@end
-
-namespace ardiacore {
-namespace {
-
-const void* const kInvisiblePinKey = &kInvisiblePinKey;
-
-void MakeInvisible(NSWindow* window) {
-  window.alphaValue = 0;
-  window.ignoresMouseEvents = YES;
-  if (!objc_getAssociatedObject(window, kInvisiblePinKey)) {
-    ACInvisibleWindowPin* pin = [[ACInvisibleWindowPin alloc] init];
-    objc_setAssociatedObject(window, kInvisiblePinKey, pin, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [window addObserver:pin forKeyPath:@"alphaValue" options:0 context:nullptr];
   }
 }
 
