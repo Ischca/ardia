@@ -155,15 +155,39 @@ fn record_drawn_hole(
         return;
     }
     let drawn = window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
-    let bounds = drawn.bounds.intersect(&drawn.content_mask.bounds);
+    let visible = drawn.bounds.intersect(&drawn.content_mask.bounds);
     let scale = window.scale_factor();
-    if let Some(frame) = covering_frame(bounds, scale) {
-        let hole = PageHole::new(
-            frame,
-            hole_radius(radius, crate::scale::current(), window.paint_scale(), scale),
-        );
+    let Some(frame) = covering_frame(visible, scale) else {
+        return;
+    };
+    let whole = covering_frame(drawn.bounds, scale).unwrap_or(frame);
+    let radius = hole_radius(radius, crate::scale::current(), window.paint_scale(), scale);
+    for hole in clipped_hole(whole, frame, radius) {
         record_hole(window_id, &measured, None, hole, pane, parts);
     }
+}
+
+fn clipped_hole(whole: Rect, visible: Rect, radius: f64) -> Vec<PageHole> {
+    let mut pieces = vec![PageHole::new(visible, radius)];
+    if radius <= 0.0 {
+        return pieces;
+    }
+    let reach = radius.ceil();
+    let (left, top) = (visible.x, visible.y);
+    let (right, bottom) = (visible.x + visible.width, visible.y + visible.height);
+    let square = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        (x1 > x0 && y1 > y0).then(|| PageHole::new(Rect::new(x0, y0, x1 - x0, y1 - y0), 0.0))
+    };
+    let clipped_edges = [
+        (left > whole.x).then(|| square(left, top, (left + reach).min(right), bottom)),
+        (top > whole.y).then(|| square(left, top, right, (top + reach).min(bottom))),
+        (right < whole.x + whole.width)
+            .then(|| square((right - reach).max(left), top, right, bottom)),
+        (bottom < whole.y + whole.height)
+            .then(|| square(left, (bottom - reach).max(top), right, bottom)),
+    ];
+    pieces.extend(clipped_edges.into_iter().flatten().flatten());
+    pieces
 }
 
 pub fn page_hole_cover(child: AnyElement) -> AnyElement {
@@ -1386,22 +1410,107 @@ mod tests {
         }
     }
 
+    fn engine_row_inset(radius: i64, row: i64) -> i64 {
+        if radius <= 0 || row < 0 || row >= radius {
+            return 0;
+        }
+        let r = radius as f64;
+        let rise = r - (row as f64 + 0.5);
+        let reach = (r * r - rise * rise).max(0.0).sqrt();
+        ((r - reach - 0.5).ceil() as i64).clamp(0, radius)
+    }
+
+    fn engine_cuts(holes: &[PageHole], x: i64, y: i64) -> bool {
+        holes.iter().any(|hole| {
+            let (left, top) = (hole.frame.x as i64, hole.frame.y as i64);
+            let (right, bottom) = (
+                (hole.frame.x + hole.frame.width) as i64,
+                (hole.frame.y + hole.frame.height) as i64,
+            );
+            if x < left || x >= right || y < top || y >= bottom {
+                return false;
+            }
+            let corner = (hole.radius.round() as i64).min((right - left).min(bottom - top) / 2);
+            let row = (y - top).min(bottom - 1 - y);
+            let inset = engine_row_inset(corner, row);
+            x >= left + inset && x < right - inset
+        })
+    }
+
+    #[test]
+    fn a_clipped_hole_keeps_its_unclipped_corners_round_and_squares_the_clipped_ones() {
+        let whole = Rect::new(0.0, 0.0, 300.0, 200.0);
+        let visible = Rect::new(0.0, 0.0, 260.0, 160.0);
+        let holes = clipped_hole(whole, visible, 12.0);
+        assert!(
+            engine_cuts(&holes, 259, 159),
+            "the corner the clip made is square"
+        );
+        assert!(
+            engine_cuts(&holes, 259, 0),
+            "a corner on one clipped edge is square"
+        );
+        assert!(
+            engine_cuts(&holes, 0, 159),
+            "a corner on one clipped edge is square"
+        );
+        assert!(
+            !engine_cuts(&holes, 0, 0),
+            "the shell's own corner stays round"
+        );
+        assert!(
+            !engine_cuts(&holes, 260, 159),
+            "nothing past the clip is cut"
+        );
+        assert!(
+            !engine_cuts(&holes, 259, 160),
+            "nothing past the clip is cut"
+        );
+        assert_eq!(
+            clipped_hole(whole, whole, 12.0),
+            vec![PageHole::new(whole, 12.0)],
+            "an unclipped shell is one rounded hole"
+        );
+        assert_eq!(
+            clipped_hole(whole, visible, 0.0),
+            vec![PageHole::new(visible, 0.0)],
+            "a square shell needs no squared corners"
+        );
+    }
+
     #[gpui::test]
     fn an_ancestor_clip_bounds_the_cut_to_what_is_drawn(cx: &mut gpui::TestAppContext) {
-        for device_scale in [1.0, 1.75, 2.0] {
+        for device_scale in [1.0_f32, 1.75, 2.0] {
             let case = ProbeCase {
                 ancestor_clip: Some((260.0, 160.0)),
                 ..ProbeCase::popover_at(device_scale)
             };
             let (holes, _) = bordered_panel_holes(cx, case);
-            assert_eq!(
-                holes,
-                vec![PageHole::new(
-                    device_rect(100.0, 100.0, 260.0, 160.0, device_scale),
-                    f64::from(10.0 * device_scale),
-                )],
-                "an ancestor clipping at (260, 160) hides the rest of the popover at {device_scale}×, so the page stays uncut there"
-            );
+            let at = |points: f32| (points * device_scale) as i64;
+            let (left, top, right, bottom) = (at(100.0), at(100.0), at(260.0), at(160.0));
+            for (x, y) in [
+                (right - 1, bottom - 1),
+                (right - 1, top),
+                (left, bottom - 1),
+                (left + at(10.0), top),
+                (left, top + at(10.0)),
+            ] {
+                assert!(
+                    engine_cuts(&holes, x, y),
+                    "at {device_scale}× the popover shows at device pixel ({x}, {y}) inside the clip, so the page is cut there: {holes:?}"
+                );
+            }
+            for (x, y) in [
+                (right, bottom - 1),
+                (right - 1, bottom),
+                (left, top),
+                (left - 1, top + at(20.0)),
+            ] {
+                assert!(
+                    !engine_cuts(&holes, x, y),
+                    "at {device_scale}× device pixel ({x}, {y}) is outside the clipped popover, so the page keeps it: {holes:?}"
+                );
+            }
         }
     }
 
