@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <objc/runtime.h>
 
 #include <cstdio>
 
@@ -7,6 +8,8 @@
 namespace {
 
 int g_failures = 0;
+int g_deallocated = 0;
+int g_deallocated_while_observed = 0;
 
 void Expect(bool ok, const char* scenario) {
   if (!ok) {
@@ -24,19 +27,37 @@ int AlphaObservers(NSWindow* window) {
   return static_cast<int>([described componentsSeparatedByString:@"Key path: alphaValue,"].count) - 1;
 }
 
-NSWindow* OffscreenWindow() {
-  NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 64, 64)
-                                                 styleMask:NSWindowStyleMaskBorderless
-                                                   backing:NSBackingStoreBuffered
-                                                     defer:YES];
-  window.releasedWhenClosed = NO;
-  return window;
-}
-
 void Drain() {
   for (int turn = 0; turn < 3; ++turn) {
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
   }
+}
+
+}
+
+@interface ACProbeWindow : NSWindow
+@end
+
+@implementation ACProbeWindow
+
+- (void)dealloc {
+  ++g_deallocated;
+  if (AlphaObservers(self)) {
+    ++g_deallocated_while_observed;
+  }
+}
+
+@end
+
+namespace {
+
+NSWindow* OffscreenWindow() {
+  NSWindow* window = [[ACProbeWindow alloc] initWithContentRect:NSMakeRect(0, 0, 64, 64)
+                                                      styleMask:NSWindowStyleMaskBorderless
+                                                        backing:NSBackingStoreBuffered
+                                                          defer:YES];
+  window.releasedWhenClosed = NO;
+  return window;
 }
 
 }
@@ -76,15 +97,38 @@ int main() {
   Drain();
   Expect(closed == nil, "the closed window deallocates");
 
-  __weak NSWindow* dropped = nil;
+  __weak NSWindow* released = nil;
   @autoreleasepool {
     NSWindow* window = OffscreenWindow();
     ardiacore::MakeInvisible(window);
-    Expect(AlphaObservers(window) == 1, "a second window gets its own observer");
-    dropped = window;
+    released = window;
   }
   Drain();
-  Expect(dropped == nil, "a pinned window released without closing deallocates");
+  @autoreleasepool {
+    NSWindow* window = released;
+    Expect(window != nil, "a pinned window released without closing stays alive while it is observed");
+    Expect(AlphaObservers(window) == 1, "the released window is still pinned");
+    [window close];
+    Expect(AlphaObservers(window) == 0, "closing the released window unregisters its observer");
+  }
+  Drain();
+  Expect(released == nil, "the released window deallocates once it closes");
+
+  __weak NSWindow* unpinned = nil;
+  @autoreleasepool {
+    NSWindow* window = OffscreenWindow();
+    ardiacore::MakeInvisible(window);
+    objc_removeAssociatedObjects(window);
+    Expect(AlphaObservers(window) == 0, "dropping the pin while the window lives unregisters its observer");
+    window.alphaValue = 1;
+    Expect(window.alphaValue == 1, "a window whose pin was dropped is no longer pinned");
+    unpinned = window;
+  }
+  Drain();
+  Expect(unpinned == nil, "the unpinned window deallocates");
+
+  Expect(g_deallocated == 3, "every pinned window deallocated");
+  Expect(g_deallocated_while_observed == 0, "no pinned window deallocated with an alphaValue observer");
 
   if (g_failures) {
     return 1;

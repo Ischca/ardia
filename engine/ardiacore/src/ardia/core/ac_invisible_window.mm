@@ -14,7 +14,7 @@ static void* kInvisibleAlphaContext = &kInvisibleAlphaContext;
 @end
 
 @implementation ACInvisibleWindowPin {
-  NSWindow* __weak _window;
+  NSWindow* __strong _window;
 }
 
 - (instancetype)initWithWindow:(NSWindow*)window {
