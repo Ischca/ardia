@@ -119,7 +119,7 @@ const WEBMAIL_DOMAINS: [&str; 47] = [
     "mailbox.org",
 ];
 const EMAIL_LOCAL_SYMBOLS: &str = "!$%&'*+-=^_`{|}~.";
-const HIDDEN_CHARS: [(char, char); 9] = [
+const HIDDEN_CHARS: [(char, char); 12] = [
     ('\u{ad}', '\u{ad}'),
     ('\u{34f}', '\u{34f}'),
     ('\u{61c}', '\u{61c}'),
@@ -127,8 +127,11 @@ const HIDDEN_CHARS: [(char, char); 9] = [
     ('\u{200b}', '\u{200f}'),
     ('\u{202a}', '\u{202e}'),
     ('\u{2060}', '\u{206f}'),
+    ('\u{fe00}', '\u{fe0f}'),
     ('\u{feff}', '\u{feff}'),
     ('\u{fff9}', '\u{fffb}'),
+    ('\u{e0000}', '\u{e007f}'),
+    ('\u{e0100}', '\u{e01ef}'),
 ];
 pub const APP_SCHEME: &str = "ardia";
 const APP_PAGES: [&str; 3] = ["history", "bookmarks", "downloads"];
@@ -440,16 +443,22 @@ pub fn is_javascript_url(url: &str) -> bool {
     }
 }
 
-pub fn without_javascript_scheme(text: &str) -> &str {
+fn strip_javascript_scheme(text: &str) -> (&str, bool) {
     let mut out = text;
+    let mut stripped_any = false;
     loop {
         let stripped = out.trim_start_matches(|c: char| c <= ' ' || c == '\u{7f}');
         if starts_with_ci(stripped, "javascript:") {
             out = &stripped["javascript:".len()..];
+            stripped_any = true;
         } else {
-            return out;
+            return (out, stripped_any);
         }
     }
+}
+
+pub fn without_javascript_scheme(text: &str) -> &str {
+    strip_javascript_scheme(text).0
 }
 
 pub fn fixup_url(raw: &str) -> Option<String> {
@@ -969,9 +978,8 @@ pub enum PasteAction {
 }
 
 pub fn classify_paste(text: &str) -> Option<PasteAction> {
-    let pasted = text.trim();
-    let javascript = is_javascript_url(pasted);
-    let trimmed = without_javascript_scheme(pasted).trim();
+    let (after_javascript, javascript) = strip_javascript_scheme(text.trim());
+    let trimmed = after_javascript.trim();
     if trimmed.is_empty() {
         return None;
     }
@@ -1398,6 +1406,9 @@ mod tests {
             "javascript:haroon@jamil.no",
             " JavaScript:haroon@jamil.no ",
             "javascript:javascript:haroon@jamil.no",
+            "\u{7f}javascript:haroon@jamil.no",
+            "\u{7f} \u{1}javascript:haroon@jamil.no",
+            "\u{1}javascript:\u{7f}javascript:haroon@jamil.no",
         ] {
             assert_eq!(
                 classify_paste(pasted),
@@ -1516,6 +1527,14 @@ mod tests {
             "har\u{34f}oon@jamil.no",
             "haroon@jam\u{61c}il.no",
             "haroon@jam\u{34f}il.no",
+            "har\u{fe0f}oon@jamil.no",
+            "haroon@jam\u{fe0f}il.no",
+            "har\u{fe00}oon@jamil.no",
+            "haroon@jamil.no\u{fe0e}",
+            "har\u{e0100}oon@jamil.no",
+            "haroon@jam\u{e01ef}il.no",
+            "har\u{e0041}oon@jamil.no",
+            "haroon@jam\u{e0041}il.no",
         ] {
             assert_eq!(email_domain_url(input), None, "{input:?}");
             let resolved = resolve_input(input, GOOGLE);
