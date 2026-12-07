@@ -163,12 +163,9 @@ class TabInterceptorHost
   bool HandleFileChooser(content::RenderFrameHost* frame,
                          scoped_refptr<content::FileSelectListener>* listener,
                          const blink::mojom::FileChooserParams& params) {
-    if (!FileChooserActive() || !frame || !listener || !*listener ||
-        !frame->IsActive()) {
-      return false;
-    }
+    if (!FileChooserActive() || !frame || !listener || !*listener) return false;
     using Mode = blink::mojom::FileChooserParams::Mode;
-    if (CliFrameRefused(frame) ||
+    if (!frame->IsActive() || CliFrameRefused(frame) ||
         !CanOpenSelectFileForContents(web_contents()) ||
         policy_.file_chooser.mode == FileChooserPolicyMode::kCancel ||
         params.mode == Mode::kSave || params.mode == Mode::kUploadFolder ||
