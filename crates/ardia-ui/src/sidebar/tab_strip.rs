@@ -2298,15 +2298,16 @@ fn dock_face_unread(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
 }
 
 fn dock_face_speaker(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
+    let capturing = crate::media::tab_badges::capture_frame(c, tab).visible();
     let mute = ardia_state::mute::mute_state(c.state, tab);
-    let sound = tab.live.audible || mute.is_some();
+    let sound = (tab.live.audible || mute.is_some()) && !capturing;
     let frame = crate::sidebar::tab_badge_motion::speaker(
         c.window.id.as_str(),
         &tab.id,
         sound,
         mute.is_some(),
     );
-    (frame.visible() && c.host.tab_capture(&tab.id).is_none())
+    (frame.visible() && !capturing)
         .then(|| favicon_speaker_badge(c, tab, "strip-pin-mute", frame, sound))
 }
 

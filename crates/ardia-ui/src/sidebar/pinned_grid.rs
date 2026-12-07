@@ -272,7 +272,8 @@ fn status(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
     let (box_w, box_h) = row_look::TILE_STATUS_BOX;
     let (inset_x, inset_y) = row_look::TILE_STATUS_INSET;
     let mute = ardia_state::mute::mute_state(c.state, tab);
-    let playing = tab.live.audible || mute.is_some();
+    let capturing = crate::media::tab_badges::capture_frame(c, tab).visible();
+    let playing = (tab.live.audible || mute.is_some()) && !capturing;
     let pip_open = badges_on && c.host.media_pip_open(&tab.id);
     let pip_frame = crate::sidebar::tab_badge_motion::pip(c.window.id.as_str(), &tab.id, pip_open);
     let speaker_frame = crate::sidebar::tab_badge_motion::speaker(
@@ -286,7 +287,8 @@ fn status(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
         .flatten();
     let unread_frame =
         crate::sidebar::tab_badge_motion::unread(c.window.id.as_str(), &tab.id, active_unread);
-    if !pip_frame.visible() && !speaker_frame.visible() && !unread_frame.visible() {
+    let speaker_shown = speaker_frame.visible() && !capturing;
+    if !pip_frame.visible() && !speaker_shown && !unread_frame.visible() {
         return None;
     }
     Some(
@@ -313,7 +315,7 @@ fn status(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
                         )),
                 )
             })
-            .when(speaker_frame.visible(), |this| {
+            .when(speaker_shown, |this| {
                 let glyph = crate::sidebar::tab_row::animated_speaker_glyph(
                     speaker_frame,
                     row_look::TILE_STATUS_SPEAKER,
