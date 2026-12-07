@@ -24,7 +24,7 @@ struct Measured {
     frames: Vec<(TabId, Rect)>,
     holes: Vec<(usize, PageHole)>,
     shades: Vec<(usize, f32)>,
-    views: HashMap<TabId, NativeViewId>,
+    views: HashMap<TabId, Vec<NativeViewId>>,
 }
 
 type Shared = Rc<RefCell<Measured>>;
@@ -72,7 +72,13 @@ impl PageSlots {
     }
 
     pub(crate) fn note_views(&self, views: impl IntoIterator<Item = (TabId, NativeViewId)>) {
-        self.0.borrow_mut().views.extend(views);
+        let mut measured = self.0.borrow_mut();
+        for (tab, view) in views {
+            let shown = measured.views.entry(tab).or_default();
+            if !shown.contains(&view) {
+                shown.push(view);
+            }
+        }
     }
 
     pub(crate) fn current(window: &Window) -> Option<Self> {
@@ -116,18 +122,17 @@ fn shades_by_view(
     let mut shades: Vec<(NativeViewId, NativeViewShade)> = Vec::new();
     for (below, opacity) in &measured.shades {
         for (tab, _) in measured.frames.iter().take(*below) {
-            let Some(view) = measured.views.get(tab).copied() else {
-                continue;
-            };
-            match shades.iter_mut().find(|(shaded, _)| *shaded == view) {
-                Some((_, shade)) => shade.opacity = shade.opacity.max(*opacity),
-                None => shades.push((
-                    view,
-                    NativeViewShade {
-                        opacity: *opacity,
-                        cutouts: cutouts_of(tab, holes),
-                    },
-                )),
+            for view in measured.views.get(tab).into_iter().flatten().copied() {
+                match shades.iter_mut().find(|(shaded, _)| *shaded == view) {
+                    Some((_, shade)) => shade.opacity = shade.opacity.max(*opacity),
+                    None => shades.push((
+                        view,
+                        NativeViewShade {
+                            opacity: *opacity,
+                            cutouts: cutouts_of(tab, holes),
+                        },
+                    )),
+                }
             }
         }
     }
@@ -1074,12 +1079,11 @@ mod tests {
             shades: vec![(2, 0.25), (1, 0.45)],
             ..Default::default()
         };
-        let views = [
-            (main.clone(), gpui::NativeViewId::for_test(1)),
-            (side.clone(), gpui::NativeViewId::for_test(2)),
-            (peek, gpui::NativeViewId::for_test(3)),
-        ];
-        measured.views.extend(views);
+        measured.views.extend([
+            (main.clone(), vec![gpui::NativeViewId::for_test(1)]),
+            (side.clone(), vec![gpui::NativeViewId::for_test(2)]),
+            (peek, vec![gpui::NativeViewId::for_test(3)]),
+        ]);
         let holes = vec![(main.clone(), card), (main, menu), (side, card)];
         let shades = shades_by_view(&measured, &holes);
         assert_eq!(shades.len(), 2, "the Peek's own page is never shaded");
@@ -1100,6 +1104,36 @@ mod tests {
         assert_eq!(shades[1].0, gpui::NativeViewId::for_test(2));
         assert_eq!(shades[1].1.opacity, 0.25);
         assert_eq!(shades[1].1.cutouts.len(), 1);
+    }
+
+    #[test]
+    fn docked_devtools_beside_a_shaded_page_is_shaded_with_it() {
+        let main = TabId::new("main");
+        let card = PageHole::new(Rect::new(100.0, 80.0, 600.0, 440.0), 12.0);
+        let mut measured = Measured {
+            frames: vec![(main.clone(), Rect::new(0.0, 0.0, 500.0, 600.0))],
+            shades: vec![(1, 0.45)],
+            ..Default::default()
+        };
+        let slots = PageSlots(Rc::new(RefCell::new(std::mem::take(&mut measured))));
+        slots.note_views([
+            (main.clone(), gpui::NativeViewId::for_test(1)),
+            (main.clone(), gpui::NativeViewId::for_test(2)),
+            (main.clone(), gpui::NativeViewId::for_test(1)),
+        ]);
+        let measured = slots.0.take();
+        let shades = shades_by_view(&measured, &[(main, card)]);
+        assert_eq!(
+            shades
+                .iter()
+                .map(|(view, shade)| (*view, shade.opacity, shade.cutouts.len()))
+                .collect::<Vec<_>>(),
+            vec![
+                (gpui::NativeViewId::for_test(1), 0.45, 1),
+                (gpui::NativeViewId::for_test(2), 0.45, 1),
+            ],
+            "the page and its docked DevTools are both shaded, each cut where the app draws"
+        );
     }
 
     #[test]

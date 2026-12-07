@@ -5604,11 +5604,12 @@ impl BrowserWindowView {
         let sidebar_toggle = layout.layout != EffectiveLayout::TopStrip && self.has_sidebar();
         let page_slots = PageSlots::collect(&self.host, &self.window_id, window, cx);
         if let Some(slots) = page_slots.as_ref() {
-            slots.note_views(
-                natives.iter().filter_map(|(tab, (page, _))| {
-                    page.as_ref().map(|view| (tab.clone(), view.id()))
-                }),
-            );
+            slots.note_views(natives.iter().flat_map(|(tab, (page, devtools))| {
+                [page, devtools]
+                    .into_iter()
+                    .flatten()
+                    .map(move |view| (tab.clone(), view.id()))
+            }));
         }
         let peek_scrim = crate::content::peek_overlay::PeekScrim::over_pages(
             page_slots.is_some(),
