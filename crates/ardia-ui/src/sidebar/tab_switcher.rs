@@ -1046,11 +1046,15 @@ fn sync_tabs(state: &BrowserState, window: &str) {
         let live_split = |id: &TabId| state.split_of(id.as_str()).map(|split| split.id.clone());
         let mut splits_listed = HashSet::new();
         let unchanged = open.ids.iter().all(|id| present.contains(id))
-            && open
-                .ids
-                .iter()
-                .filter_map(live_split)
-                .all(|split| splits_listed.insert(split));
+            && open.ids.iter().all(|id| match state.split_of(id.as_str()) {
+                None => true,
+                Some(live) => {
+                    splits_listed.insert(live.id.clone())
+                        && open.split_entries.get(id).is_some_and(|entry| {
+                            entry.split == live.id && entry.panes == live.tab_ids()
+                        })
+                }
+            });
         if unchanged {
             return;
         }

@@ -877,21 +877,22 @@ fn a_split_that_gains_a_pane_while_the_switcher_is_open_keeps_its_entry(cx: &mut
 fn a_listed_tab_joining_a_split_while_the_switcher_is_open_leaves_one_entry(
     cx: &mut TestAppContext,
 ) {
-    for picked in [1usize, 2] {
+    for (picked, lands) in [(1usize, 1usize), (2, 1), (3, 2)] {
         let browser = switching(cx, "recent", "thumbnails");
         let clock = Clock::new();
         let outside = browser.active();
         let a = browser.new_tab(cx, "https://a.example/");
         let b = browser.new_tab(cx, "https://b.example/");
         let joins = browser.new_tab(cx, "https://joins.example/");
+        let after = browser.new_tab(cx, "https://after.example/");
         split_of(&browser, cx, &[&a, &b]);
-        for tab in [&joins, &a, &b, &outside] {
+        for tab in [&after, &joins, &a, &b, &outside] {
             clock.focus(&browser, cx, tab);
         }
         browser.keys(cx, "ctrl-tab");
         assert_eq!(
             open_now(&browser).expect("the switcher opens").ids,
-            [outside.clone(), b.clone(), joins.clone()]
+            [outside.clone(), b.clone(), joins.clone(), after.clone()]
         );
         tab_switcher::move_focus(browser.window.as_str(), picked as i32 - 1);
         browser.act(
@@ -906,19 +907,72 @@ fn a_listed_tab_joining_a_split_while_the_switcher_is_open_leaves_one_entry(
         let open = open_now(&browser).expect("the switcher stays open");
         assert_eq!(
             open.ids,
-            [outside.clone(), b.clone()],
+            [outside.clone(), b.clone(), after.clone()],
             "pick {picked}: the split that took a listed tab is one entry"
         );
-        assert_eq!(open.index, 1, "pick {picked}: the pick stays on the split");
+        assert_eq!(
+            open.index, lands,
+            "pick {picked}: the pick follows its row past the removed one"
+        );
         assert_eq!(
             open.split_entries.get(&b).map(|entry| entry.panes.len()),
             Some(3),
             "pick {picked}: the entry knows the grown split"
         );
+        let expected = open.ids[lands].clone();
         browser.keys(cx, "enter");
         browser.redraw(cx);
-        assert_eq!(browser.active(), b, "pick {picked}");
+        assert_eq!(browser.active(), expected, "pick {picked}");
     }
+}
+
+#[gpui::test]
+fn a_listed_tab_split_with_a_new_tab_while_the_switcher_is_open_hands_its_entry_on(
+    cx: &mut TestAppContext,
+) {
+    let browser = switching(cx, "recent", "thumbnails");
+    let clock = Clock::new();
+    let outside = browser.active();
+    let listed = browser.new_tab(cx, "https://listed.example/");
+    for tab in [&listed, &outside] {
+        clock.focus(&browser, cx, tab);
+    }
+    browser.keys(cx, "ctrl-tab");
+    assert_eq!(
+        open_now(&browser).expect("the switcher opens").ids,
+        [outside.clone(), listed.clone()]
+    );
+    let fresh = browser
+        .host
+        .store()
+        .dispatch(ardia_state::Action::NewTab {
+            window: browser.window.clone(),
+            tab: ardia_state::actions::NewTab {
+                url: Some("https://fresh.example/".into()),
+                background: true,
+                ..ardia_state::actions::NewTab::default()
+            },
+        })
+        .expect("a tab")
+        .tab
+        .expect("the new tab");
+    split_of(&browser, cx, &[&listed, &fresh]);
+    assert!(open_now(&browser).is_some(), "the switcher stays open");
+    browser.act(
+        cx,
+        ardia_state::Action::CloseTabs {
+            tabs: vec![listed.clone()],
+            last_closes_window: false,
+        },
+    );
+    browser.redraw(cx);
+    let open = open_now(&browser).expect("the switcher stays open");
+    assert_eq!(
+        open.ids,
+        [outside, fresh.clone()],
+        "the new pane takes the closed pane's row"
+    );
+    assert_eq!(open.index, 1);
 }
 
 #[cfg(target_os = "macos")]
