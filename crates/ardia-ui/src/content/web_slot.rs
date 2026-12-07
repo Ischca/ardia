@@ -130,46 +130,40 @@ fn record_hole(
 }
 
 pub fn page_hole(radius: f32) -> impl IntoElement {
-    bordered_page_hole(radius, 0.0)
-}
-
-pub fn bordered_page_hole(radius: f32, border: f32) -> impl IntoElement {
     let pane = crate::window::panes::drawing_pane();
     let parts = crate::window::parts::enclosing_parts();
     canvas(
-        move |bounds, window, _| {
-            let window_id = window.window_handle().window_id();
-            let Some(measured) = OPEN_SLOTS.with_borrow(|open| open.get(&window_id).cloned())
-            else {
-                return;
-            };
-            if !has_area(bounds) {
-                return;
-            }
-            let drawn = window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
-            let inside = drawn.bounds.intersect(&drawn.content_mask.bounds);
-            if !has_area(inside) {
-                return;
-            }
-            let scale = window.scale_factor();
-            let bounds = inside.dilate(gpui::px(border_outset(
-                border,
-                crate::scale::current(),
-                window.paint_scale(),
-                scale,
-            )));
-            if let Some(frame) = covering_frame(bounds, scale) {
-                let hole = PageHole::new(
-                    frame,
-                    hole_radius(radius, crate::scale::current(), window.paint_scale(), scale),
-                );
-                record_hole(window_id, &measured, None, hole, pane, &parts);
-            }
-        },
+        move |bounds, window, _| record_drawn_hole(window, bounds, radius, pane, &parts),
         |_, (), _, _| {},
     )
     .absolute()
     .inset_0()
+}
+
+fn record_drawn_hole(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    radius: f32,
+    pane: Option<gpui::EntityId>,
+    parts: &[gpui::EntityId],
+) {
+    let window_id = window.window_handle().window_id();
+    let Some(measured) = OPEN_SLOTS.with_borrow(|open| open.get(&window_id).cloned()) else {
+        return;
+    };
+    if !has_area(bounds) {
+        return;
+    }
+    let drawn = window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
+    let bounds = drawn.bounds.intersect(&drawn.content_mask.bounds);
+    let scale = window.scale_factor();
+    if let Some(frame) = covering_frame(bounds, scale) {
+        let hole = PageHole::new(
+            frame,
+            hole_radius(radius, crate::scale::current(), window.paint_scale(), scale),
+        );
+        record_hole(window_id, &measured, None, hole, pane, parts);
+    }
 }
 
 pub fn page_hole_cover(child: AnyElement) -> AnyElement {
@@ -495,22 +489,135 @@ impl gpui::Element for PageHoleCover {
     }
 }
 
-fn has_area(bounds: Bounds<Pixels>) -> bool {
-    f32::from(bounds.size.width) > 0.0 && f32::from(bounds.size.height) > 0.0
+pub struct PageHoleShell<E> {
+    shell: E,
+    radius: f32,
+    pane: Option<gpui::EntityId>,
+    parts: Vec<gpui::EntityId>,
 }
 
-fn border_outset(points: f32, ui_scale: f32, paint_scale: f32, device_scale: f32) -> f32 {
-    let device = points * ui_scale * device_scale;
-    if !(device.is_finite() && device > 0.0 && paint_scale.is_finite() && device_scale > 0.0) {
-        return 0.0;
+pub fn page_hole_shell<E: gpui::Element + Styled>(shell: E, radius: f32) -> PageHoleShell<E> {
+    PageHoleShell {
+        shell,
+        radius,
+        pane: crate::window::panes::drawing_pane(),
+        parts: crate::window::parts::enclosing_parts(),
     }
-    let snapped = (device - 0.5).ceil().max(1.0);
-    let outset = snapped / device_scale * paint_scale;
-    if outset.is_finite() {
-        outset.max(0.0)
-    } else {
-        0.0
+}
+
+impl<E: Styled> Styled for PageHoleShell<E> {
+    fn style(&mut self) -> &mut gpui::StyleRefinement {
+        self.shell.style()
     }
+}
+
+impl<E: gpui::InteractiveElement> gpui::InteractiveElement for PageHoleShell<E> {
+    fn interactivity(&mut self) -> &mut gpui::Interactivity {
+        self.shell.interactivity()
+    }
+}
+
+impl<E: gpui::StatefulInteractiveElement> gpui::StatefulInteractiveElement for PageHoleShell<E> {}
+
+impl<E: ParentElement> ParentElement for PageHoleShell<E> {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.shell.extend(elements)
+    }
+}
+
+impl<E: gpui::Element + Styled> gpui::Element for PageHoleShell<E> {
+    type RequestLayoutState = E::RequestLayoutState;
+    type PrepaintState = E::PrepaintState;
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        self.shell.id()
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        self.shell.source_location()
+    }
+
+    fn a11y_role(&self) -> Option<gpui::accesskit::Role> {
+        self.shell.a11y_role()
+    }
+
+    fn a11y_clickable(&self) -> bool {
+        self.shell.a11y_clickable()
+    }
+
+    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
+        self.shell.write_a11y_info(node);
+    }
+
+    fn a11y_synthetic_children(
+        &mut self,
+        prepaint: &mut Self::PrepaintState,
+        builder: &mut gpui::A11ySubtreeBuilder,
+    ) {
+        self.shell.a11y_synthetic_children(prepaint, builder);
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
+        self.shell.request_layout(id, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let style = self.shell.style();
+        let scale = style.scale.unwrap_or(1.0);
+        let (scale_x, scale_y) = style.scale_xy.unwrap_or((1.0, 1.0));
+        let angle = style.rotation.unwrap_or(gpui::Radians(0.0));
+        let radius = self.radius;
+        let pane = self.pane;
+        let parts = self.parts.clone();
+        window.with_transform_xy(
+            bounds.center(),
+            scale * scale_x,
+            scale * scale_y,
+            angle,
+            |window| record_drawn_hole(window, bounds, radius, pane, &parts),
+        );
+        self.shell
+            .prepaint(id, inspector_id, bounds, request_layout, window, cx)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.shell.paint(
+            id,
+            inspector_id,
+            bounds,
+            request_layout,
+            prepaint,
+            window,
+            cx,
+        );
+    }
+}
+
+fn has_area(bounds: Bounds<Pixels>) -> bool {
+    f32::from(bounds.size.width) > 0.0 && f32::from(bounds.size.height) > 0.0
 }
 
 fn hole_radius(points: f32, ui_scale: f32, paint_scale: f32, device_scale: f32) -> f64 {
@@ -522,7 +629,9 @@ fn hole_radius(points: f32, ui_scale: f32, paint_scale: f32, device_scale: f32) 
     }
 }
 
-const DEVICE_EDGE_SLACK: f32 = 1.0 / 256.0;
+fn float_noise(device_edge: f32) -> f32 {
+    device_edge.abs().max(1.0) * 8.0 * f32::EPSILON
+}
 
 fn covering_frame(bounds: Bounds<Pixels>, scale: f32) -> Option<Rect> {
     let edges = [
@@ -534,13 +643,13 @@ fn covering_frame(bounds: Bounds<Pixels>, scale: f32) -> Option<Rect> {
     if !edges.iter().all(|edge| edge.is_finite()) || edges[2] <= edges[0] || edges[3] <= edges[1] {
         return None;
     }
-    let left = f64::from((edges[0] + DEVICE_EDGE_SLACK).floor());
-    let top = f64::from((edges[1] + DEVICE_EDGE_SLACK).floor());
+    let left = f64::from((edges[0] + float_noise(edges[0])).floor());
+    let top = f64::from((edges[1] + float_noise(edges[1])).floor());
     let frame = Rect::new(
         left,
         top,
-        f64::from((edges[2] - DEVICE_EDGE_SLACK).ceil()) - left,
-        f64::from((edges[3] - DEVICE_EDGE_SLACK).ceil()) - top,
+        f64::from((edges[2] - float_noise(edges[2])).ceil()) - left,
+        f64::from((edges[3] - float_noise(edges[3])).ceil()) - top,
     );
     (frame.is_valid() && frame.width > 0.0 && frame.height > 0.0).then_some(frame)
 }
@@ -1104,9 +1213,36 @@ mod tests {
         );
     }
 
+    #[derive(Clone, Copy)]
+    enum ProbeShell {
+        Popover,
+        AsymmetricBorder,
+    }
+
+    #[derive(Clone, Copy)]
+    struct ProbeCase {
+        shell: ProbeShell,
+        device_scale: f32,
+        origin: (f32, f32),
+        clips_itself: bool,
+        ancestor_clip: Option<(f32, f32)>,
+    }
+
+    impl ProbeCase {
+        fn popover_at(device_scale: f32) -> Self {
+            ProbeCase {
+                shell: ProbeShell::Popover,
+                device_scale,
+                origin: (100.0, 100.0),
+                clips_itself: false,
+                ancestor_clip: None,
+            }
+        }
+    }
+
     struct BorderedPanelProbe {
         host: Arc<dyn crate::UiHost>,
-        clipped: bool,
+        case: ProbeCase,
     }
 
     impl gpui::Render for BorderedPanelProbe {
@@ -1123,42 +1259,69 @@ mod tests {
                 gpui::WindowAppearance::Light,
             )
             .p;
+            let case = self.case;
+            let shell = match case.shell {
+                ProbeShell::Popover => crate::primitives::controls::glass_panel(
+                    "bordered-panel",
+                    false,
+                    10.0,
+                    &palette,
+                ),
+                ProbeShell::AsymmetricBorder => page_hole_shell(
+                    div()
+                        .id("bordered-panel")
+                        .rounded(gpui::px(10.0))
+                        .bg(gpui::rgb(0x223344))
+                        .border_color(gpui::rgb(0x556677))
+                        .border_l(gpui::px(3.0))
+                        .border_t(gpui::px(0.5))
+                        .border_r(gpui::px(1.0))
+                        .border_b(gpui::px(2.0)),
+                    10.0,
+                ),
+            };
+            let panel = shell
+                .debug_selector(|| "bordered-panel".into())
+                .absolute()
+                .left(gpui::px(case.origin.0))
+                .top(gpui::px(case.origin.1))
+                .w(gpui::px(200.0))
+                .h(gpui::px(100.0))
+                .when(case.clips_itself, |panel| panel.overflow_hidden());
+            let overlay = match case.ancestor_clip {
+                Some((width, height)) => div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .w(gpui::px(width))
+                    .h(gpui::px(height))
+                    .overflow_hidden()
+                    .child(panel)
+                    .into_any_element(),
+                None => panel.into_any_element(),
+            };
             div()
                 .size_full()
                 .relative()
                 .child(slots.measure(&TabId::new("page")))
-                .child(
-                    crate::primitives::controls::glass_panel(
-                        "bordered-panel",
-                        false,
-                        10.0,
-                        &palette,
-                    )
-                    .absolute()
-                    .left(gpui::px(100.0))
-                    .top(gpui::px(100.0))
-                    .w(gpui::px(200.0))
-                    .h(gpui::px(100.0))
-                    .when(self.clipped, |panel| panel.overflow_hidden()),
-                )
+                .child(overlay)
         }
     }
 
     fn bordered_panel_holes(
         cx: &mut gpui::TestAppContext,
-        device_scale: f32,
-        clipped: bool,
-    ) -> Vec<PageHole> {
+        case: ProbeCase,
+    ) -> (Vec<PageHole>, Bounds<Pixels>) {
         let mock = crate::mock::MockUiHost::new(Arc::new(ardia_state::BrowserStore::in_memory(
             ardia_state::BrowserState::default(),
             ardia_state::IdGen::with_launch("bordered-hole-probe"),
         )));
         mock.enable_page_slots();
         let host: Arc<dyn crate::UiHost> = mock.clone();
-        let window = cx.add_window(|_, _| BorderedPanelProbe { host, clipped });
-        let visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        let window = cx.add_window(|_, _| BorderedPanelProbe { host, case });
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
         visual.simulate_resize(gpui::size(gpui::px(800.0), gpui::px(600.0)));
-        visual.simulate_scale_factor_change(device_scale);
+        visual.simulate_scale_factor_change(case.device_scale);
         window
             .update(cx, |_, window, cx| {
                 window.refresh();
@@ -1166,54 +1329,113 @@ mod tests {
             })
             .expect("the probe is open");
         cx.run_until_parked();
-        mock.measured_page_holes()
+        let laid_out = visual
+            .debug_bounds("bordered-panel")
+            .expect("the probe panel is laid out");
+        (mock.measured_page_holes(), laid_out)
+    }
+
+    fn device_rect(left: f32, top: f32, right: f32, bottom: f32, scale: f32) -> Rect {
+        Rect::new(
+            f64::from(left * scale),
+            f64::from(top * scale),
+            f64::from((right - left) * scale),
+            f64::from((bottom - top) * scale),
+        )
     }
 
     #[gpui::test]
-    fn a_bordered_panel_cuts_the_page_under_its_border_at_every_device_scale(
+    fn a_bordered_popover_cuts_the_page_under_its_whole_border_at_every_device_scale(
         cx: &mut gpui::TestAppContext,
     ) {
-        for (device_scale, clipped) in [
-            (1.0, false),
-            (1.25, false),
-            (1.5, false),
-            (2.0, false),
-            (2.0, true),
-            (2.5, true),
-            (3.0, false),
-        ] {
-            let expected = PageHole::new(
-                Rect::new(
-                    f64::from(100.0 * device_scale),
-                    f64::from(100.0 * device_scale),
-                    f64::from(200.0 * device_scale),
-                    f64::from(100.0 * device_scale),
-                ),
-                f64::from(10.0 * device_scale),
-            );
+        for device_scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
+            for clips_itself in [false, true] {
+                let case = ProbeCase {
+                    clips_itself,
+                    ..ProbeCase::popover_at(device_scale)
+                };
+                let (holes, _) = bordered_panel_holes(cx, case);
+                assert_eq!(
+                    holes,
+                    vec![PageHole::new(
+                        device_rect(100.0, 100.0, 300.0, 200.0, device_scale),
+                        f64::from(10.0 * device_scale),
+                    )],
+                    "a popover at (100, 100, 200 × 100) paints its border out to its outer edge at {device_scale}× (clips itself: {clips_itself}), so the page window must be cut under all of it"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn an_asymmetric_border_is_cut_out_to_the_shell_outer_edge(cx: &mut gpui::TestAppContext) {
+        for device_scale in [1.0, 1.5, 2.0] {
+            let case = ProbeCase {
+                shell: ProbeShell::AsymmetricBorder,
+                ..ProbeCase::popover_at(device_scale)
+            };
+            let (holes, _) = bordered_panel_holes(cx, case);
             assert_eq!(
-                bordered_panel_holes(cx, device_scale, clipped),
-                vec![expected],
-                "a popover at (100, 100, 200 × 100) with a {POPOVER_BORDER}pt border paints that border at {device_scale}× (clipped: {clipped}), so the page window must be cut under all of it",
-                POPOVER_BORDER = crate::primitives::controls::POPOVER_BORDER,
+                holes,
+                vec![PageHole::new(
+                    device_rect(100.0, 100.0, 300.0, 200.0, device_scale),
+                    f64::from(10.0 * device_scale),
+                )],
+                "borders of 3, 0.5, 1 and 2 points all sit inside the shell's outer edge at {device_scale}×"
             );
         }
     }
 
-    #[test]
-    fn border_outsets_match_the_device_pixels_gpui_lays_the_border_out_in() {
-        assert_eq!(border_outset(0.5, 1.0, 1.0, 1.0), 1.0);
-        assert_eq!(border_outset(0.5, 1.0, 1.0, 1.5), 1.0 / 1.5);
-        assert_eq!(border_outset(0.5, 1.0, 1.0, 2.0), 0.5);
-        assert_eq!(border_outset(0.5, 1.0, 1.0, 2.5), 0.4);
-        assert_eq!(border_outset(1.5, 1.0, 1.0, 1.0), 1.0);
-        assert_eq!(border_outset(0.5, 2.0, 1.0, 2.0), 1.0);
-        assert_eq!(border_outset(0.5, 1.0, 0.5, 2.0), 0.25);
-        assert_eq!(border_outset(0.0, 1.0, 1.0, 2.0), 0.0);
-        assert_eq!(border_outset(-1.0, 1.0, 1.0, 1.0), 0.0);
-        assert_eq!(border_outset(f32::NAN, 1.0, 1.0, 1.0), 0.0);
-        assert_eq!(border_outset(0.5, f32::INFINITY, 1.0, 1.0), 0.0);
-        assert_eq!(border_outset(0.5, 1.0, 1.0, 0.0), 0.0);
+    #[gpui::test]
+    fn an_ancestor_clip_bounds_the_cut_to_what_is_drawn(cx: &mut gpui::TestAppContext) {
+        for device_scale in [1.0, 1.75, 2.0] {
+            let case = ProbeCase {
+                ancestor_clip: Some((260.0, 160.0)),
+                ..ProbeCase::popover_at(device_scale)
+            };
+            let (holes, _) = bordered_panel_holes(cx, case);
+            assert_eq!(
+                holes,
+                vec![PageHole::new(
+                    device_rect(100.0, 100.0, 260.0, 160.0, device_scale),
+                    f64::from(10.0 * device_scale),
+                )],
+                "an ancestor clipping at (260, 160) hides the rest of the popover at {device_scale}×, so the page stays uncut there"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_popover_at_a_fractional_origin_is_cut_exactly_where_it_is_laid_out(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for device_scale in [1.0, 1.25, 1.5, 1.75, 2.5] {
+            let case = ProbeCase {
+                origin: (100.3, 100.6),
+                ..ProbeCase::popover_at(device_scale)
+            };
+            let (holes, laid_out) = bordered_panel_holes(cx, case);
+            let edges = [
+                f32::from(laid_out.left()) * device_scale,
+                f32::from(laid_out.top()) * device_scale,
+                f32::from(laid_out.right()) * device_scale,
+                f32::from(laid_out.bottom()) * device_scale,
+            ]
+            .map(f32::round);
+            assert_eq!(
+                holes,
+                vec![PageHole::new(
+                    Rect::new(
+                        f64::from(edges[0]),
+                        f64::from(edges[1]),
+                        f64::from(edges[2] - edges[0]),
+                        f64::from(edges[3] - edges[1]),
+                    ),
+                    f64::from(10.0 * device_scale),
+                )],
+                "a popover laid out at {laid_out:?} at {device_scale}× covers those device pixels and no others"
+            );
+        }
     }
 
     struct DeferredCoverProbe {
