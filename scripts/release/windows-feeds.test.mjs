@@ -319,6 +319,7 @@ test("a hand-signed feed the release key didn't sign, or checked with a key that
   writeFileSync(ecKey, generateKeyPairSync("ec", { namedCurve: "P-256" }).publicKey.export({ type: "spki", format: "pem" }));
   const wrongKind = restoreFeeds(dirs, { version: "0.2.52", build: 7500, key: ecKey });
   assert.notEqual(wrongKind.status, 0);
+  assert.match(wrongKind.stderr, /the key is not an Ed25519 key/);
   assert.deepEqual(wrongKind.uploads, []);
   assert.throws(() => live(dirs, "windows-update-stable.feed"), /ENOENT/);
 });
