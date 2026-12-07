@@ -15,7 +15,6 @@
 
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_cli_tab_interceptors_fs.h"
-#include "chrome/browser/ardia/ac_cli_tab_interceptors_relocate.h"
 
 namespace ardia {
 
@@ -50,6 +49,25 @@ struct DownloadPolicy {
   DownloadPolicyMode mode = DownloadPolicyMode::kOff;
   std::string directory;
 };
+
+enum class DownloadTargetAction { kDefault, kCancel, kRedirect };
+
+struct DownloadTargetResolution {
+  DownloadTargetAction action = DownloadTargetAction::kDefault;
+  std::string directory;
+};
+
+inline DownloadTargetResolution ResolveAgentDownloadTarget(
+    const DownloadPolicy& policy) {
+  if (policy.mode == DownloadPolicyMode::kCancel) {
+    return {DownloadTargetAction::kCancel, {}};
+  }
+  if (policy.mode == DownloadPolicyMode::kRedirect &&
+      !policy.directory.empty()) {
+    return {DownloadTargetAction::kRedirect, policy.directory};
+  }
+  return {DownloadTargetAction::kDefault, {}};
+}
 
 struct PermissionPolicy {
   PermissionPolicyMode mode = PermissionPolicyMode::kOff;

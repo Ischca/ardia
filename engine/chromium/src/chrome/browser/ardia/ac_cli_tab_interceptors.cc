@@ -7,7 +7,6 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -298,7 +297,12 @@ class TabInterceptorHost
       download_notifier_.reset();
       return;
     }
-    if (download_notifier_ || !web_contents() || !web_contents()->GetBrowserContext()) return;
+    if (!web_contents() || !web_contents()->GetBrowserContext()) return;
+    if (policy_.download.mode == DownloadPolicyMode::kRedirect ||
+        policy_.download.mode == DownloadPolicyMode::kCancel) {
+      EnsureAgentDownloadDelegate(web_contents()->GetBrowserContext());
+    }
+    if (download_notifier_) return;
     if (auto* manager = web_contents()->GetBrowserContext()->GetDownloadManager()) {
       download_notifier_ =
           std::make_unique<download::AllDownloadItemNotifier>(manager, this);
@@ -402,55 +406,20 @@ class TabInterceptorHost
                           ? item->GetTargetFilePath().BaseName().AsUTF8Unsafe()
                           : item->GetSuggestedFilename();
     record.state = DownloadStateName(*item);
-    auto sticky = redirected_paths_.find(record.guid);
-    record.path = sticky != redirected_paths_.end()
-                      ? sticky->second
-                      : item->GetTargetFilePath().AsUTF8Unsafe();
+    record.path = item->GetTargetFilePath().AsUTF8Unsafe();
     record.bytes_received = item->GetReceivedBytes();
     if (item->GetLastReason() != download::DOWNLOAD_INTERRUPT_REASON_NONE) {
       record.error =
           download::DownloadInterruptReasonToString(item->GetLastReason());
     }
-    const bool should_redirect =
-        policy_.download.mode == DownloadPolicyMode::kRedirect &&
-        item->GetState() == download::DownloadItem::COMPLETE &&
-        !record.path.empty() && sticky == redirected_paths_.end() &&
-        !redirect_in_flight_.contains(record.guid);
-    if (should_redirect) {
-      redirect_in_flight_.insert(record.guid);
-      base::ThreadPool::PostTaskAndReplyWithResult(
-          FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-          base::BindOnce(&RelocateDownloadFileNoOverwrite,
-                         item->GetTargetFilePath().AsUTF8Unsafe(),
-                         policy_.download.directory, record.filename),
-          base::BindOnce(&TabInterceptorHost::OnDownloadRedirected,
-                         weak_factory_.GetWeakPtr(), record.guid));
-    }
     for (CapturedDownload& existing : downloads_) {
       if (existing.guid == record.guid) {
-        if (!existing.error.empty() && record.error.empty()) record.error = existing.error;
         existing = std::move(record);
         return;
       }
     }
     if (downloads_.size() >= kMaxCapturedDownloads) downloads_.pop_front();
     downloads_.push_back(std::move(record));
-  }
-
-  void OnDownloadRedirected(std::string guid, DownloadRelocateResult result) {
-    redirect_in_flight_.erase(guid);
-    if (result.ok) redirected_paths_[guid] = result.final_path;
-    for (CapturedDownload& existing : downloads_) {
-      if (existing.guid == guid) {
-        if (result.ok) {
-          existing.path = result.final_path;
-          existing.error.clear();
-        } else {
-          existing.error = result.error;
-        }
-        return;
-      }
-    }
   }
 
   TabInterceptorPolicy policy_;
@@ -461,8 +430,6 @@ class TabInterceptorHost
   std::deque<CapturedDialog> dialogs_;
   std::map<int64_t, PendingDialog> pending_;
   std::deque<CapturedDownload> downloads_;
-  std::map<std::string, std::string> redirected_paths_;
-  std::set<std::string> redirect_in_flight_;
   std::unique_ptr<download::AllDownloadItemNotifier> download_notifier_;
   base::WeakPtrFactory<TabInterceptorHost> weak_factory_{this};
   WEB_CONTENTS_USER_DATA_KEY_DECL();
@@ -512,6 +479,13 @@ void InstallCliTabInterceptors() {
 
 void EnsureOwnedTabInterceptors(content::WebContents* contents) {
   TabInterceptorHost::MaybeFor(contents);
+}
+
+DownloadTargetResolution ResolveTabDownloadTarget(
+    content::WebContents* contents) {
+  TabInterceptorHost* host = TabInterceptorHost::MaybeFor(contents);
+  return host ? ResolveAgentDownloadTarget(host->policy().download)
+              : DownloadTargetResolution();
 }
 
 std::optional<bool> EvaluateAgentPermissionDecision(

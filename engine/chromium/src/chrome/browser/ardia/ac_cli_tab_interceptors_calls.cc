@@ -10,10 +10,13 @@
 #include <variant>
 #include <vector>
 
+#include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
+#include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/supports_user_data.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
@@ -23,13 +26,24 @@
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/select_file_policy/chrome_select_file_policy.h"
+#include "components/download/public/common/download_danger_type.h"
+#include "components/download/public/common/download_interrupt_reasons.h"
+#include "components/download/public/common/download_item.h"
+#include "components/download/public/common/download_item_rename_handler.h"
+#include "components/download/public/common/download_path_reservation_tracker.h"
+#include "components/download/public/common/download_target_info.h"
 #include "components/enterprise/buildflags/buildflags.h"
 #include "components/permissions/permission_prompt.h"
 #include "components/permissions/permission_request.h"
 #include "components/permissions/permission_util.h"
 #include "components/permissions/request_type.h"
+#include "content/public/browser/browser_context.h"
+#include "content/public/browser/download_item_utils.h"
+#include "content/public/browser/download_manager.h"
+#include "content/public/browser/download_manager_delegate.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "net/base/filename_util.h"
 #include "url/origin.h"
 
 #if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
@@ -148,6 +162,220 @@ std::string ValidateInterceptorPathsOnPool(
   return std::string();
 }
 
+const char kAgentDownloadDelegateKey[] = "ardia_agent_download_delegate";
+
+class AgentDownloadManagerDelegate : public base::SupportsUserData::Data,
+                                     public content::DownloadManagerDelegate {
+ public:
+  static void Install(content::BrowserContext* context) {
+    if (!context || context->GetUserData(kAgentDownloadDelegateKey)) return;
+    content::DownloadManager* manager = context->GetDownloadManager();
+    if (!manager) return;
+    context->SetUserData(
+        kAgentDownloadDelegateKey,
+        base::WrapUnique(new AgentDownloadManagerDelegate(manager)));
+  }
+
+  ~AgentDownloadManagerDelegate() override = default;
+
+  void Shutdown() override {
+    if (original_delegate_) original_delegate_.ExtractAsDangling()->Shutdown();
+    download_manager_ = nullptr;
+  }
+  void OnDownloadCanceledAtShutdown(download::DownloadItem* d) override {
+    if (original_delegate_) original_delegate_->OnDownloadCanceledAtShutdown(d);
+  }
+  void GetNextId(content::DownloadIdCallback cb) override {
+    if (original_delegate_) original_delegate_->GetNextId(std::move(cb));
+    else content::DownloadManagerDelegate::GetNextId(std::move(cb));
+  }
+  bool DetermineDownloadTarget(download::DownloadItem* item,
+                               download::DownloadTargetCallback* cb) override {
+    content::WebContents* contents =
+        item ? content::DownloadItemUtils::GetWebContents(item) : nullptr;
+    const DownloadTargetResolution decision = ResolveTabDownloadTarget(contents);
+    if (decision.action == DownloadTargetAction::kDefault) {
+      return original_delegate_ &&
+             original_delegate_->DetermineDownloadTarget(item, cb);
+    }
+    if (decision.action == DownloadTargetAction::kCancel) {
+      download::DownloadTargetInfo info;
+      info.interrupt_reason = download::DOWNLOAD_INTERRUPT_REASON_USER_CANCELED;
+      std::move(*cb).Run(std::move(info));
+      return true;
+    }
+    const base::FilePath dir = base::FilePath::FromUTF8Unsafe(decision.directory);
+    const base::FilePath name = net::GenerateFileName(
+        item->GetURL(), item->GetContentDisposition(), std::string(),
+        item->GetSuggestedFilename(), item->GetMimeType(), "download");
+    download::DownloadPathReservationTracker::GetReservedPath(
+        item, dir.Append(name), base::FilePath(), base::FilePath(), false,
+        download::DownloadPathReservationTracker::UNIQUIFY,
+        base::BindOnce(&AgentDownloadManagerDelegate::OnPathReserved,
+                       weak_factory_.GetWeakPtr(), std::move(*cb)),
+        dir);
+    return true;
+  }
+  bool ShouldAutomaticallyOpenFile(const GURL& u, const base::FilePath& p) override {
+    return original_delegate_ && original_delegate_->ShouldAutomaticallyOpenFile(u, p);
+  }
+  bool ShouldAutomaticallyOpenFileByPolicy(const GURL& u, const base::FilePath& p) override {
+    return original_delegate_ &&
+           original_delegate_->ShouldAutomaticallyOpenFileByPolicy(u, p);
+  }
+  bool ShouldCompleteDownload(download::DownloadItem* item,
+                              base::OnceClosure cb) override {
+    return !original_delegate_ ||
+           original_delegate_->ShouldCompleteDownload(item, std::move(cb));
+  }
+  bool ShouldOpenDownload(download::DownloadItem* item,
+                          content::DownloadOpenDelayedCallback cb) override {
+    content::WebContents* contents =
+        item ? content::DownloadItemUtils::GetWebContents(item) : nullptr;
+    if (ResolveTabDownloadTarget(contents).action != DownloadTargetAction::kDefault) {
+      return true;
+    }
+    return !original_delegate_ ||
+           original_delegate_->ShouldOpenDownload(item, std::move(cb));
+  }
+  bool ShouldObfuscateDownload(download::DownloadItem* item) override {
+    return original_delegate_ && original_delegate_->ShouldObfuscateDownload(item);
+  }
+  bool InterceptDownloadIfApplicable(const GURL& url,
+                                     const std::string& ua,
+                                     const std::string& disp,
+                                     const std::string& mime,
+                                     const std::string& origin,
+                                     int64_t len,
+                                     bool transient,
+                                     bool content_init,
+                                     content::WebContents* wc) override {
+    return original_delegate_ &&
+           original_delegate_->InterceptDownloadIfApplicable(
+               url, ua, disp, mime, origin, len, transient, content_init, wc);
+  }
+  void GetSaveDir(content::BrowserContext* ctx,
+                  base::FilePath* web_dir,
+                  base::FilePath* dl_dir) override {
+    if (original_delegate_) original_delegate_->GetSaveDir(ctx, web_dir, dl_dir);
+  }
+  void ChooseSavePath(content::WebContents* wc,
+                      const base::FilePath& path,
+                      const base::FilePath::StringType& ext,
+                      bool complete,
+                      content::SavePackagePathPickedCallback cb) override {
+    if (original_delegate_) {
+      original_delegate_->ChooseSavePath(wc, path, ext, complete, std::move(cb));
+    }
+  }
+  void SanitizeSavePackageResourceName(base::FilePath* name,
+                                       const GURL& url) override {
+    if (original_delegate_) {
+      original_delegate_->SanitizeSavePackageResourceName(name, url);
+    }
+  }
+  void SanitizeDownloadParameters(download::DownloadUrlParameters* p) override {
+    if (original_delegate_) original_delegate_->SanitizeDownloadParameters(p);
+  }
+  void OpenDownload(download::DownloadItem* d) override {
+    if (original_delegate_) original_delegate_->OpenDownload(d);
+  }
+  void ShowDownloadInShell(download::DownloadItem* d) override {
+    if (original_delegate_) original_delegate_->ShowDownloadInShell(d);
+  }
+  std::string ApplicationClientIdForFileScanning() override {
+    return original_delegate_
+               ? original_delegate_->ApplicationClientIdForFileScanning()
+               : std::string();
+  }
+  void CheckDownloadAllowed(const content::WebContents::Getter& getter,
+                            const GURL& url,
+                            const std::string& method,
+                            std::optional<url::Origin> initiator,
+                            bool cross_origin,
+                            bool content_init,
+                            const std::string& mime,
+                            std::optional<ui::PageTransition> transition,
+                            content::CheckDownloadAllowedCallback cb) override {
+    if (original_delegate_) {
+      original_delegate_->CheckDownloadAllowed(
+          getter, url, method, std::move(initiator), cross_origin, content_init,
+          mime, transition, std::move(cb));
+    } else {
+      content::DownloadManagerDelegate::CheckDownloadAllowed(
+          getter, url, method, std::move(initiator), cross_origin, content_init,
+          mime, transition, std::move(cb));
+    }
+  }
+  download::QuarantineConnectionCallback GetQuarantineConnectionCallback() override {
+    return original_delegate_
+               ? original_delegate_->GetQuarantineConnectionCallback()
+               : content::DownloadManagerDelegate::GetQuarantineConnectionCallback();
+  }
+  std::unique_ptr<download::DownloadItemRenameHandler>
+  GetRenameHandlerForDownload(download::DownloadItem* item) override {
+    return original_delegate_
+               ? original_delegate_->GetRenameHandlerForDownload(item)
+               : nullptr;
+  }
+  download::DownloadItem* GetDownloadByGuid(const std::string& guid) override {
+    return download_manager_ ? download_manager_->GetDownloadByGuid(guid)
+                             : nullptr;
+  }
+  void CheckSavePackageAllowed(
+      download::DownloadItem* item,
+      base::flat_map<base::FilePath, base::FilePath> files,
+      content::SavePackageAllowedCallback cb) override {
+    if (original_delegate_) {
+      original_delegate_->CheckSavePackageAllowed(item, std::move(files),
+                                                  std::move(cb));
+    } else {
+      content::DownloadManagerDelegate::CheckSavePackageAllowed(
+          item, std::move(files), std::move(cb));
+    }
+  }
+  void AttachExtraInfo(download::DownloadItem* item) override {
+    if (original_delegate_) original_delegate_->AttachExtraInfo(item);
+  }
+  bool SupportsHistoryLoading() override {
+    return original_delegate_ && original_delegate_->SupportsHistoryLoading();
+  }
+
+ private:
+  explicit AgentDownloadManagerDelegate(content::DownloadManager* manager)
+      : download_manager_(manager),
+        original_delegate_(manager->GetDelegate()) {
+    download_manager_->SetDelegate(this);
+  }
+
+  void OnPathReserved(download::DownloadTargetCallback callback,
+                      download::PathValidationResult result,
+                      const base::FilePath& target_path) {
+    download::DownloadTargetInfo info;
+    if (!download::IsPathValidationSuccessful(result) || target_path.empty()) {
+      info.interrupt_reason =
+          download::DOWNLOAD_INTERRUPT_REASON_FILE_ACCESS_DENIED;
+    } else {
+      info.target_path = target_path;
+      info.intermediate_path =
+          target_path.AddExtension(FILE_PATH_LITERAL(".crdownload"));
+      info.display_name = target_path.BaseName();
+      info.target_disposition =
+          download::DownloadItem::TARGET_DISPOSITION_OVERWRITE;
+      info.danger_type = download::DOWNLOAD_DANGER_TYPE_NOT_DANGEROUS;
+    }
+    std::move(callback).Run(std::move(info));
+  }
+
+  raw_ptr<content::DownloadManager> download_manager_;
+  raw_ptr<content::DownloadManagerDelegate> original_delegate_;
+  base::WeakPtrFactory<AgentDownloadManagerDelegate> weak_factory_{this};
+};
+
+}
+
+void EnsureAgentDownloadDelegate(content::BrowserContext* browser_context) {
+  AgentDownloadManagerDelegate::Install(browser_context);
 }
 
 std::unique_ptr<permissions::PermissionPrompt> MaybeCreateAgentPermissionPrompt(
@@ -277,7 +505,7 @@ AC_ARGS_CALL(ac_cli_set_interceptors) {
     if (!result.has_value()) {
       return out.Error(result.error());
     }
-    return out.Ok(std::move(*result));
+    return out.Send(std::move(*result));
   }
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
@@ -305,7 +533,7 @@ AC_ARGS_CALL(ac_cli_set_interceptors) {
             if (!result.has_value()) {
               return reply.Error(result.error());
             }
-            reply.Ok(std::move(*result));
+            reply.Send(std::move(*result));
           },
           contents->GetWeakPtr(), call.args().Clone(), request_seq,
           std::move(out)));
@@ -323,7 +551,7 @@ AC_ARGS_CALL(ac_cli_get_interceptors) {
   if (!result.has_value()) {
     return out.Error(result.error());
   }
-  out.Ok(std::move(*result));
+  out.Send(std::move(*result));
 }
 
 AC_ARGS_CALL(ac_cli_answer_dialog) {
@@ -344,5 +572,5 @@ AC_ARGS_CALL(ac_cli_answer_dialog) {
   if (!result.has_value()) {
     return out.Error(result.error());
   }
-  out.Ok(std::move(*result));
+  out.Send(std::move(*result));
 }

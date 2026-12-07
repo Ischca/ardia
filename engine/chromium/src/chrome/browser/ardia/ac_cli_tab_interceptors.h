@@ -15,6 +15,7 @@
 #include "components/permissions/permission_prompt.h"
 
 namespace content {
+class BrowserContext;
 class RenderFrameHost;
 class WebContents;
 }
@@ -61,6 +62,12 @@ base::expected<base::DictValue, std::string> CommitTabInterceptors(
     uint64_t expected_seq);
 
 struct ArmedFileChooserBinding;
+struct DownloadTargetResolution;
+
+void EnsureAgentDownloadDelegate(content::BrowserContext* browser_context);
+
+DownloadTargetResolution ResolveTabDownloadTarget(
+    content::WebContents* contents);
 
 bool CanOpenSelectFileForContents(content::WebContents* contents);
 
