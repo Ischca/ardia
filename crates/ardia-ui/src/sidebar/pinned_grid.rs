@@ -272,7 +272,7 @@ fn status(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
     let (box_w, box_h) = row_look::TILE_STATUS_BOX;
     let (inset_x, inset_y) = row_look::TILE_STATUS_INSET;
     let mute = ardia_state::mute::mute_state(c.state, tab);
-    let playing = badges_on && (tab.live.audible || mute.is_some());
+    let playing = tab.live.audible || mute.is_some();
     let pip_open = badges_on && c.host.media_pip_open(&tab.id);
     let pip_frame = crate::sidebar::tab_badge_motion::pip(c.window.id.as_str(), &tab.id, pip_open);
     let speaker_frame = crate::sidebar::tab_badge_motion::speaker(
