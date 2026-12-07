@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde_json::{Value, json};
 use tungstenite::Message;
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -21,6 +21,7 @@ pub const MAX_TOPIC_BYTES: usize = 128;
 pub const AUTH_WINDOW: Duration = Duration::from_secs(3);
 pub const READ_WAIT: Duration = Duration::from_millis(40);
 pub const ACCEPT_WAIT: Duration = Duration::from_millis(100);
+pub const EVICT_WAIT: Duration = Duration::from_millis(400);
 pub const CLOSE_BUDGET: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -106,7 +107,8 @@ struct Shared {
     port: u16,
     closed: AtomicBool,
     next: AtomicU64,
-    handshakes: AtomicUsize,
+    handshakes: Mutex<usize>,
+    handshake_freed: Condvar,
     clients: Mutex<BTreeMap<u64, Client>>,
     waiting: Mutex<BTreeMap<u64, (Instant, TcpStream)>>,
     events: Events,
@@ -116,27 +118,40 @@ struct HandshakeSlot(Arc<Shared>);
 
 impl HandshakeSlot {
     fn acquire(shared: &Arc<Shared>) -> Option<Self> {
-        let mut current = shared.handshakes.load(Ordering::Acquire);
-        loop {
-            if current >= MAX_WAITING {
+        let mut count = shared.handshakes.lock();
+        if *count < MAX_WAITING {
+            *count += 1;
+            return Some(Self(Arc::clone(shared)));
+        }
+        drop(count);
+        {
+            let mut waiting = shared.waiting.lock();
+            evict_oldest(&mut waiting);
+        }
+        let deadline = Instant::now() + EVICT_WAIT;
+        let mut count = shared.handshakes.lock();
+        while *count >= MAX_WAITING {
+            if shared.closed.load(Ordering::Acquire) {
                 return None;
             }
-            match shared.handshakes.compare_exchange_weak(
-                current,
-                current + 1,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return Some(Self(Arc::clone(shared))),
-                Err(seen) => current = seen,
+            if shared
+                .handshake_freed
+                .wait_until(&mut count, deadline)
+                .timed_out()
+            {
+                return None;
             }
         }
+        *count += 1;
+        Some(Self(Arc::clone(shared)))
     }
 }
 
 impl Drop for HandshakeSlot {
     fn drop(&mut self) {
-        self.0.handshakes.fetch_sub(1, Ordering::AcqRel);
+        let mut count = self.0.handshakes.lock();
+        *count = count.saturating_sub(1);
+        self.0.handshake_freed.notify_one();
     }
 }
 
@@ -158,7 +173,8 @@ impl Bridge {
             port,
             closed: AtomicBool::new(false),
             next: AtomicU64::new(1),
-            handshakes: AtomicUsize::new(0),
+            handshakes: Mutex::new(0),
+            handshake_freed: Condvar::new(),
             clients: Mutex::new(BTreeMap::new()),
             waiting: Mutex::new(BTreeMap::new()),
             events,
@@ -283,6 +299,7 @@ impl Bridge {
         for (_, stream) in waiting.values() {
             let _ = stream.shutdown(Shutdown::Both);
         }
+        self.shared.handshake_freed.notify_all();
         self.wait_idle()
     }
 
@@ -349,10 +366,6 @@ fn accept_all(listener: &TcpListener, shared: &Arc<Shared>) {
             continue;
         }
         let Some(slot) = HandshakeSlot::acquire(shared) else {
-            let mut waiting = shared.waiting.lock();
-            if waiting.len() >= MAX_WAITING {
-                evict_oldest(&mut waiting);
-            }
             refuse(
                 &stream,
                 "the bridge already has its most pending handshakes",
