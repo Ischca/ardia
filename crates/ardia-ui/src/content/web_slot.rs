@@ -168,26 +168,65 @@ fn record_drawn_hole(
 }
 
 fn clipped_hole(whole: Rect, visible: Rect, radius: f64) -> Vec<PageHole> {
-    let mut pieces = vec![PageHole::new(visible, radius)];
-    if radius <= 0.0 {
-        return pieces;
+    if radius <= 0.0 || visible == whole {
+        return vec![PageHole::new(visible, radius)];
     }
-    let reach = radius.ceil();
-    let (left, top) = (visible.x, visible.y);
-    let (right, bottom) = (visible.x + visible.width, visible.y + visible.height);
-    let square = |x0: f64, y0: f64, x1: f64, y1: f64| {
-        (x1 > x0 && y1 > y0).then(|| PageHole::new(Rect::new(x0, y0, x1 - x0, y1 - y0), 0.0))
+    let edges = |rect: Rect| {
+        (
+            rect.x as i64,
+            rect.y as i64,
+            (rect.x + rect.width) as i64,
+            (rect.y + rect.height) as i64,
+        )
     };
-    let clipped_edges = [
-        (left > whole.x).then(|| square(left, top, (left + reach).min(right), bottom)),
-        (top > whole.y).then(|| square(left, top, right, (top + reach).min(bottom))),
-        (right < whole.x + whole.width)
-            .then(|| square((right - reach).max(left), top, right, bottom)),
-        (bottom < whole.y + whole.height)
-            .then(|| square(left, (bottom - reach).max(top), right, bottom)),
-    ];
-    pieces.extend(clipped_edges.into_iter().flatten().flatten());
-    pieces
+    let (left, top, right, bottom) = edges(whole);
+    let (shown_left, shown_top, shown_right, shown_bottom) = edges(visible);
+    let corner = (radius.round() as i64).min((right - left).min(bottom - top) / 2);
+    let mut spans: Vec<(i64, i64, i64, i64)> = Vec::new();
+    let mut span = |row_top: i64, row_bottom: i64, inset: i64| {
+        let (x0, x1) = (
+            (left + inset).max(shown_left),
+            (right - inset).min(shown_right),
+        );
+        let (y0, y1) = (row_top.max(shown_top), row_bottom.min(shown_bottom));
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        match spans.last_mut() {
+            Some(last) if last.0 == x0 && last.2 == x1 && last.3 == y0 => last.3 = y1,
+            _ => spans.push((x0, y0, x1, y1)),
+        }
+    };
+    for row in 0..corner {
+        span(top + row, top + row + 1, region_row_inset(corner, row));
+    }
+    span(top + corner, bottom - corner, 0);
+    for row in (0..corner).rev() {
+        span(
+            bottom - row - 1,
+            bottom - row,
+            region_row_inset(corner, row),
+        );
+    }
+    spans
+        .into_iter()
+        .map(|(x0, y0, x1, y1)| {
+            PageHole::new(
+                Rect::new(x0 as f64, y0 as f64, (x1 - x0) as f64, (y1 - y0) as f64),
+                0.0,
+            )
+        })
+        .collect()
+}
+
+fn region_row_inset(corner: i64, row: i64) -> i64 {
+    if corner <= 0 || row < 0 || row >= corner {
+        return 0;
+    }
+    let reach_of = corner as f64;
+    let rise = reach_of - (row as f64 + 0.5);
+    let reach = (reach_of * reach_of - rise * rise).max(0.0).sqrt();
+    ((reach_of - reach - 0.5).ceil() as i64).clamp(0, corner)
 }
 
 pub fn page_hole_cover(child: AnyElement) -> AnyElement {
@@ -1410,16 +1449,6 @@ mod tests {
         }
     }
 
-    fn engine_row_inset(radius: i64, row: i64) -> i64 {
-        if radius <= 0 || row < 0 || row >= radius {
-            return 0;
-        }
-        let r = radius as f64;
-        let rise = r - (row as f64 + 0.5);
-        let reach = (r * r - rise * rise).max(0.0).sqrt();
-        ((r - reach - 0.5).ceil() as i64).clamp(0, radius)
-    }
-
     fn engine_cuts(holes: &[PageHole], x: i64, y: i64) -> bool {
         holes.iter().any(|hole| {
             let (left, top) = (hole.frame.x as i64, hole.frame.y as i64);
@@ -1432,49 +1461,87 @@ mod tests {
             }
             let corner = (hole.radius.round() as i64).min((right - left).min(bottom - top) / 2);
             let row = (y - top).min(bottom - 1 - y);
-            let inset = engine_row_inset(corner, row);
+            let inset = region_row_inset(corner, row);
             x >= left + inset && x < right - inset
         })
     }
 
+    fn cut_exactly_where_the_clipped_shell_shows(whole: Rect, visible: Rect, radius: f64) {
+        let holes = clipped_hole(whole, visible, radius);
+        let unclipped = [PageHole::new(whole, radius)];
+        let (left, top) = (whole.x as i64 - 2, whole.y as i64 - 2);
+        let (right, bottom) = (
+            (whole.x + whole.width) as i64 + 2,
+            (whole.y + whole.height) as i64 + 2,
+        );
+        for y in top..bottom {
+            for x in left..right {
+                let shown = (x as f64) >= visible.x
+                    && (x as f64) < visible.x + visible.width
+                    && (y as f64) >= visible.y
+                    && (y as f64) < visible.y + visible.height
+                    && engine_cuts(&unclipped, x, y);
+                assert_eq!(
+                    engine_cuts(&holes, x, y),
+                    shown,
+                    "pixel ({x}, {y}) of a {whole:?} shell rounded {radius} and clipped to {visible:?}: {holes:?}"
+                );
+            }
+        }
+    }
+
     #[test]
-    fn a_clipped_hole_keeps_its_unclipped_corners_round_and_squares_the_clipped_ones() {
+    fn a_clipped_hole_cuts_exactly_the_rounded_shell_inside_the_clip() {
         let whole = Rect::new(0.0, 0.0, 300.0, 200.0);
-        let visible = Rect::new(0.0, 0.0, 260.0, 160.0);
-        let holes = clipped_hole(whole, visible, 12.0);
+        for visible in [
+            Rect::new(0.0, 0.0, 260.0, 160.0),
+            Rect::new(0.0, 0.0, 8.0, 160.0),
+            Rect::new(0.0, 0.0, 260.0, 8.0),
+            Rect::new(0.0, 0.0, 299.0, 200.0),
+            Rect::new(0.0, 0.0, 300.0, 199.0),
+            Rect::new(1.0, 1.0, 298.0, 198.0),
+            Rect::new(40.0, 0.0, 260.0, 200.0),
+            Rect::new(0.0, 30.0, 300.0, 170.0),
+            Rect::new(5.0, 5.0, 3.0, 3.0),
+        ] {
+            cut_exactly_where_the_clipped_shell_shows(whole, visible, 12.0);
+            cut_exactly_where_the_clipped_shell_shows(whole, visible, 17.5);
+        }
+        let holes = clipped_hole(whole, Rect::new(0.0, 0.0, 260.0, 160.0), 12.0);
         assert!(
             engine_cuts(&holes, 259, 159),
-            "the corner the clip made is square"
-        );
-        assert!(
-            engine_cuts(&holes, 259, 0),
-            "a corner on one clipped edge is square"
-        );
-        assert!(
-            engine_cuts(&holes, 0, 159),
-            "a corner on one clipped edge is square"
+            "the corner the clip made is cut"
         );
         assert!(
             !engine_cuts(&holes, 0, 0),
             "the shell's own corner stays round"
         );
+        assert!(!engine_cuts(&holes, 260, 159) && !engine_cuts(&holes, 259, 160));
+        let narrow = clipped_hole(whole, Rect::new(0.0, 0.0, 8.0, 160.0), 12.0);
         assert!(
-            !engine_cuts(&holes, 260, 159),
-            "nothing past the clip is cut"
+            !engine_cuts(&narrow, 0, 0),
+            "a narrow right clip keeps the left corner round"
         );
+        let flat = clipped_hole(whole, Rect::new(0.0, 0.0, 260.0, 8.0), 12.0);
         assert!(
-            !engine_cuts(&holes, 259, 160),
-            "nothing past the clip is cut"
+            !engine_cuts(&flat, 0, 0),
+            "a flat bottom clip keeps the top corner round"
         );
+        let nicked = clipped_hole(whole, Rect::new(0.0, 0.0, 299.0, 200.0), 12.0);
+        assert!(
+            !engine_cuts(&nicked, 298, 0),
+            "a clip one pixel into a round corner leaves the page outside that corner"
+        );
+        assert!(engine_cuts(&nicked, 298, 100) && engine_cuts(&nicked, 150, 0));
         assert_eq!(
             clipped_hole(whole, whole, 12.0),
             vec![PageHole::new(whole, 12.0)],
             "an unclipped shell is one rounded hole"
         );
         assert_eq!(
-            clipped_hole(whole, visible, 0.0),
-            vec![PageHole::new(visible, 0.0)],
-            "a square shell needs no squared corners"
+            clipped_hole(whole, Rect::new(0.0, 0.0, 260.0, 160.0), 0.0),
+            vec![PageHole::new(Rect::new(0.0, 0.0, 260.0, 160.0), 0.0)],
+            "a square shell is one square hole"
         );
     }
 
