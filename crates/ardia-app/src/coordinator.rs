@@ -60,6 +60,7 @@ pub struct CoordinatorConfig {
     pub release_notes_launch: Option<ardia_state::ntp_extras::InspectedReleaseNotes>,
     pub release_notes_page: Option<String>,
     pub app_version: Option<String>,
+    pub safe_mode: bool,
 }
 
 impl Default for CoordinatorConfig {
@@ -80,6 +81,7 @@ impl Default for CoordinatorConfig {
             release_notes_launch: None,
             release_notes_page: None,
             app_version: None,
+            safe_mode: false,
         }
     }
 }
@@ -1072,7 +1074,8 @@ impl AppCoordinator {
         if let Some(previous) = previous {
             previous.shutdown();
         }
-        crate::plugins::v3::start_in_background(&manager);
+        let safe_mode = crate::plugins::v3::launch_safe_mode(self, &manager, data_dir);
+        crate::plugins::v3::start_in_background(&manager, safe_mode);
     }
 
     pub fn plugins_v3(&self) -> Option<Arc<crate::plugins::v3::Manager>> {
@@ -3191,35 +3194,6 @@ impl AppCoordinator {
         Some(held)
     }
 
-    pub(crate) fn start_held_update_unless_engine_reports_cancel(&self, attempt: u64) -> bool {
-        let held_for_this_quit = self
-            .bridge
-            .lock()
-            .windows_installer
-            .as_ref()
-            .is_some_and(|(held_for, _)| *held_for == attempt);
-        if !held_for_this_quit
-            || self
-                .engine()
-                .is_some_and(|engine| engine.reports_quit_cancelled())
-        {
-            return false;
-        }
-        let held = self
-            .bridge
-            .lock()
-            .windows_installer
-            .take_if(|(held_for, _)| *held_for == attempt);
-        let Some((_, held)) = held else {
-            return false;
-        };
-        log::info!(
-            "[updater] this engine doesn't report a cancelled quit, so the installer starts now and gives up by itself if Ardia stays open"
-        );
-        crate::windows_updates::start_held(held).ok();
-        true
-    }
-
     #[cfg(any(windows, test))]
     pub(crate) fn show_update_notice(&self, message: String) -> bool {
         let state = self.store().snapshot();
@@ -3492,7 +3466,6 @@ impl AppCoordinator {
         };
         if !attempt.from_system {
             self.mark_quit_handed(attempt.id);
-            self.start_held_update_unless_engine_reports_cancel(attempt.id);
             let ended = self.system_quit.lock().committed_by_app();
             if ended.app != Some(attempt.id) {
                 self.engine_quit_ended(ended.app);
@@ -4028,6 +4001,17 @@ pub struct ClosingPages {
 impl ClosingPages {
     pub fn all(&self) -> Vec<TabId> {
         self.removed.iter().chain(&self.unloaded).cloned().collect()
+    }
+}
+
+fn plugin_route<'a>(
+    v3: Option<&'a Arc<crate::plugins::v3::Manager>>,
+    legacy: Option<&'a crate::plugins::PluginService>,
+) -> crate::plugins::v3::settings_route::Route<'a> {
+    crate::plugins::v3::settings_route::Route {
+        v3,
+        legacy: legacy
+            .map(|service| service as &dyn crate::plugins::v3::settings_route::LegacyPlugins),
     }
 }
 
@@ -5281,10 +5265,27 @@ impl UiHost for AppCoordinator {
     }
 
     fn turn_plugin_off(&self, name: String) {
-        if let Some(service) = self.plugins.lock().clone() {
-            service.turn_plugin_off(&name);
-        }
+        let (v3, legacy) = (self.plugins_v3(), self.plugin_service());
+        plugin_route(v3.as_ref(), legacy.as_deref()).turn_off(&name);
         self.signal.emit(ardia_ui::host_data::HostTopics::PLUGINS);
+    }
+
+    fn turn_plugin_on(&self, name: String) {
+        let (v3, legacy) = (self.plugins_v3(), self.plugin_service());
+        plugin_route(v3.as_ref(), legacy.as_deref()).turn_on(&name);
+        self.signal.emit(ardia_ui::host_data::HostTopics::PLUGINS);
+    }
+
+    fn plugin_programs(&self) -> Vec<ardia_ui::plugins::model::PluginPrograms> {
+        let (v3, legacy) = (self.plugins_v3(), self.plugin_service());
+        plugin_route(v3.as_ref(), legacy.as_deref()).plugin_programs()
+    }
+
+    fn relink_programs(&self, plugin: &str) -> Result<(), String> {
+        let (v3, legacy) = (self.plugins_v3(), self.plugin_service());
+        let outcome = plugin_route(v3.as_ref(), legacy.as_deref()).relink_programs(plugin);
+        self.signal.emit(ardia_ui::host_data::HostTopics::PLUGINS);
+        outcome
     }
 
     fn download_settings(&self, profile: &ProfileId) -> Option<ardia_ui::DownloadSettings> {
@@ -6063,7 +6064,27 @@ impl UiHost for AppCoordinator {
     }
 
     fn plugin_detail(&self, name: &str) -> Option<ardia_ui::host::PluginDetail> {
-        self.plugins.lock().clone()?.settings_detail(name)
+        let (v3, legacy) = (self.plugins_v3(), self.plugin_service());
+        plugin_route(v3.as_ref(), legacy.as_deref()).detail(name)
+    }
+
+    fn plugin_removal_identity(
+        &self,
+        name: &str,
+    ) -> Option<ardia_ui::plugins::model::RemovalIdentity> {
+        let (v3, legacy) = (self.plugins_v3(), self.plugin_service());
+        plugin_route(v3.as_ref(), legacy.as_deref()).removal_identity(name)
+    }
+
+    fn remove_confirmed_plugin(
+        &self,
+        name: &str,
+        confirmed: &ardia_ui::plugins::model::RemovalIdentity,
+    ) -> ardia_ui::plugins::model::PluginRemoval {
+        let (v3, legacy) = (self.plugins_v3(), self.plugin_service());
+        let removal = plugin_route(v3.as_ref(), legacy.as_deref()).remove(name, confirmed);
+        self.signal.emit(ardia_ui::host_data::HostTopics::PLUGINS);
+        removal
     }
 
     fn plugin_command(&self, name: &str, command: ardia_ui::host::PluginCommand) {
@@ -6073,7 +6094,10 @@ impl UiHost for AppCoordinator {
         match command {
             ardia_ui::host::PluginCommand::Restart => service.restart_plugin(name),
             ardia_ui::host::PluginCommand::Remove => {
-                if service.remove_plugin(name) {
+                let removed = self
+                    .plugin_removal_identity(name)
+                    .is_some_and(|identity| self.remove_confirmed_plugin(name, &identity).removed);
+                if removed {
                     ardia_telemetry::counts::count("plugin_removals");
                 }
             }
@@ -6086,19 +6110,35 @@ impl UiHost for AppCoordinator {
     }
 
     fn official_plugins(&self) -> Option<Vec<ardia_ui::host::OfficialPlugin>> {
-        self.plugin_service()
-            .map(|service| service.official_plugins())
+        let mut shown = self
+            .plugin_service()
+            .map(|service| service.official_plugins())?;
+        if let Some(manager) = self.plugins_v3() {
+            manager.show_officials(&mut shown);
+        }
+        Some(shown)
     }
 
     fn install_official_plugin(
         &self,
         name: String,
     ) -> Option<futures::channel::oneshot::Receiver<Result<(), String>>> {
+        if let Some(manager) = self
+            .plugins_v3()
+            .filter(|manager| manager.serves_official(&name))
+        {
+            return Some(crate::plugins::v3::deliver_official_in_background(
+                &manager, &name,
+            ));
+        }
         self.plugin_service()
             .map(|service| service.install_official(&name))
     }
 
     fn cancel_official_install(&self, name: String) {
+        if let Some(manager) = self.plugins_v3() {
+            manager.cancel_official_install(&name);
+        }
         if let Some(service) = self.plugin_service() {
             service.cancel_official_install(&name);
         }
@@ -6113,9 +6153,8 @@ impl UiHost for AppCoordinator {
     }
 
     fn linked_programs(&self, plugin: String) -> Vec<ardia_ui::host::LinkedProgram> {
-        self.plugin_service()
-            .map(|service| service.linked_programs(&plugin))
-            .unwrap_or_default()
+        let (v3, legacy) = (self.plugins_v3(), self.plugin_service());
+        plugin_route(v3.as_ref(), legacy.as_deref()).linked_programs(&plugin)
     }
 
     fn plugins(&self) -> Option<Arc<dyn ardia_ui::plugins::PluginHost>> {

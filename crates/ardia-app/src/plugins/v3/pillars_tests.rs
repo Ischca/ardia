@@ -4,115 +4,16 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use super::bridge_shim::{self, BridgeConfig};
 use super::contributions::SCRIPTS_NAME;
-use super::extensions::{self, ExtensionHost, Wanted};
-use super::extensions_round::same_path;
+use super::extensions::{self, Wanted};
+use super::fake_engine::{FakeEngine, fake_id};
 use super::scripts::{ScriptSet, parse_script, parse_style};
 use super::staging::{self, Journal, Owned};
 use super::style_shim;
 use super::themes::{PluginThemes, Themes, parse_override, site_matches, web_host};
 use super::url_match::compile;
-
-pub fn fake_id(seed: &str) -> String {
-    Sha256::digest(seed.as_bytes())
-        .iter()
-        .take(16)
-        .flat_map(|byte| [byte >> 4, byte & 15])
-        .map(|nibble| char::from(b'a' + nibble))
-        .collect()
-}
-
-#[derive(Default)]
-pub struct FakeEngine {
-    pub profiles: Mutex<Vec<String>>,
-    pub installed: Mutex<BTreeMap<String, Vec<(String, String)>>>,
-    pub calls: Mutex<Vec<(String, String)>>,
-}
-
-impl FakeEngine {
-    pub fn with_profiles(profiles: &[&str]) -> Arc<FakeEngine> {
-        let engine = FakeEngine::default();
-        *engine.profiles.lock() = profiles.iter().map(|p| (*p).to_owned()).collect();
-        Arc::new(engine)
-    }
-
-    pub fn ids(&self, profile: &str) -> Vec<String> {
-        self.installed
-            .lock()
-            .get(profile)
-            .map(|list| list.iter().map(|(id, _)| id.clone()).collect())
-            .unwrap_or_default()
-    }
-
-    pub fn total(&self) -> usize {
-        self.installed.lock().values().map(Vec::len).sum()
-    }
-
-    pub fn answer(&self, profile: &str, service: &str, args: &Value) -> Result<Value, String> {
-        self.calls
-            .lock()
-            .push((profile.to_owned(), service.to_owned()));
-        let mut installed = self.installed.lock();
-        let list = installed.entry(profile.to_owned()).or_default();
-        let text = |key: &str| {
-            args.get(key)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned()
-        };
-        match service {
-            extensions::LIST => Ok(json!({
-                "extensions": list.iter().map(|(id, path)| json!({ "id": id, "path": path, "enabled": true })).collect::<Vec<_>>()
-            })),
-            extensions::INSTALL | extensions::INSTALL_CRX => {
-                let path = text("path");
-                let id = if service == extensions::INSTALL_CRX {
-                    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-                    super::crx::id_from_bytes(&bytes)
-                        .unwrap_or_else(|_| fake_id(&String::from_utf8_lossy(&bytes)))
-                } else {
-                    super::crx::unpacked_id(Path::new(&path), Path::new(&path))
-                        .unwrap_or_else(|_| fake_id(&path))
-                };
-                if !list.iter().any(|(known, _)| *known == id) {
-                    list.push((id.clone(), path));
-                }
-                Ok(json!({ "id": id }))
-            }
-            extensions::RELOAD => {
-                let (_, at) = list
-                    .iter()
-                    .find(|(id, _)| *id == text("id"))
-                    .ok_or_else(|| extensions::NOT_INSTALLED.to_owned())?;
-                let expected = text("path");
-                (expected.is_empty() || same_path(at, Path::new(&expected)))
-                    .then(|| json!({}))
-                    .ok_or_else(|| extensions::MOVED_FOLDER.into())
-            }
-            extensions::UNINSTALL => {
-                let before = list.len();
-                list.retain(|(id, _)| *id != text("id"));
-                (before != list.len())
-                    .then(|| json!({}))
-                    .ok_or_else(|| "No such extension".into())
-            }
-            other => Err(format!("{other} isn't faked")),
-        }
-    }
-}
-
-impl ExtensionHost for FakeEngine {
-    fn profiles(&self) -> Vec<String> {
-        self.profiles.lock().clone()
-    }
-
-    fn call(&self, profile: &str, service: &str, args: Value) -> Result<Value, String> {
-        self.answer(profile, service, &args)
-    }
-}
 
 fn write(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -588,4 +489,75 @@ fn the_journal_drops_invalid_records_and_writes_atomically() {
     assert_eq!(journal.all().len(), 2);
     journal.save().unwrap();
     assert!(!file.with_file_name("journal.json.staging").exists());
+}
+
+#[test]
+fn a_radius_only_applies_in_the_mode_its_theme_names() {
+    let applied: Arc<Mutex<Vec<Option<ardia_theme::plugin_overlay::Overlay>>>> = Arc::default();
+    let seen = Arc::clone(&applied);
+    let themes = Themes::new(Arc::new(move |overlay| seen.lock().push(overlay)));
+    let dark_only = parse_override(&json!({ "mode": "dark", "tokens": { "radius": 3 } })).unwrap();
+    assert!(dark_only.radii.light.is_empty() && !dark_only.radii.dark.is_empty());
+    assert!(themes.set_base("p", None, "dark", Some(dark_only)));
+    assert!(
+        themes
+            .applied()
+            .unwrap()
+            .radii
+            .iter()
+            .any(|(_, radius)| *radius == 3.0)
+    );
+    assert!(themes.set_dark(false));
+    assert!(themes.applied().is_none(), "nothing leaks into light mode");
+    assert!(!themes.set_dark(false));
+    let any = parse_override(&json!({ "tokens": { "radius": 5 } })).unwrap();
+    assert!(themes.set_base("q", None, "any", Some(any)));
+    assert!(
+        themes
+            .applied()
+            .unwrap()
+            .radii
+            .iter()
+            .all(|(_, radius)| *radius <= 5.0)
+    );
+    themes.set_dark(true);
+    assert!(!themes.set_dark(true), "the same mode changes nothing");
+    assert!(
+        themes
+            .applied()
+            .unwrap()
+            .radii
+            .iter()
+            .any(|(_, radius)| *radius == 5.0)
+    );
+}
+
+#[test]
+fn a_stopped_generation_never_puts_its_theme_back() {
+    use super::themes::{PluginThemes, Themes, parse_override};
+    let themes = Themes::new(Arc::new(|_| {}));
+    let look =
+        parse_override(&json!({ "mode": "dark", "tokens": { "surface": "#0d1117" } })).unwrap();
+    themes.open("p", 1);
+    assert!(themes.set_base("p", Some(1), "look", Some(look.clone())));
+    assert!(themes.clear("p"), "disabling clears the theme");
+    assert!(!themes.set_base("p", Some(1), "look", Some(look.clone())));
+    assert_eq!(
+        themes.set_site("p", Some(1), "github.com", "gh", Some(look.clone())),
+        Ok(false)
+    );
+    assert!(!themes.replace("p", Some(1), PluginThemes::default()));
+    assert!(
+        themes.applied().is_none(),
+        "the stopped plugin's call lands late"
+    );
+
+    themes.open("p", 2);
+    assert!(!themes.set_base("p", Some(1), "look", Some(look.clone())));
+    assert!(
+        themes.applied().is_none(),
+        "a reloaded plugin's old generation is shut out"
+    );
+    assert!(themes.set_base("p", Some(2), "look", Some(look)));
+    assert!(themes.applied().is_some());
 }

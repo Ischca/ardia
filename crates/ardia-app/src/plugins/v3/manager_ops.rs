@@ -16,11 +16,47 @@ use super::super::manifest::{MANIFEST_FILE, valid_id};
 use super::super::pillars::Pillars;
 use super::super::ui::{DockMount, ShortcutBind, SlotMount, UiOp, ViewMount};
 use super::{
-    MAX_INSTALL_BYTES, MAX_INSTALL_FILES, Manager, PushedPalette, Running, SHUTDOWN_BUDGET,
-    STALE_REVIEW, STOP_TIMEOUT, WorkGuard,
+    Manager, PushedPalette, Running, SHUTDOWN_BUDGET, STALE_REVIEW, STOP_TIMEOUT, WorkGuard,
 };
 
 impl Manager {
+    pub fn set_grant(&self, id: &str, toggle: AccessToggle, on: bool) -> Result<bool, String> {
+        self.grant(id, toggle, on, None)
+    }
+
+    pub(super) fn grant(
+        &self,
+        id: &str,
+        toggle: AccessToggle,
+        on: bool,
+        reviewed: Option<&str>,
+    ) -> Result<bool, String> {
+        let mut book = self.book.lock();
+        let manifest = self.manifest(id);
+        if on && let Some(reviewed) = reviewed {
+            let matches = |manifest: &super::super::manifest::ManifestV3| {
+                manifest.capability_hash() == reviewed
+            };
+            let on_disk = self
+                .folder(id)
+                .and_then(|dir| discovery::load(&dir, id))
+                .and_then(Result::ok);
+            if !manifest.as_ref().is_some_and(matches) || !on_disk.as_ref().is_some_and(matches) {
+                return Err(super::STALE_REVIEW.to_owned());
+            }
+        }
+        let changed = match manifest {
+            Some(manifest) => book.set(&manifest, toggle, on),
+            None if toggle == AccessToggle::Enabled && !on => book.turn_off(id),
+            None => Ok(false),
+        };
+        drop(book);
+        if changed == Ok(true) {
+            telemetry::note(Event::GrantChanged);
+        }
+        changed
+    }
+
     pub(super) fn watched_paths(&self) -> Vec<String> {
         let mut all = Vec::new();
         for (root, _) in self.roots() {
@@ -60,7 +96,7 @@ impl Manager {
                     && !manager.closing()
                 {
                     telemetry.run(|| {
-                        manager.discover();
+                        manager.rediscover();
                         manager.env.changed();
                         let current = manager.folder_watch.lock().clone();
                         if let Some(watcher) = current {
@@ -85,6 +121,32 @@ impl Manager {
         }
     }
 
+    pub fn rediscover(self: &Arc<Self>) {
+        let _serial = self.lifecycle.lock();
+        let broken: Vec<String> = self
+            .plugins
+            .lock()
+            .iter()
+            .filter(|(_, entry)| entry.found.manifest.is_err() && entry.running.is_none())
+            .map(|(id, _)| id.clone())
+            .collect();
+        self.discover_locked();
+        for id in broken {
+            let fixed = self
+                .effective(&id)
+                .is_some_and(|effective| effective.enabled);
+            if fixed
+                && !self.is_running(&id)
+                && !self.refuses_in_safe_mode()
+                && !self.closing()
+                && let Err(problem) = self.enable_locked(&id)
+            {
+                log::warn!(target: "ardia_app::plugins::v3", "{id} didn't start after its plugin.json was fixed: {problem}");
+            }
+        }
+        self.refresh_hot();
+    }
+
     pub fn install_from(self: &Arc<Self>, source: &Path) -> Result<String, String> {
         let text = discovery::read_manifest_text(source)
             .ok_or_else(|| format!("{} has no readable {MANIFEST_FILE}", source.display()))?;
@@ -95,8 +157,7 @@ impl Manager {
         self.stop_locked(&manifest.id, false);
         let staged = target.with_extension("installing");
         let _ = std::fs::remove_dir_all(&staged);
-        let mut budget = (MAX_INSTALL_BYTES, MAX_INSTALL_FILES);
-        copy_tree(source, &staged, &mut budget).inspect_err(|_| {
+        super::super::staging::copy_tree(source, &staged).inspect_err(|_| {
             let _ = std::fs::remove_dir_all(&staged);
         })?;
         let _ = std::fs::remove_dir_all(&target);
@@ -113,6 +174,7 @@ impl Manager {
         }
         let _serial = self.lifecycle.lock();
         self.disable_locked(id);
+        self.unlink_programs(id, true);
         let installed = self.roots()[0].0.join(id);
         if installed.is_dir() {
             std::fs::remove_dir_all(&installed).map_err(|error| error.to_string())?;
@@ -126,6 +188,11 @@ impl Manager {
 
     pub fn shutdown(&self) -> usize {
         self.stopped.store(true, Ordering::Release);
+        self.stop_hot_reload();
+        super::super::crash_guard::mark_healthy(
+            &super::super::crash_guard::path(&self.config.data_dir),
+            ardia_shell::diagnostics::now_ms(),
+        );
         let deadline = Instant::now() + SHUTDOWN_BUDGET;
         let watcher = self.folder_watch.lock().take();
         let (stopped, waiting) = std::sync::mpsc::channel();
@@ -400,6 +467,23 @@ impl Manager {
             .and_then(|running| running.pillars.clone())
     }
 
+    pub(super) fn discovered(&self) -> Vec<super::super::discovery::Found> {
+        let mut found = super::super::discovery::discover(&self.roots());
+        let known = self
+            .plugins
+            .lock()
+            .iter()
+            .map(|(id, entry)| (id.clone(), entry.found.dir.clone(), entry.found.source))
+            .collect();
+        super::super::discovery::keep_broken(&mut found, known);
+        found
+    }
+
+    pub fn active_tab_url(&self) -> Option<String> {
+        let state = self.env.state()?;
+        super::super::host::browser::active_tab(&state, false).map(|tab| tab.url)
+    }
+
     pub fn settle_extensions(&self, within: Duration) -> bool {
         self.pillar_shared.lane.settle(within)
     }
@@ -444,34 +528,4 @@ fn keep_off_switch(card: &mut AccessDisclosure) {
     card.toggles
         .retain(|state| state.toggle != AccessToggle::Enabled);
     card.toggles.insert(0, on);
-}
-
-fn copy_tree(from: &Path, to: &Path, budget: &mut (u64, usize)) -> Result<(), String> {
-    std::fs::create_dir_all(to).map_err(|error| error.to_string())?;
-    for entry in std::fs::read_dir(from).map_err(|error| error.to_string())? {
-        let entry = entry.map_err(|error| error.to_string())?;
-        let kind = entry.file_type().map_err(|error| error.to_string())?;
-        let name = entry.file_name();
-        if name.to_string_lossy().starts_with('.') {
-            continue;
-        }
-        if budget.1 == 0 {
-            return Err(format!("a plugin holds at most {MAX_INSTALL_FILES} files"));
-        }
-        budget.1 -= 1;
-        if kind.is_dir() {
-            copy_tree(&entry.path(), &to.join(&name), budget)?;
-        } else if kind.is_file() {
-            let size = entry.metadata().map_err(|error| error.to_string())?.len();
-            if size > budget.0 {
-                return Err(format!(
-                    "a plugin holds at most {} MB",
-                    MAX_INSTALL_BYTES / 1024 / 1024
-                ));
-            }
-            budget.0 -= size;
-            std::fs::copy(entry.path(), to.join(&name)).map_err(|error| error.to_string())?;
-        }
-    }
-    Ok(())
 }

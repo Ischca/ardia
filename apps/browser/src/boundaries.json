@@ -229,9 +229,13 @@
     {
       "id": "chromium-page-message:theme",
       "source": "page",
-      "guard": "Main frame only; colour string parsed as a colour for the toolbar tint",
+      "guard": "Main frame only; colour string parsed as a colour for the toolbar tint. On Windows the theme sampler runs in the ardia-links isolated world and reports over the ardiaPeekSend binding: PageLinks::Heard drops a payload over 64 KiB before parsing, takes only the primary main frame's report, keeps only an #RRGGBB colour with a meta, header or background source, ignores a malformed report, clears the sample only on an explicit null colour and source, and TabState keeps the sample only for the document that sent it",
       "checks": [
-        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc"
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc",
+        "scripts/windows/engine/src/ardia/win/page_links.cc",
+        "scripts/windows/engine/src/ardia/win/page_theme.h",
+        "scripts/windows/engine/tests/page_theme_test.cc",
+        "scripts/windows/engine/tests/page_theme_script.test.mjs"
       ]
     },
     {
@@ -605,7 +609,7 @@
         "engine/ardiacore/src/ardia/core/ac_page_channel.mm#ArdiaIsCurrentDocument",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_page_script_id.h#PageScriptIdReply",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_console_ring.cc#ContentsInspectable",
-        "engine/chromium/src/chrome/browser/ardia/ac_cli_console_ring.cc#FrameInspectable",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_ops.cc#CliFrameRefused",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_console_ring.cc#Truncated",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_hit_probe.cc#kMaxProbesInFlight",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_hit_probe_helpers.cc#FrameInspectable"
@@ -677,7 +681,7 @@
     {
       "id": "update:windows-gpui-feed",
       "source": "update",
-      "guard": "Windows GPUI app (windows_updates.rs): only an Inno-installed build (unins000.exe beside Ardia.exe and an Ardia.build.json naming this CPU's GPUI shell with a parseable Ardia version and a build from 1 to 2^53-1) checks for updates, and never with a scratch data folder unless ARDIA_UPDATE_FEED passes is_valid_windows_published_under; it streams one envelope, windows-update-<channel>.feed (\"ardia-windows-update 1\" and a newline, the 64-byte Ed25519 signature, the manifest; refused past 64 KiB of manifest while it arrives), following a redirect only over HTTPS on the default port to github.com, objects.githubusercontent.com or release-assets.githubusercontent.com, at most five, and none for an ARDIA_UPDATE_FEED test feed; ardia-update-core checks the signature against the pinned WINDOWS_UPDATE_PUBLIC_KEY, the strict schema, installer URLs under the GitHub releases prefix whatever feed was read, a build above the installed one, a nightly refused on Stable and an installer for this CPU, and the app then requires a strictly newer parsed version too, so a lower version under a higher build is refused; the installer streams into a uniquely named Updates/Ardia-Setup-<build>-<random>.exe.partial created with create_new, refused past the signed size and hashed as written, and is renamed only when its size and SHA-256 match; Update reopens it without following a link or reparse point (FILE_FLAG_OPEN_REPARSE_POINT, O_NOFOLLOW), only as a single-link plain file, read-only with FILE_SHARE_READ alone, hashes it again through that handle and also holds its Updates folder (a plain directory, never a reparse point, opened without delete sharing) and requires the file to be that folder's direct child by final path, then keeps both handles in the coordinator, tied to the quit it asked for and the channel it was verified on, until that quit is committed, and starts the resolved path with fixed arguments while both are held (a quit that ends without quitting, including Chromium's quitCancelled, any other quit or a switch to another channel drops it, it never starts while Windows is ending the session, and an engine that doesn't report a cancelled quit in host.info gets it as the quit goes to Chromium, so nothing stays armed and the installer gives up when Ardia stays open), so nothing can change, replace or delete it between the check and process creation; nothing from the feed names a path but the signed build number",
+      "guard": "Windows GPUI app (windows_updates.rs): only an Inno-installed build (unins000.exe beside Ardia.exe and an Ardia.build.json naming this CPU's GPUI shell with a parseable Ardia version and a build from 1 to 2^53-1) checks for updates, and never with a scratch data folder unless ARDIA_UPDATE_FEED passes is_valid_windows_published_under; it streams one envelope, windows-update-<channel>.feed (\"ardia-windows-update 1\" and a newline, the 64-byte Ed25519 signature, the manifest; refused past 64 KiB of manifest while it arrives), following a redirect only over HTTPS on the default port to github.com, objects.githubusercontent.com or release-assets.githubusercontent.com, at most five, and none for an ARDIA_UPDATE_FEED test feed; ardia-update-core checks the signature against the pinned WINDOWS_UPDATE_PUBLIC_KEY, the strict schema, installer URLs under the GitHub releases prefix whatever feed was read, a build above the installed one, a nightly refused on Stable and an installer for this CPU, and the app then requires a strictly newer parsed version too, so a lower version under a higher build is refused; the installer streams into a uniquely named Updates/Ardia-Setup-<build>-<random>.exe.partial created with create_new, refused past the signed size and hashed as written, and is renamed only when its size and SHA-256 match; Update reopens it without following a link or reparse point (FILE_FLAG_OPEN_REPARSE_POINT, O_NOFOLLOW), only as a single-link plain file, read-only with FILE_SHARE_READ alone, hashes it again through that handle and also holds its Updates folder (a plain directory, never a reparse point, opened without delete sharing) and requires the file to be that folder's direct child by final path, then keeps both handles in the coordinator, tied to the quit it asked for and the channel it was verified on, until that quit is committed, and starts the resolved path with fixed arguments while both are held (a quit that ends without quitting, including Chromium's quitCancelled, any other quit or a switch to another channel drops it, and it never starts while Windows is ending the session), so nothing can change, replace or delete it between the check and process creation; when Windows refuses to start that installer (an application-control policy, say), the verified download stays for the next Update and, unless Windows is ending the session, a hidden PowerShell waiter reopens Ardia: it gets an inherited SYNCHRONIZE handle to this process and its own executable path only through its environment, never as script text, clears both before it waits on that handle (so a reused process id can't stand in for Ardia), closes it once the wait ends so the reopened app never inherits it, checks again that the session isn't ending, and starts the path literally with ProcessStartInfo and UseShellExecute off; nothing from the feed names a path but the signed build number",
       "checks": [
         "crates/ardia-app/src/windows_updates.rs#pub fn verify_offer(",
         "crates/ardia-app/src/windows_updates.rs#pub fn check(",
@@ -685,7 +689,9 @@
         "crates/ardia-app/src/windows_updates.rs#pub fn allowed_redirect(",
         "crates/ardia-app/src/windows_updates.rs#pub fn download(",
         "crates/ardia-app/src/windows_updates.rs#pub fn hold(",
-        "crates/ardia-app/src/windows_updates.rs#pub fn run_held_installer(",
+        "crates/ardia-app/src/windows_updates.rs#pub fn install_at_quit(",
+        "crates/ardia-app/src/windows_updates.rs#pub fn reopen_waiter(",
+        "crates/ardia-app/src/windows_updates.rs#fn the_reopen_waiter_hands_its_inputs_over_in_its_own_environment",
         "crates/ardia-app/src/windows_updates.rs#fn a_signed_feed_offers_only_a_newer_build_on_the_chosen_channel",
         "crates/ardia-app/src/windows_updates.rs#fn an_offer_needs_both_a_newer_build_and_a_newer_version",
         "crates/ardia-app/src/windows_updates.rs#fn a_check_reads_one_signed_envelope_for_its_channel",
@@ -908,7 +914,87 @@
         "engine/chromium/src/chrome/browser/ardia/ac_cli_hit_tester.h#kHitUnavailable",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_page_reader.h#failed_permanently",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_cdp.h#CdpReplyOverCap",
-        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_reader.cc#FailOversized"
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_reader.cc#FailOversized",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_mojo_snapshot.cc#IngestMojoPageData",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_mojo_hit_probe.cc#BuildHitProbeDictFromMojo",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.h#kMaxPageDeltaBytes",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.h#kMaxPageDeltaHistory",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.cc#PageDeltaHistory::BuildDelta",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.h#kNetworkRingSize",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.cc#SanitizeNetworkUrl",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.cc#NetworkDelta",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_args.cc#ActArgsFromDict",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_args.cc#ValidActNavigateUrl",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_reply.cc#AssembleActReply",
+        "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn checked_act_params"
+      ],
+      "detected": false
+    },
+    {
+      "id": "socket-family:agent-tab-interceptors",
+      "source": "socket",
+      "guard": "Agent-owned tabs auto-attach default interceptors via IsCliOwnedTab while ordinary non-private inspectable tabs stay unintercepted until explicitly opted in by tabs.setInterceptors (gated by tab_of in the app and CliTabRefusal in the engine); tabs.getInterceptors reads without attaching hosts on non-owned tabs and tabs.answerDialog only answers queued dialogs on tabs with an active host. Trust boundary for fileChooser.files: an authenticated control-socket caller can upload regular non-symlink files readable by the user, origin-pinned to the armed page (ArmedFileChooserBinding disarms on cross-origin navigation and re-checks before FileSelected), refusing kSave/kUploadFolder and enterprise FILE_ATTACHED scans. Download redirection uses Chromium's native DetermineDownloadTarget hook via AgentDownloadManagerDelegate with net::GenerateFileName and DownloadPathReservationTracker::GetReservedPath(..., UNIQUIFY, containment_directory), keeping Chromium's native quarantine/MotW/history and never touching ~/Downloads. Validation enforces dialog timeoutMs within [100, 120000], caps retained dialog text at 2048 bytes and pending dialogs at 16, validates absolute non-traversing non-symlink files and directories, restricts permissions.allow to non-sensitive temporary-grantable kinds (NON_SENSITIVE_PERMISSIONS, IsNonSensitivePermissionKind) using AcceptThisTime or embargo-free Ignore, caps dialog/download logs at 64 entries, and cancels pending dialogs on timeout, navigation, policy change or teardown",
+      "checks": [
+        "crates/ardia-app/src/control_ops/interceptors.rs#validate_interceptor_args",
+        "crates/ardia-app/src/control_ops/interceptors.rs#NON_SENSITIVE_PERMISSIONS",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_policy.h#IsNonSensitivePermissionKind",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_policy.h#ArmedFileChooserBinding",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_policy.h#ResolveAgentDownloadTarget",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_fs.h#ResolveValidatedInterceptorRegularFile",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_fs.h#HasDisallowedSymlinkInPath",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_fs.h#ValidateInterceptorRegularFile",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_fs.h#ValidateInterceptorDirectory",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_calls.cc#AgentDownloadManagerDelegate",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_calls.cc#ValidTabForInterceptor"
+      ],
+      "detected": false
+    },
+    {
+      "id": "engine-cli-page-data:page-delta",
+      "source": "page",
+      "guard": "Incremental page diffs (Ardia.pageDelta, ac_cli_page_delta and tabs.snapshot with sinceGen) keep at most kMaxPageDeltaHistory (8) snapshots per tab in PageDeltaCache, cap concurrent Ardia.pageDelta reads at kMaxConcurrentPageDeltas (4), invalidate history on cross-document navigation, PrimaryPageChanged, RenderFrameHostChanged and DevTools policy changes (CliPolicyWatch), strip userinfo from reported URLs (SafePageUrl), clip titles to 512 bytes, avoid advancing the baseline when delta-only calls return fullRequired, and enforce the serialized JSON byte budget kMaxPageDeltaBytes (256 KiB) plus kMaxPageDeltaEntries (600) or >80% churn before returning fullRequired: true",
+      "checks": [
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.h#kMaxPageDeltaHistory",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.h#kMaxPageDeltaBytes",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.h#kMaxPageDeltaEntries",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.cc#SafePageUrl",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.cc#PageDeltaHistory::BuildDelta",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_signals.cc#StartPageDeltaSignal",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_signals.cc#kMaxConcurrentPageDeltas"
+      ],
+      "detected": false
+    },
+    {
+      "id": "engine-cli-page-data:network-ring",
+      "source": "page",
+      "guard": "The per-tab network-error ring (Ardia.networkDelta and ac_cli_network_ring) observes WebContentsObserver::ResourceLoadComplete with zero CDP overhead, skips off-the-record tabs, holds at most kNetworkRingSize (200) failed (net_error != net::OK or HTTP >= 400) or slow (>= 2000 ms) loads, strips username, password, query and fragment via GURL::Replacements (SanitizeNetworkUrl; blob/filesystem keep only scheme + origin, other schemes only scheme:) and redacts URLs in Rust (redact_network_delta), never logs headers or cookies, enforces CliRemoteDebuggingAllowed, privileged-page refusal, DevTools policy and per-entry plugin file/privileged URL isolation (checking frame_url, page_url and chosen URL) on read (CliReadRefusal, CliFrameRefused, IsInspectionAllowed, CliFramePluginRestricted, CliPluginRefusedUrl)",
+      "checks": [
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.h#kNetworkRingSize",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.h#kSlowNetworkRequestMs",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.cc#SanitizeNetworkUrl",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.cc#ShouldRecordNetworkLoad",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_ops.h#CliReadRefusal",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_ops.cc#CliFrameRefused",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.cc#NetworkDelta",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_signals.cc#ReadNetwork",
+        "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn redact_network_delta"
+      ],
+      "detected": false
+    },
+    {
+      "id": "socket-family:engine-act",
+      "source": "socket",
+      "guard": "tabs.act (ac_cli_act) validates action, target ref/point, key/code, text (<= 4096 bytes, no NUL) and navigate URL (http/https without userinfo, about:blank, or file only when allowFilePages) in both checked_act_params and ActArgsFromDict, enforces CliReadRefusal, CliPolicyWatch, FocusedFrameRefusal before keyboard/text input, plugin file isolation (plugin_reads_page), and single-act-per-tab serialization, captures before-action console/network/page cursors before dispatching trusted input, handles Page.javascriptDialogOpening across all phases with DialogFrameRefused withholding, redacts secrets in consoleDelta and networkDelta (redact_act_reply), and enforces the serialized kMaxActReplyBytes (900 KiB) budget with cursor-preserving trimming",
+      "checks": [
+        "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn checked_act_params",
+        "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn redact_act_reply",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act.h#kMaxActTextBytes",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act.h#kMaxActReplyBytes",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_args.cc#ValidActNavigateUrl",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_args.cc#ActArgsFromDict",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_reply.cc#FocusedFrameRefusal",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_reply.cc#DialogFrameRefused",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_reply.cc#AssembleActReply"
       ],
       "detected": false
     },
@@ -944,7 +1030,13 @@
         "engine/chromium/src/chrome/browser/ardia/tests/cli_media_lean/screenshot_budget_scenarios.cc#TestConcurrentMaxSizeScreenshotsShareOneBudget",
         "engine/chromium/src/chrome/browser/ardia/tests/cli_media_lean/screenshot_budget_scenarios.cc#TestDroppedCopyCallbackCannotStrandASlot",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_args.cc#ClipFrom",
-        "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_args.cc#ScreenshotOptionsFromCdp"
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_args.cc#ScreenshotOptionsFromCdp",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_som.h#kMaxSomMarks",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_som.cc#ValidScreenshotRef",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_som.cc#ValidScreenshotHash",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_som.cc#ResolveScreenshotSourceRect",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_som.cc#ApplySomOverlay",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_som.cc#ComputeBitmapHash"
       ],
       "detected": false
     },
@@ -1845,11 +1937,12 @@
         "crates/ardia-app/src/ipc.rs#fn alias_url",
         "crates/ardia-app/tests/integration/coordinator.rs#the_socket_aliases_take_only_what_tabs_navigate_takes",
         "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn checked_input",
+        "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn checked_act_params",
         "crates/ardia-app/src/control_ops/redact.rs#pub fn redact_text",
         "crates/ardia-app/tests/integration/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked",
         "crates/ardia-app/src/launch_open.rs#a_launch_batch_counts_only_the_links_it_opens_and_rejects_bad_lists"
       ],
-      "count": 28
+      "count": 34
     },
     {
       "id": "rust-socket-area:test",
@@ -2851,6 +2944,26 @@
       "detected": false
     },
     {
+      "id": "extension:linux-bundled-component",
+      "source": "extension",
+      "guard": "Linux GPUI host: profile.op loadComponentExtension (ac_linux_app_host.cc) does every file read on the thread pool (BundledComponentExtension): it loads a component extension only from a folder whose canonical path, with symlinks resolved by base::MakeAbsoluteFilePath (CanonicalPath), sits inside the canonical path of the launcher's Resources/Extensions folder (InsideFolder, which also refuses any path with empty, . or .. parts); its manifest.json must resolve to a file directly in that folder (IsManifestOf), be at most 1 MiB, parse, and carry a \"key\" that ParsePEMKeyBytes reads and GenerateId turns into a valid extension id (ManifestWithUsableKey). Once the profile's extension system is ready (AddCheckedComponent), the UI thread builds the extension from that parsed manifest with Extension::Create(REQUIRE_KEY) and refuses an invalid one before anything is replaced, then hands the manifest to ComponentLoader::AddOrReplace(base::DictValue, root) (chromium-component-loader-parsed-manifest.patch, Linux only), so Chromium never rereads manifest.json, loads exactly the checked bytes, and never reaches its CHECK on a missing or broken key. It answers {id} only when that id matches the built extension and the registry has it enabled from the checked folder, and removes the component otherwise. It never loads into a private profile or one shutting down. Hidden page parents from window.hidden are host handles in [2^62, 2^63), a range no X11 window id or Wayland surface pointer reaches and that ValidateWindowSurface refuses for attached surfaces; the app refuses any answer outside it (hidden_parent_of), and window.op close force-closes every page the parent still owns (CloseHiddenParentPages, PagesOfHiddenParent) before releasing it. component_extension_policy_test.cc unit-tests the containment and manifest rules",
+      "checks": [
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc#BundledComponentExtension",
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc#CanonicalPath",
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc#ManifestWithUsableKey",
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc#AddCheckedComponent",
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc#CloseHiddenParentPages",
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_core.h#PagesOfHiddenParent",
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_component_extension_policy.h#InsideFolder",
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_component_extension_policy.h#IsManifestOf",
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_core.cc#IsHiddenParent",
+        "engine/ardiacore-linux/tests/component_extension_policy_test.cc#TestContainment",
+        "engine/ardiacore-linux/tests/component_extension_policy_test.cc#TestManifestPlacement",
+        "crates/ardia-engine/src/desktop.rs#hidden_parent_of"
+      ],
+      "detected": false
+    },
+    {
       "id": "native:child-process-arguments",
       "source": "native",
       "guard": "The macOS app reads the arguments of its own direct children (proc_listpids by parent, rechecked by parent pid and start time) through sysctl KERN_PROCARGS2: argv_of keeps only argv[0..argc] from the NUL-separated buffer and drops the executable path and the environment, so a path or an environment value can never read as a switch; a short, truncated or malformed buffer, a zero or negative argc, or a failed read gives nothing and isn't cached, so the next tick reads that child again. gpu_access::reading_of matches whole switches after argv[0] and takes a GPU helper only with --type=gpu-process and a numeric --gpu-recent-crash-count; the result only shows a notice and counts numbers",
@@ -2877,11 +2990,12 @@
     {
       "id": "plugin-keybindings:binding",
       "source": "plugin",
-      "guard": "Plugin keybinding registrations bound every untrusted string before storage or per-keystroke evaluation: PluginBinding::new rejects owner or command ids over MAX_BINDING_ID_LEN (256 bytes), parse_sequence rejects key strings over MAX_KEYS_LEN (256 bytes) or chords over MAX_CHORD_LEN (4 strokes), When::parse rejects expressions over MAX_WHEN_LEN (1024 bytes) or MAX_WHEN_TERMS (32 terms) and non-identifier names over 64 bytes, invalid inputs in error payloads are clipped to 128 bytes across Stroke::parse, parse_sequence, When::parse and PluginBinding::new, PluginKeymapRegistry caps total bindings at MAX_BINDINGS (4096) and same-key bindings at MAX_BINDINGS_PER_KEY (64), refuses any binding that contains the safe-mode stroke, handles the safe-mode stroke and the triple-Escape recovery in feed before any binding can match, and conflicts() indexes bindings by key/prefix and conflict rows by grouping key, caps reported conflict groups at MAX_REPORTED_CONFLICTS (512), and evaluates scope coverage with a non-recursive backtracking solver bounded to 4096 clause passes per check and 16384 passes per query",
+      "guard": "Plugin keybinding registrations bound every untrusted string before storage or per-keystroke evaluation: PluginBinding::new rejects owner or command ids over MAX_BINDING_ID_LEN (256 bytes), parse_sequence rejects key strings over MAX_KEYS_LEN (256 bytes) or chords over MAX_CHORD_LEN (4 strokes), When::parse rejects expressions over MAX_WHEN_LEN (1024 bytes) or MAX_WHEN_TERMS (32 terms) and non-identifier names over 64 bytes, invalid inputs in error payloads are clipped to 128 bytes across Stroke::parse, parse_sequence, When::parse and PluginBinding::new, PluginKeymapRegistry caps total bindings at MAX_BINDINGS (4096) and same-key bindings at MAX_BINDINGS_PER_KEY (64), refuses any binding that contains the safe-mode stroke, handles the safe-mode stroke and the triple-Escape recovery in feed before any binding can match, and conflicts() indexes bindings by key/prefix and conflict rows by grouping key, caps reported conflict groups at MAX_REPORTED_CONFLICTS (512), and hides a conflict only when a single higher-ranked same-key binding's when clause covers the overlap, stopping after MAX_CONFLICT_CHECKS (16384) pair and coverage checks per query",
       "checks": [
         "crates/ardia-ui/src/keybindings/plugins.rs#pub fn parse_sequence",
         "crates/ardia-ui/src/keybindings/plugins.rs#pub fn parse",
-        "crates/ardia-ui/src/keybindings/plugins.rs#fn satisfiable",
+        "crates/ardia-ui/src/keybindings/plugins.rs#MAX_CONFLICT_CHECKS",
+        "crates/ardia-ui/src/keybindings/plugins.rs#conflicts_stay_bounded_on_max_bindings",
         "crates/ardia-ui/src/keybindings/plugins.rs#oversized_when_and_binding_strings_are_rejected"
       ],
       "detected": false
@@ -2925,6 +3039,48 @@
         "crates/ardia-app/src/plugins/v3/host/net.rs#fn header_list(",
         "crates/ardia-app/src/plugins/v3/host/storage.rs#MAX_STORE_BYTES",
         "crates/ardia-app/src/plugins/v3/host/worker.rs#MAX_MESSAGE_BYTES"
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:programs",
+      "source": "plugin",
+      "guard": "contributes.programs in a manifest 3 plugin.json is parsed by read_programs: at most 4 programs with unique names of 1 to 40 lowercase letters, digits and dashes, paths that valid_relative keeps inside the plugin folder (no leading /, .., ~, backslash, colon, * or control characters), unknown fields refused, examples of at most 120 bytes and afterUpdate capped at 4 argument lists of 1 to 8 arguments of 1024 bytes with no NUL. Programs need capabilities.programs. Program names the bundled catalog reserves, official, alwaysOn and claim are refused at parse time unless the catalog lists the plugin, and at link time refusal turns away a plugin that says official without being the copy whose receipt and tree digest the catalog trusts. Linking reuses the legacy launcher checks (owned, unshared bin folder, no shadowing of system programs, never another plugin's launcher), copies the tree read-only into its own ProgramsV3 store, and runs afterUpdate only for verified official copies, once per version folder, with ARDIA_ variables stripped",
+      "checks": [
+        "crates/ardia-app/src/plugins/v3/program_decls.rs#pub fn read_programs(",
+        "crates/ardia-app/src/plugins/v3/program_decls.rs#pub fn check_against(",
+        "crates/ardia-app/src/plugins/v3/contributions.rs#pub fn valid_relative(",
+        "crates/ardia-app/src/plugins/v3/programs.rs#pub fn refusal(",
+        "crates/ardia-app/src/plugins/v3/programs.rs#SPOOFED_OFFICIAL",
+        "crates/ardia-app/src/plugins/programs.rs#fn check_link(",
+        "crates/ardia-app/src/plugins/v3/programs_tests.rs#reserved_names_official_and_claims_are_not_self_asserted"
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:programs-module",
+      "source": "plugin",
+      "guard": "ardia/programs is only handed to a plugin that declares capabilities.programs and at least one program, and its status and relink calls take no arguments: both act on ctx.id, the calling plugin's own id, so a plugin can only read or relink the programs its own approved manifest declared, and relink is refused once the plugin is off",
+      "checks": [
+        "crates/ardia-app/src/plugins/v3/host/programs.rs#pub fn wanted(",
+        "crates/ardia-app/src/plugins/v3/host/programs.rs#pub fn module(",
+        "crates/ardia-app/src/plugins/v3/programs.rs#pub fn relink(",
+        "crates/ardia-app/src/plugins/v3/programs_tests.rs#the_programs_module_sees_and_relinks_only_its_own_programs"
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:official-catalog",
+      "source": "update",
+      "guard": "An official manifest 3 package from apps/browser/official-plugins.json is snapshotted and its SHA-256 compared with the catalog's pin before anything is written to the plugins folder; only a matching archive is unpacked (the legacy size, ratio, entry and path limits) into a hidden staging folder, must declare manifest 3 with the catalog's id, and is swapped into ~/.config/ardia/plugins/<name> with the previous copy moved aside and restored on failure. A folder by that name without Ardia's receipt is never replaced. The receipt records the archive SHA-256 and the unpacked tree digest, and a plugin only counts as official while the catalog trusts that SHA and its folder still hashes to that digest; that check runs when it starts and when it links, yields a per-file pin, and the copy put on PATH is checked file by file against that pin while it is copied. A first install moves into place with a rename that never replaces a folder, and if the receipt can't be written the new copy is removed and the earlier one put back. Carrying a v2 approval over only enables a verified official copy that the user had enabled and approved under v2, never grants opt-in access, and never re-enables a copy the user turned off",
+      "checks": [
+        "crates/ardia-app/src/plugins/v3/official.rs#pub fn install_archive(",
+        "crates/ardia-app/src/plugins/v3/official.rs#pub fn verified(",
+        "crates/ardia-app/src/plugins/v3/official.rs#pub fn trusted_copy(",
+        "crates/ardia-app/src/plugins/v3/programs_tests.rs#an_official_copy_that_changes_after_its_check_is_never_copied",
+        "crates/ardia-app/src/plugins/v3/official.rs#FOLDER_TAKEN",
+        "crates/ardia-app/src/plugins/v3/migrate.rs#pub fn carry_over(",
+        "crates/ardia-app/src/plugins/v3/official_tests.rs#a_matching_archive_installs_and_a_mismatched_one_never_touches_the_plugins_folder"
       ],
       "detected": false
     },
@@ -2999,12 +3155,12 @@
     {
       "id": "programmable-plugin:bridge",
       "source": "plugin-extension",
-      "guard": "Each running plugin that bundles an unpacked extension or declares capabilities.scripts gets its own WebSocket listener bound to 127.0.0.1:0 only, with a fresh 256-bit secret per start (SHA-256 of three v4 UUIDs). The handshake refuses any Host other than 127.0.0.1:<port> (DNS rebinding) and any Origin that isn't chrome-extension://<32 a-p id>, so web pages and origin-less local processes never connect. The first frame must be an auth frame whose token matches in constant time and whose pluginId matches, within 3 s of connecting, or the accept loop shuts the socket at that deadline even if the handshake or frame is still trickling in; no timer is scheduled per arrival. A socket that times out mid-handshake keeps waiting until that deadline. At most 32 connections wait to authenticate, each served by one of at most 32 handshake workers: when more arrive the oldest waiting socket is shut and the accept loop waits for its worker to end before it starts another, so a flood never grows threads past 32 handshakes plus 8 clients, and waiting sockets hold no client slot: one of the 8 client slots is claimed only once the secret checks out, so silent sockets from another extension can never lock the plugin out. 1 MiB per message and frame, 4 MiB queued per client, topics of 1 to 128 bytes with no control characters. Only the extension's background service worker holds the secret, and only it, extension pages and ISOLATED-world content scripts get ardiaPluginBridge: content scripts reach the worker through chrome.runtime ports from content.js, which adds no window listener and never posts to the page, and every port message is reported as source content. MAIN-world scripts run in the page's own JavaScript, so they get no bridge, no shim and no window.postMessage relay at all (as with WebKit and Chrome's own chrome.runtime), and a frame claiming source main is reported as background, so page JavaScript can never reach or speak for a plugin. Each extension's content core is keyed by a marker scoped to the plugin and the extension, so two bundled extensions never share one. Before the secret is written, every web_accessible_resources entry is percent-decoded until stable (at most 8 rounds), lowercased and stripped of leading / and ./ and doubled slashes; one that mentions __ardia, or whose glob (* spans folders, ? any one character) matches a shim file, refuses the extension. Disabling, reloading or quitting closes the listener, shuts every client socket and waits for every bridge thread to end",
+      "guard": "Each running plugin that bundles an unpacked extension or declares capabilities.scripts gets its own WebSocket listener bound to 127.0.0.1:0 only, with a fresh 256-bit secret per start (SHA-256 of three v4 UUIDs). The handshake refuses any Host other than 127.0.0.1:<port> (DNS rebinding) and any Origin that isn't chrome-extension://<32 a-p id>, so web pages and origin-less local processes never connect. The first frame must be an auth frame whose token matches in constant time and whose pluginId matches, within 3 s of connecting, or the accept loop shuts the socket at that deadline even if the handshake or frame is still trickling in; no timer is scheduled per arrival. The handshake polls a non-blocking socket, so a slow handshake keeps waiting until that deadline on every platform. At most 32 connections wait to authenticate: when another arrives the oldest waiting socket is shut, and waiting sockets hold no client slot: one of the 8 client slots is claimed only once the secret checks out, so silent sockets from another extension can never lock the plugin out. 1 MiB per message and frame, 4 MiB queued per client, topics of 1 to 128 bytes with no control characters. Only the extension's background service worker holds the secret, and only it, extension pages and ISOLATED-world content scripts get ardiaPluginBridge: content scripts reach the worker through chrome.runtime ports from content.js, which adds no window listener and never posts to the page, and every port message is reported as source content. MAIN-world scripts run in the page's own JavaScript, so they get no bridge, no shim and no window.postMessage relay at all (as with WebKit and Chrome's own chrome.runtime), and a frame claiming source main is reported as background, so page JavaScript can never reach or speak for a plugin. Each extension's content core is keyed by a marker scoped to the plugin and the extension, so two bundled extensions never share one. Before the secret is written, every web_accessible_resources entry is percent-decoded until stable (at most 8 rounds), lowercased and stripped of leading / and ./ and doubled slashes; one that mentions __ardia, or whose glob (* spans folders, ? any one character) matches a shim file, refuses the extension. Disabling, reloading or quitting closes the listener, shuts every client socket and waits for every bridge thread to end",
       "checks": [
         "crates/ardia-app/src/plugins/v3/bridge_handshake.rs#pub fn handshake_refusal(",
         "crates/ardia-app/src/plugins/v3/bridge_handshake.rs#pub fn same_secret(",
         "crates/ardia-app/src/plugins/v3/bridge_handshake.rs#pub fn extension_origin(",
-        "crates/ardia-app/src/plugins/v3/bridge_handshake.rs#pub struct Patient",
+        "crates/ardia-app/src/plugins/v3/bridge_handshake.rs#pub fn handshake<",
         "crates/ardia-app/src/plugins/v3/bridge.rs#MAX_CLIENTS",
         "crates/ardia-app/src/plugins/v3/bridge.rs#MAX_WAITING",
         "crates/ardia-app/src/plugins/v3/bridge.rs#MAX_QUEUE_BYTES",
@@ -3015,7 +3171,6 @@
         "crates/ardia-app/src/plugins/v3/bridge_resources.rs#pub fn normalize_resource(",
         "crates/ardia-app/src/plugins/v3/bridge_shim.rs#pub fn mark(",
         "crates/ardia-app/src/plugins/v3/bridge_shim.rs#pub fn content_js(",
-        "crates/ardia-app/src/plugins/v3/bridge_local.rs#pub fn admit(",
         "crates/ardia-app/src/plugins/v3/bridge.rs#fn expire("
       ],
       "detected": false
@@ -3023,7 +3178,7 @@
     {
       "id": "programmable-plugin:bundled-extensions",
       "source": "plugin",
-      "guard": "contributes.extensions lists at most 8 extensions with unique names of 1 to 40 lowercase letters, digits, dashes or underscores and relative paths with no .., ~, backslash, colon, wildcard or control characters, and needs capabilities.extensions. Staging walks every path component refusing symbolic links, canonicalizes the source inside the plugin folder, copies at most 4096 files, 64 MB and 16 levels into <data>/PluginExtensions/<plugin>/<name>.next, where the manifest is checked and the shims written before it is promoted over <name> (the old tree waits in <name>.prev until every loaded profile that runs the extension has confirmed the reload or install, and is restored if the swap fails, any such profile can't be listed or any of them fails or times out; Chromium answers a reload of an unpacked extension only once it has loaded again under the same id), so a failed restage leaves the last working copy in place, and only folders or .crx files are taken. Before promotion the candidate's effective Chromium id is computed (the manifest key's id, or, with no key, Chromium's id for the final staged path: SHA-256 of the resolved absolute path, its first 16 bytes as a-p letters) and refused when it differs from the journaled id; a user-owned extension with that id refuses staging only when every loaded profile has one, and otherwise only the profiles holding a user copy are skipped. The bridge shim patches only Manifest V3 extensions and refuses one whose web_accessible_resources would expose __ardia/, and the secret files are written 0600. The ownership journal (journal.json, 1 MiB, atomic temp+rename) keeps only records with valid plugin ids, names, profile folders and 32-letter a-p extension ids; only journaled extensions are ever reloaded or uninstalled, an unpacked one is reloaded or uninstalled only while Chromium still loads it from the plugin's own folder (a user install that took the id is let go untouched) and only if its manifest key still names the journaled id, a CRX whose id the user already had is never adopted, every install is journaled as pending before the engine is asked so one that finishes after a timeout is adopted while wanted and uninstalled otherwise, CRX refreshes are tracked the same way, an install the journal can't record is uninstalled again and a failed rollback replaces its pending record with a cleanup record in one journal write (so a write over the cap keeps the original record), a cleanup record for an unpacked extension keeps the staged path and is uninstalled only while Chromium lists it at exactly that path, an install reply and its timeout are settled under one lock so a reply that lands at the deadline is either returned or handed to late tracking, never lost, records for profiles that aren't loaded are kept rather than forgotten, orphans from plugins no longer on are uninstalled at startup, background.service_worker must be a relative path inside the extension (no .., backslash, drive, root, NUL or empty segment) and every bridge file is created exclusively so a file the extension ships is never overwritten, every CRX install or refresh hands the engine its own immutable attempt file under .attempts that no rollback touches until the engine answers (stale ones are swept when nothing is in flight) and a late answer commits that file's digest, a failed update leaves both the staged tree and its last copy untouched while any reload of that folder is in flight and restores the last copy and reloads it back (after re-checking ownership and the listed folder) only once the last of those reloads settles, a rollback stays owed until the last copy is actually renamed back or confirmed missing and a restore that fails on I/O is retried on a timer and on every sync, an extension whose staged folder still has a reload, install or rollback in flight is never uninstalled, removed with its plugin or deleted from disk (stale-record cleanup, plugin removal and the orphan sweep defer it, and a late install in another profile for that folder is neither adopted against nor uninstalled) until the final reply settles and the deferred sync or cleanup runs, digests are recorded only after the last copy is renamed to <name>.drop and deleted (recovery only ever deletes a leftover .drop, never restores it), and the engine reloads an unpacked extension by parsing the folder itself, refusing another id or folder before anything registers, and refusing a reload whose extension no longer loads from the canonical staged folder the request names, both before the reload starts and again before it registers and reporting success only when the registry holds the new object in place of the prior one",
+      "guard": "contributes.extensions lists at most 8 extensions with unique names of 1 to 40 lowercase letters, digits, dashes or underscores and relative paths with no .., ~, backslash, colon, wildcard or control characters, and needs capabilities.extensions. Staging walks every path component refusing symbolic links, canonicalizes the source inside the plugin folder, copies at most 4096 files, 64 MB and 16 levels into <data>/PluginExtensions/<plugin>/<name>.next, where the manifest is checked and the shims written before it moves <name> aside and replaces it (restoring the previous copy on rename failure), so a failed restage leaves the last working copy in place, and only folders or .crx files are taken. Before it replaces <name> the candidate's effective Chromium id is computed (the manifest key's id, or, with no key, Chromium's id for the final staged path: SHA-256 of the resolved absolute path, its first 16 bytes as a-p letters) and refused when it differs from the journaled id; a user-owned extension with that id refuses staging only when every loaded profile has one, and otherwise only the profiles holding a user copy are skipped. The bridge shim patches only Manifest V3 extensions and refuses one whose web_accessible_resources would expose __ardia/, and the secret files are written 0600. The ownership journal (journal.json, 1 MiB, atomic temp+rename) keeps only records with valid plugin ids, names, profile folders and 32-letter a-p extension ids; only journaled extensions are ever reloaded or uninstalled, an unpacked one is reloaded or uninstalled only while Chromium still loads it from the plugin's own folder (a user install that took the id is let go untouched) and only if its manifest key still names the journaled id, a CRX whose id the user already had is never adopted, every install is journaled as pending before the engine is asked so unpacked installs cut short by a crash and confirmed (landed) CRX installs are adopted while wanted and uninstalled otherwise, an install the journal can't record is uninstalled again and a failed uninstall replaces its pending record with a cleanup record in one journal write (so a write over the cap keeps the original record), a cleanup record for an unpacked extension keeps the staged path and is uninstalled only while Chromium lists it at exactly that path, records for profiles that aren't loaded are kept rather than forgotten, orphans from plugins no longer on are uninstalled at startup, background.service_worker must be a relative path inside the extension (no .., backslash, drive, root, NUL or empty segment) and every bridge file is created exclusively so a file the extension ships is never overwritten, the serial extension lane bounds engine waits to 30 seconds and on timeout keeps the pending record while marking it landed if a late reply succeeds (so reconciliation and Safe Mode suspension still cover it), each profile's reload or install records its digest only once that profile confirms it (a profile that fails reports its own error and is retried on the next sync while the others keep the update), and the engine reloads an unpacked extension by parsing the folder itself, refusing another id or folder before anything registers, and refusing a reload whose extension no longer loads from the canonical staged folder the request names, both before the reload starts and again before it registers and reporting success only when the registry holds the new object in place of the prior one",
       "checks": [
         "crates/ardia-app/src/plugins/v3/contributions.rs#pub fn valid_relative(",
         "crates/ardia-app/src/plugins/v3/staging.rs#pub fn stage(",
@@ -3037,21 +3192,14 @@
         "crates/ardia-app/src/plugins/v3/extensions_round.rs#fn taken_over(",
         "crates/ardia-app/src/plugins/v3/extensions_round.rs#pub fn reconcile_pending(",
         "crates/ardia-app/src/plugins/v3/extensions.rs#pub fn vet(",
-        "crates/ardia-app/src/plugins/v3/extensions.rs#pub fn finish_staging(",
+        "crates/ardia-app/src/plugins/v3/lane.rs#pub struct EnvHost",
+        "crates/ardia-app/src/plugins/v3/extensions_round.rs#fn undo_install(",
         "crates/ardia-app/src/plugins/v3/crx.rs#pub fn id_for_path(",
         "crates/ardia-app/src/plugins/v3/journal.rs#pub fn swap_pending(",
-        "crates/ardia-app/src/plugins/v3/lane.rs#pub struct ReplySlot",
         "engine/chromium/src/chrome/browser/ardia/ac_extensions_reload.cc#AC_PROFILE_CALL(ac_extensions_reload)",
         "engine/chromium/src/chrome/browser/ardia/ac_extensions_reload.cc#ParsedReload ParseForReload(",
         "crates/ardia-app/src/plugins/v3/bridge_shim.rs#pub fn worker_inside(",
         "crates/ardia-app/src/plugins/v3/bridge_shim.rs#pub fn write_new(",
-        "crates/ardia-app/src/plugins/v3/extensions.rs#pub fn snapshot_crx(",
-        "crates/ardia-app/src/plugins/v3/inflight.rs#pub fn reload_settled(",
-        "crates/ardia-app/src/plugins/v3/inflight.rs#pub fn finish_rollback(",
-        "crates/ardia-app/src/plugins/v3/inflight.rs#pub fn hold_busy(",
-        "crates/ardia-app/src/plugins/v3/journal.rs#pub fn busy_under(",
-        "crates/ardia-app/src/plugins/v3/staging.rs#pub fn confirm(",
-        "crates/ardia-app/src/plugins/v3/journal.rs#pub fn rollback_owed(",
         "crates/ardia-app/src/plugins/v3/extensions.rs#pub fn reload_args("
       ],
       "detected": false
@@ -3084,6 +3232,49 @@
         "crates/ardia-app/src/plugins/v3/host/theme.rs#UI_OVERRIDES_OFF",
         "crates/ardia-theme/src/plugin_overlay.rs#pub fn role_value(",
         "crates/ardia-app/src/plugins/v3/pillars.rs#fn stop_live("
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:hot-reload",
+      "source": "plugin",
+      "guard": "The hot reloader watches only the folders of running, approved plugins and re-reads them on a 20 ms quiet window (at most 250 ms of continuous saves). Each rescan reads at most 4096 directory entries (files and folders together, counted as they are read) and 16 levels, never follows a symbolic link (symlink_metadata only), skips .git, node_modules and target, and hashes only files up to 256 KiB. An edit to plugin.json reloads through discovery, so a manifest whose capability hash changed stops the plugin until it is reviewed again; script and view edits restart only that plugin through Manager::reload, which Safe Mode refuses; CSS and userscript edits are re-read with read_plugin_file under the page-scripts limits; a bundled extension edit restages through the same staging, journal and rollback pipeline as an install and only reloads extensions the journal owns",
+      "checks": [
+        "crates/ardia-app/src/plugins/v3/hot_reload/fingerprint.rs#pub const MAX_ENTRIES",
+        "crates/ardia-app/src/plugins/v3/hot_reload/fingerprint.rs#symlink_metadata",
+        "crates/ardia-app/src/plugins/v3/hot_reload/plan.rs#pub fn classify(",
+        "crates/ardia-app/src/plugins/v3/hot_reload/apply.rs#pub fn apply(",
+        "crates/ardia-app/src/plugins/v3/pillars.rs#pub fn reread_page_assets(",
+        "crates/ardia-app/src/plugins/v3/manager.rs#SAFE_MODE_ON"
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:inspector",
+      "source": "plugin",
+      "guard": "The Plugin Inspector shows plugin-controlled text only as plain truncated text with control, line-separator and bidi characters stripped: console lines are clipped to 2048 bytes and the ring keeps the newest 200 per plugin, process output keeps 40 lines of at most 512 bytes for at most 64 processes per plugin, render timings track at most 64 views, and argv is the program and arguments the process host already resolved. Kill only reaches a process tree the plugin's own process host started (by its ledger id), CPU and memory come from proc_pidinfo, /proc or GetProcessTimes and K32GetProcessMemoryInfo without spawning anything, and Reload, Disable and Safe Mode go through the same Manager paths as Settings",
+      "checks": [
+        "crates/ardia-shell/src/diagnostics.rs#pub const CONSOLE_LINE_BYTES",
+        "crates/ardia-shell/src/diagnostics.rs#pub const RENDER_VIEWS",
+        "crates/ardia-app/src/plugins/v3/inspector/ledger.rs#pub const TAIL_LINE_BYTES",
+        "crates/ardia-app/src/plugins/v3/inspector/ledger.rs#pub const MAX_TRACKED",
+        "crates/ardia-app/src/plugins/v3/inspector/ledger.rs#pub fn inert(",
+        "crates/ardia-app/src/plugins/v3/inspector/mod.rs#pub fn kill(",
+        "crates/ardia-app/src/plugins/v3/inspector/proc_stats.rs#pub fn sample("
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:safe-mode-chord",
+      "source": "page",
+      "guard": "A focused page can never swallow Safe Mode: on macOS the Cmd+Option+Shift+R chord is in the engine's reserved key set and AppPolicy::pre_handle_key takes it before the page sees it, on Linux the engine's preHandleKey question hands Ctrl+Alt+Shift+R to Ardia while plugin chrome is active, and a plugin keymap can never bind or shadow the chord. Safe Mode latches all 35 chrome slots, every dock and every plugin shortcut and pauses every manifest 3 plugin, turning off (never uninstalling) only the extensions the plugin journal owns and recording which it turned off so leaving Safe Mode turns back on just those, and enable and reload refuse until the user leaves Safe Mode",
+      "checks": [
+        "crates/ardia-app/src/policy.rs#pub fn mac_safe_mode_chord(",
+        "crates/ardia-app/src/policy.rs#pub fn take_mac_safe_mode_key(",
+        "crates/ardia-ui/src/keybindings/plugins.rs#pub fn safe_mode_stroke(",
+        "crates/ardia-ui/src/chrome_slots.rs#pub fn enter_safe_mode(",
+        "crates/ardia-app/src/plugins/v3/manager_safe.rs#pub fn enter_safe_mode(",
+        "crates/ardia-app/src/plugins/v3/suspension.rs#pub fn suspend("
       ],
       "detected": false
     }
