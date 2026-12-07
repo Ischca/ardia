@@ -38,8 +38,16 @@ impl crate::AppCoordinator {
         }
     }
 
-    pub(crate) fn forget_resize_ack(&self, tab: EngineTabId) {
-        self.bridge.lock().resize_acks.forget(tab);
+    pub(crate) fn note_resize_ack_event(&self, event: &ardia_engine::EngineEvent) {
+        use ardia_engine::EngineEvent;
+        match event {
+            EngineEvent::DocumentCommitted { tab }
+            | EngineEvent::RendererGone { tab, .. }
+            | EngineEvent::TabWillClose { tab } => {
+                self.bridge.lock().resize_acks.forget(*tab);
+            }
+            _ => {}
+        }
     }
 
     pub(crate) fn prune_unbound_resize_acks(&self) {

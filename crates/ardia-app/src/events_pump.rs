@@ -435,6 +435,7 @@ impl AppCoordinator {
             self.note_plugin_page_commit(&event);
             self.settle_pending_link(&event);
             self.note_typed_redirect_event(&event);
+            self.note_resize_ack_event(&event);
             crate::pointer_hold::forget_ended(&event);
             if self.swallowed_by_internal_page(&event) {
                 continue;
@@ -815,7 +816,7 @@ impl AppCoordinator {
                 self.finish_adopting_offer(tab, false);
                 self.hidden_tab_removed(window, tab)
             }
-            EngineEvent::RendererGone { tab, .. } => self.forget_resize_ack(tab),
+            EngineEvent::RendererGone { .. } => {}
             EngineEvent::TabActivated { window, tab } => self.on_tab_activated(window, tab),
             EngineEvent::ActivationRequested { tab, .. } => {
                 if let Some(tab) = self.state_tab(tab) {
@@ -829,7 +830,6 @@ impl AppCoordinator {
                 }
             }
             EngineEvent::TabWillClose { tab } => {
-                self.forget_resize_ack(tab);
                 self.finish_adopting_offer(tab, false);
                 self.hidden_tab_will_close(tab);
                 self.on_tab_will_close(tab);
@@ -1342,7 +1342,6 @@ impl AppCoordinator {
             | EngineEvent::NavigationBecameDownload { .. }
             | EngineEvent::Responsive { .. } => {}
             EngineEvent::DocumentCommitted { tab: page } => {
-                self.forget_resize_ack(page);
                 self.note_document_committed_for_file_arms();
                 let tab = self.state_tab(page);
                 self.drop_app_link_asks_of_left_document(tab.as_ref(), Some(page));
