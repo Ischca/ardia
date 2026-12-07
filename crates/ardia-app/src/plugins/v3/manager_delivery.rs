@@ -96,7 +96,9 @@ impl Manager {
             .is_some_and(|effective| effective.enabled);
         if !wanted {
             self.unlink_programs(name, false);
-        } else if let Err(problem) = self.start_or_retire(name) {
+        } else if !self.refuses_in_safe_mode()
+            && let Err(problem) = self.start_or_retire(name)
+        {
             log::warn!(target: "ardia_app::plugins::v3", "{name} didn't start after its update: {problem}");
         }
         self.env.changed();
@@ -187,7 +189,7 @@ impl Manager {
             let mut book = self.book.lock();
             migrate::carry_over(&mut book, &manifest, verified, approved)?
         };
-        if outcome == Migration::Migrated {
+        if outcome == Migration::Migrated && !self.refuses_in_safe_mode() {
             self.enable_locked(name)?;
             self.env.changed();
         }

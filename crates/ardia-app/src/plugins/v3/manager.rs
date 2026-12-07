@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use ardia_shell::{DirectorySource, RuntimeConfig, ShellRuntime, ThemePalette};
 use ardia_telemetry::plugins_v3::{self as telemetry, Event, Failure, Timing};
-use ardia_ui::plugins::disclosure::AccessToggle;
 use ardia_ui::shell_widgets::{WidgetPolicy, plugin_widgets};
 use parking_lot::{Mutex, RwLock};
 
@@ -34,15 +33,13 @@ mod park;
 #[path = "manager_safe.rs"]
 mod safe;
 
-pub use safe::Inspected;
-
 #[path = "manager_catalog.rs"]
 mod catalog;
-
 #[path = "manager_delivery.rs"]
 mod delivery;
 
 pub use ops::theme_info;
+pub use safe::Inspected;
 
 pub struct ManagerConfig {
     pub data_dir: PathBuf,
@@ -558,52 +555,6 @@ impl Manager {
         telemetry::note(Event::Disabled);
         telemetry::took(Timing::Teardown, started.elapsed());
         true
-    }
-
-    pub fn reload(self: &Arc<Self>, id: &str) -> Result<(), String> {
-        let _serial = self.lifecycle.lock();
-        if self.refuses_in_safe_mode() {
-            return Err(super::safe_mode::SAFE_MODE_ON.into());
-        }
-        self.stop_locked(id, false);
-        self.discover_locked();
-        telemetry::note(Event::Reloaded);
-        self.start_or_retire(id)
-    }
-
-    pub fn set_grant(&self, id: &str, toggle: AccessToggle, on: bool) -> Result<bool, String> {
-        self.grant(id, toggle, on, None)
-    }
-
-    fn grant(
-        &self,
-        id: &str,
-        toggle: AccessToggle,
-        on: bool,
-        reviewed: Option<&str>,
-    ) -> Result<bool, String> {
-        let mut book = self.book.lock();
-        let manifest = self.manifest(id);
-        if on && let Some(reviewed) = reviewed {
-            let matches = |manifest: &ManifestV3| manifest.capability_hash() == reviewed;
-            let on_disk = self
-                .folder(id)
-                .and_then(|dir| discovery::load(&dir, id))
-                .and_then(Result::ok);
-            if !manifest.as_ref().is_some_and(matches) || !on_disk.as_ref().is_some_and(matches) {
-                return Err(STALE_REVIEW.to_owned());
-            }
-        }
-        let changed = match manifest {
-            Some(manifest) => book.set(&manifest, toggle, on),
-            None if toggle == AccessToggle::Enabled && !on => book.turn_off(id),
-            None => Ok(false),
-        };
-        drop(book);
-        if changed == Ok(true) {
-            telemetry::note(Event::GrantChanged);
-        }
-        changed
     }
 
     fn closing(&self) -> bool {

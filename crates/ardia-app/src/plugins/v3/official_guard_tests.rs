@@ -18,6 +18,7 @@ use super::programs::{LinkState, UNREVIEWED, v3_places};
 use super::programs_tests::{
     Bench, NoBrowser, Quiet, bench, enable, launcher, programs_manifest, tool, write_plugin,
 };
+use super::safe_mode::SafeModeReason;
 use super::settings_route::{LegacyPlugins, Route};
 use crate::plugins::programs::tests::{program_file, write_script};
 use crate::plugins::programs::{self, Bin, Places, owned_launchers, remove_still_held};
@@ -470,4 +471,25 @@ fn enabling_a_tampered_copy_withdraws_its_commands() {
     assert_eq!(second.enable("cli"), Err(TAMPERED_OFFICIAL.to_owned()));
     assert!(std::fs::symlink_metadata(launcher(&bench.scratch, "ardia")).is_err());
     second.shutdown();
+}
+
+#[test]
+fn an_update_during_safe_mode_waits_without_withdrawing_commands() {
+    let bench = bench();
+    install_cli(&bench);
+    assert!(bench.manager.enter_safe_mode(SafeModeReason::Inspector));
+    let newer = archive("1.1.0", "");
+    bench
+        .manager
+        .set_official_catalog(vec![entry(&newer, None)]);
+    bench
+        .manager
+        .install_official_archive("cli", &saved(&bench, &newer))
+        .unwrap();
+    assert!(!bench.manager.is_running("cli"));
+    assert!(std::fs::symlink_metadata(launcher(&bench.scratch, "ardia")).is_ok());
+    assert_eq!(bench.manager.exit_safe_mode(), Ok(1));
+    assert!(bench.manager.is_running("cli"));
+    assert!(std::fs::symlink_metadata(launcher(&bench.scratch, "ardia")).is_ok());
+    bench.manager.shutdown();
 }

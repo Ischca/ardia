@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use ardia_telemetry::plugins_v3::{self as telemetry, Event};
+
 use super::super::discovery::{self, Found};
 use super::super::manifest::valid_id;
 use super::super::pillars;
@@ -134,5 +136,16 @@ impl Manager {
                 Ok(())
             }
         }
+    }
+
+    pub fn reload(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let _serial = self.lifecycle.lock();
+        if self.refuses_in_safe_mode() {
+            return Err(super::super::safe_mode::SAFE_MODE_ON.into());
+        }
+        self.stop_locked(id, false);
+        self.discover_locked();
+        telemetry::note(Event::Reloaded);
+        self.start_or_retire(id)
     }
 }
