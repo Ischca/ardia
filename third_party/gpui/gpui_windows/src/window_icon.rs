@@ -165,13 +165,13 @@ mod tests {
     use windows::Win32::{
         Foundation::LRESULT,
         Graphics::Gdi::{
-            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
-            ReleaseDC,
+            BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC,
+            GetDIBits, GetObjectW, ReleaseDC,
         },
         UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, GCLP_HICON, GetClassLongPtrW,
-            GetIconInfo, ICONINFO, RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETICON,
-            WNDCLASSW,
+            GetIconInfo, ICONINFO, IsWindow, RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE,
+            WM_GETICON, WNDCLASSW,
         },
     };
     use windows::core::w;
@@ -251,6 +251,51 @@ mod tests {
                 let _ = DestroyWindow(self.0);
             }
         }
+    }
+
+    struct Fixture {
+        window: TestHwnd,
+        icon: WindowIcon,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            Self {
+                window: TestHwnd::new(),
+                icon: WindowIcon::default(),
+            }
+        }
+
+        fn show(&self, image: Option<RgbaImage>) -> bool {
+            self.icon.show(self.window.0, image.map(Arc::new))
+        }
+
+        fn rescale(&self, dpi: u32) -> bool {
+            self.icon.rescale(self.window.0, dpi)
+        }
+
+        fn icon(&self, kind: u32) -> isize {
+            self.window.icon(kind)
+        }
+    }
+
+    fn bitmap_size(icon: isize) -> (i32, i32) {
+        let mut info = ICONINFO::default();
+        unsafe { GetIconInfo(HICON(icon as _), &mut info) }.unwrap();
+        let mut bitmap = BITMAP::default();
+        let read = unsafe {
+            GetObjectW(
+                info.hbmColor.into(),
+                std::mem::size_of::<BITMAP>() as i32,
+                Some((&mut bitmap as *mut BITMAP).cast()),
+            )
+        };
+        unsafe {
+            let _ = DeleteObject(info.hbmColor.into());
+            let _ = DeleteObject(info.hbmMask.into());
+        }
+        assert_eq!(read, std::mem::size_of::<BITMAP>() as i32);
+        (bitmap.bmWidth, bitmap.bmHeight)
     }
 
     fn icon_is_alive(icon: isize) -> bool {
@@ -356,10 +401,11 @@ mod tests {
 
     #[test]
     fn the_icon_reaches_the_window_top_down_in_bgra_with_its_alpha() {
-        let window = TestHwnd::new();
-        let icon = WindowIcon::default();
-        assert!(icon.show(window.0, Some(Arc::new(corners(32)))));
-        let pixels = icon_pixels(window.icon(ICON_BIG), 32);
+        let fixture = Fixture::new();
+        assert!(fixture.show(Some(corners(32))));
+        let big = fixture.icon(ICON_BIG);
+        assert_eq!(bitmap_size(big), (32, 32));
+        let pixels = icon_pixels(big, 32);
         assert_eq!(pixels[0], [0, 0, 255, 255]);
         assert_eq!(pixels[31], [0, 255, 0, 128]);
         assert_eq!(pixels[31 * 32], [255, 0, 0, 255]);
@@ -368,48 +414,62 @@ mod tests {
 
     #[test]
     fn a_picked_icon_reaches_the_window_and_clearing_it_keeps_the_class_icon() {
-        let window = TestHwnd::new();
-        let class = window.class_icon();
+        let fixture = Fixture::new();
+        let class = fixture.window.class_icon();
         assert_eq!(class, class_icon());
-        let icon = WindowIcon::default();
-        assert!(icon.show(window.0, Some(Arc::new(artwork(128)))));
-        assert_ne!(window.icon(ICON_BIG), 0);
-        assert_ne!(window.icon(ICON_SMALL), 0);
+        assert!(fixture.show(Some(artwork(128))));
+        let (first_big, first_small) = (fixture.icon(ICON_BIG), fixture.icon(ICON_SMALL));
+        assert!(icon_is_alive(first_big) && icon_is_alive(first_small));
 
-        assert!(icon.show(window.0, Some(Arc::new(artwork(64)))));
-        assert_ne!(window.icon(ICON_BIG), 0);
-        assert_ne!(window.icon(ICON_SMALL), 0);
+        assert!(fixture.show(Some(artwork(64))));
+        let (big, small) = (fixture.icon(ICON_BIG), fixture.icon(ICON_SMALL));
+        assert!(icon_is_alive(big) && icon_is_alive(small));
+        assert!(!icon_is_alive(first_big) && !icon_is_alive(first_small));
 
-        assert!(icon.show(window.0, None));
-        assert_eq!(window.icon(ICON_BIG), 0);
-        assert_eq!(window.icon(ICON_SMALL), 0);
-        assert_eq!(window.class_icon(), class);
+        assert!(fixture.show(None));
+        assert_eq!(fixture.icon(ICON_BIG), 0);
+        assert_eq!(fixture.icon(ICON_SMALL), 0);
+        assert!(!icon_is_alive(big) && !icon_is_alive(small));
+        assert_eq!(fixture.window.class_icon(), class);
         assert!(icon_is_alive(class));
-        assert!(!icon.rescale(window.0, 192));
+        assert!(!fixture.rescale(192));
     }
 
     #[test]
     fn a_dpi_change_rebuilds_only_the_small_icon_at_the_new_size() {
-        let window = TestHwnd::new();
-        let icon = WindowIcon::default();
-        assert!(icon.show(window.0, Some(Arc::new(artwork(128)))));
-        let big = window.icon(ICON_BIG);
-        assert!(icon.rescale(window.0, 192));
-        let side = small_icon_side(192);
-        assert!(side > small_icon_side(96));
-        let small = window.icon(ICON_SMALL);
-        assert_ne!(small, 0);
-        assert_eq!(icon_pixels(small, side).len(), (side * side) as usize);
-        assert_eq!(window.icon(ICON_BIG), big);
+        let fixture = Fixture::new();
+        assert!(fixture.show(Some(artwork(128))));
+        let big = fixture.icon(ICON_BIG);
+        let before = fixture.icon(ICON_SMALL);
+        let side = small_icon_side(192) as i32;
+        assert!(side > small_icon_side(96) as i32);
+
+        assert!(fixture.rescale(192));
+        let small = fixture.icon(ICON_SMALL);
+        assert_eq!(bitmap_size(small), (side, side));
+        assert_eq!(fixture.icon(ICON_BIG), big);
+        assert_eq!(bitmap_size(big), (128, 128));
+        assert!(!icon_is_alive(before));
+    }
+
+    #[test]
+    fn tearing_down_destroys_the_window_and_then_frees_its_icons() {
+        let fixture = Fixture::new();
+        assert!(fixture.show(Some(artwork(64))));
+        let hwnd = fixture.window.0;
+        let (big, small) = (fixture.icon(ICON_BIG), fixture.icon(ICON_SMALL));
+        drop(fixture);
+        assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());
+        assert!(!icon_is_alive(big) && !icon_is_alive(small));
     }
 
     #[test]
     fn an_empty_image_is_refused_and_keeps_the_current_icon() {
-        let window = TestHwnd::new();
-        let icon = WindowIcon::default();
-        assert!(icon.show(window.0, Some(Arc::new(artwork(32)))));
-        let shown = window.icon(ICON_BIG);
-        assert!(!icon.show(window.0, Some(Arc::new(RgbaImage::new(0, 0)))));
-        assert_eq!(window.icon(ICON_BIG), shown);
+        let fixture = Fixture::new();
+        assert!(fixture.show(Some(artwork(32))));
+        let shown = fixture.icon(ICON_BIG);
+        assert!(!fixture.show(Some(RgbaImage::new(0, 0))));
+        assert_eq!(fixture.icon(ICON_BIG), shown);
+        assert!(icon_is_alive(shown));
     }
 }
