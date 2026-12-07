@@ -77,10 +77,11 @@ impl Destination {
 }
 pub const PROFILE_SLIDE: f32 = 24.0;
 pub const REMOVED_PIN_TITLE: &str = "Removed Pinned Tab";
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct DockSlide {
     duration: Duration,
     held_counted: bool,
+    decided: Option<(Vec<TabId>, bool)>,
 }
 
 pub const PAGE_FOCUS_RESTORE_WINDOW: Duration = Duration::from_secs(1);
@@ -1085,6 +1086,7 @@ impl BrowserWindowView {
             self.dock_slide = (!duration.is_zero()).then_some(DockSlide {
                 duration,
                 held_counted: false,
+                decided: None,
             });
             if !duration.is_zero() {
                 window.hold_interactive_motion();
@@ -4398,11 +4400,26 @@ impl BrowserWindowView {
         if !self.dock.running(now) {
             return false;
         }
-        let slowest = self.slowest_resize_ack();
+        let Some(slide) = self.dock_slide.as_ref() else {
+            return false;
+        };
+        let panes: Vec<TabId> = self
+            .visible_tabs()
+            .iter()
+            .map(|tab| tab.id.clone())
+            .collect();
+        if let Some((decided_for, held)) = &slide.decided
+            && *decided_for == panes
+        {
+            return *held;
+        }
+        let held = self
+            .slowest_resize_ack()
+            .is_some_and(|ack| ack > slide.duration);
         let Some(slide) = self.dock_slide.as_mut() else {
             return false;
         };
-        let held = slowest.is_some_and(|ack| ack > slide.duration);
+        slide.decided = Some((panes, held));
         if held && !slide.held_counted {
             slide.held_counted = true;
             ardia_telemetry::counts::count("sidebar_slides_held_page_width");

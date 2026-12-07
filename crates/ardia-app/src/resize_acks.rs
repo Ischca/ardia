@@ -28,6 +28,10 @@ impl ResizeAcks {
     pub fn keep_only(&mut self, bound: impl Fn(EngineTabId) -> bool) {
         self.0.retain(|tab, _| bound(*tab));
     }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
 }
 
 impl crate::AppCoordinator {
@@ -50,8 +54,12 @@ impl crate::AppCoordinator {
         }
     }
 
-    pub(crate) fn prune_unbound_resize_acks(&self) {
+    pub(crate) fn invalidate_resize_acks_after_overflow(&self, resync: bool) {
         let mut bridge = self.bridge.lock();
+        if resync {
+            bridge.resize_acks.clear();
+            return;
+        }
         let bridge = &mut *bridge;
         let tabs = &bridge.tabs;
         bridge
@@ -191,6 +199,27 @@ mod tests {
             world.pump();
             assert_eq!(stored(&world, stray), None);
             assert_eq!(world.app.resize_ack_latency(&bound), Some(SLOW));
+        }
+
+        #[test]
+        fn a_hard_overflow_forgets_every_sample_it_may_have_outlived() {
+            let world = World::new(2);
+            let tabs: Vec<_> = world.hidden.clone();
+            for tab in &tabs {
+                acked(&world, world.engine_tab(tab));
+                assert_eq!(world.app.resize_ack_latency(tab), Some(SLOW));
+            }
+            world.engine.emit(EngineEvent::EventsDropped {
+                count: 40,
+                resync: true,
+            });
+            world.pump();
+            for tab in &tabs {
+                assert!(world.app.engine_tab(tab).is_some(), "{tab} stays bound");
+                assert_eq!(world.app.resize_ack_latency(tab), None, "{tab}");
+            }
+            acked(&world, world.engine_tab(&tabs[0]));
+            assert_eq!(world.app.resize_ack_latency(&tabs[0]), Some(SLOW));
         }
     }
 }

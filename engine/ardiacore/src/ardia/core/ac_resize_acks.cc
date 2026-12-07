@@ -45,6 +45,10 @@ class ResizeAckWatch : public content::WebContentsObserver,
   }
 
   void RenderWidgetHostDidUpdateVisualProperties(content::RenderWidgetHost* widget) override {
+    if (std::exchange(ack_may_be_stale_, false)) {
+      DropPending();
+      return;
+    }
     if (sent_at_.is_null() || widget != sent_to_) {
       return;
     }
@@ -55,12 +59,14 @@ class ResizeAckWatch : public content::WebContentsObserver,
 
   void RenderWidgetHostDestroyed(content::RenderWidgetHost*) override {
     observation_.Reset();
+    ack_may_be_stale_ = false;
     DropPending();
   }
 
   void RenderFrameHostChanged(content::RenderFrameHost*, content::RenderFrameHost* new_host) override {
     if (new_host && new_host->IsInPrimaryMainFrame()) {
       observation_.Reset();
+      ack_may_be_stale_ = false;
       DropPending();
     }
   }
@@ -69,11 +75,13 @@ class ResizeAckWatch : public content::WebContentsObserver,
 
   void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override {
     observation_.Reset();
+    ack_may_be_stale_ = false;
     DropPending();
   }
 
   void OnVisibilityChanged(content::Visibility visibility) override {
     if (visibility == content::Visibility::HIDDEN) {
+      ack_may_be_stale_ = ack_may_be_stale_ || !sent_at_.is_null();
       DropPending();
     }
   }
@@ -94,6 +102,7 @@ class ResizeAckWatch : public content::WebContentsObserver,
   ResizeAcked acked_;
   raw_ptr<content::RenderWidgetHost> sent_to_ = nullptr;
   base::TimeTicks sent_at_;
+  bool ack_may_be_stale_ = false;
   base::ScopedObservation<content::RenderWidgetHost, content::RenderWidgetHostObserver>
       observation_{this};
 

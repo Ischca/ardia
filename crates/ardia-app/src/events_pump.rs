@@ -790,7 +790,7 @@ impl AppCoordinator {
                 if resync {
                     self.resync();
                 }
-                self.prune_unbound_resize_acks();
+                self.invalidate_resize_acks_after_overflow(resync);
                 self.hidden_reconcile();
                 self.post(|coordinator| {
                     crate::control_ops::devtools::reconcile(coordinator);

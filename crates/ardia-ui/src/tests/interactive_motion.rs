@@ -633,6 +633,35 @@ fn dock_slide_rechecks_the_hold_when_the_shown_tab_changes_or_the_slide_turns_ba
         Sharing::count_of(&counts, "sidebar_slides_held_page_width"),
         2
     );
+
+    toggle(cx);
+    let mut held_through = vec![width(cx), step(cx)];
+    browser
+        .host
+        .set_resize_ack_latency(slow, Some(Duration::from_millis(20)));
+    for _ in 0..4 {
+        held_through.push(step(cx));
+    }
+    assert!(
+        held_through.iter().all(|w| *w == undocked),
+        "a fast ack for the same page mid-slide released its hold: {held_through:?}"
+    );
+    motion_clock::advance(Duration::from_millis(200));
+    assert_eq!(width(cx), undocked);
+    toggle(cx);
+    let next_slide = [width(cx), step(cx), step(cx)];
+    assert!(
+        next_slide[1] < next_slide[0] && next_slide[2] < next_slide[1],
+        "the next slide didn't use the page's new fast ack: {next_slide:?}"
+    );
+    motion_clock::advance(Duration::from_millis(300));
+    assert_eq!(width(cx), docked);
+    let counts = sharing.taken();
+    assert_eq!(Sharing::count_of(&counts, "sidebar_slides"), 2);
+    assert_eq!(
+        Sharing::count_of(&counts, "sidebar_slides_held_page_width"),
+        1
+    );
     browser
         .handle
         .update(cx, |_, window, _| window.remove_window())
