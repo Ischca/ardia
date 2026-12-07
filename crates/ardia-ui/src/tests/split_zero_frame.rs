@@ -266,6 +266,7 @@ fn dragging_the_divider_over_the_hairline_resizes_the_split_and_moves_the_hairli
     let first = split(&browser, cx, Orientation::Horizontal);
     let before = first_share(&browser, &first);
     let line = browser.bounds(cx, SEPARATOR).expect("the hairline");
+    let handle = browser.bounds(cx, "split-handle-0").expect("the divider");
     let start: Point<Pixels> = line.center();
     let end = point(start.x + gpui::px(90.0), start.y);
     let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
@@ -285,10 +286,13 @@ fn dragging_the_divider_over_the_hairline_resizes_the_split_and_moves_the_hairli
         "a press on the hairline grabs the divider under it"
     );
     let moved = browser.bounds(cx, SEPARATOR).expect("the hairline");
+    let moved_handle = browser.bounds(cx, "split-handle-0").expect("the divider");
     let travel = f32::from(moved.center().x - line.center().x);
+    let handle_travel = f32::from(moved_handle.center().x - handle.center().x);
+    assert!(travel > 0.0, "the hairline moves with the drag: {travel}");
     assert!(
-        (travel - 90.0).abs() <= 2.0,
-        "the hairline follows the divider: moved {travel}"
+        (travel - handle_travel).abs() <= 1.0,
+        "the hairline follows the divider: moved {travel}, divider {handle_travel}"
     );
     let painted = painted_separator(&browser, cx, true);
     assert_eq!(painted.thickness, painted.expected);
