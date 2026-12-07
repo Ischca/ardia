@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -3425,6 +3425,7 @@ pub struct GridTarget {
     pub current: bool,
     pub floor: f32,
     pub scrolls: bool,
+    pub scroll_at_bounds: Rc<Cell<Option<f32>>>,
 }
 
 fn index_head(heads: &[(TabId, bool)], gap: Option<usize>, slot: usize) -> Option<TabId> {
@@ -3440,7 +3441,13 @@ impl GridTarget {
         }
         let pointer = event.event.position;
         note_sidebar(&self.window, self.sidebar);
-        self.aim(event.bounds, pointer, event.drag(cx).tab.clone(), win, cx);
+        self.aim(
+            (event.bounds, self.scroll_at_bounds.get()),
+            pointer,
+            event.drag(cx).tab.clone(),
+            win,
+            cx,
+        );
         aim_edge(&self.window, &self.emit, self.sidebar, pointer, win, cx);
     }
 
@@ -3450,6 +3457,10 @@ impl GridTarget {
                 if !self.current {
                     return;
                 }
+                let scroll = self
+                    .scrolls
+                    .then(|| with_drag(&self.window, |s| s.scroll_shift_now()));
+                self.scroll_at_bounds.set(scroll);
                 let resting = with_drag(&self.window, |s| {
                     (matches!(s.lift, LiftPhase::Lifted) && s.tiles.is_none())
                         .then(|| s.pointer.zip(s.dragging.clone()))
@@ -3457,7 +3468,7 @@ impl GridTarget {
                 });
                 if let Some((pointer, dragged)) = resting {
                     window.on_next_frame(move |window, cx| {
-                        self.aim(bounds, pointer, dragged, window, cx)
+                        self.aim((bounds, scroll), pointer, dragged, window, cx)
                     });
                 }
             },
@@ -3470,12 +3481,13 @@ impl GridTarget {
 
     fn aim(
         &self,
-        bounds: Bounds<Pixels>,
+        geometry: (Bounds<Pixels>, Option<f32>),
         pointer: Point<Pixels>,
         dragged: TabId,
         win: &mut Window,
         cx: &mut App,
     ) {
+        let (bounds, scroll) = geometry;
         let total = self.cells + 1;
         let fit = fitted_grid(total, self.inner, self.balanced, self.scale);
         let width = fit.width;
@@ -3483,7 +3495,7 @@ impl GridTarget {
         with_drag(&self.window, |s| {
             s.tiles = Some(bounds);
             s.tiles_floor = floor;
-            s.tiles_scroll = self.scrolls.then(|| s.scroll_shift_now());
+            s.tiles_scroll = scroll;
             s.pin_zone = false;
             s.tile_target = Some(width);
         });
