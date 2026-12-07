@@ -34,6 +34,7 @@ pub enum Anchor {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Place {
     pub anchor: Anchor,
+    pub pane: Anchor,
     pub width: f32,
     pub height: f32,
 }
@@ -49,27 +50,48 @@ impl Place {
                     .or_else(|| c.window.kind.shows_sidebar().then(|| layout.resting_peek()))
             })
             .flatten();
-        let anchor = match field_sidebar {
-            Some(sidebar) => {
-                let top = sidebar.y + layout.first_row_top - ARC_FIELD_GAP + BELOW_FIELD;
-                if layout.trailing {
-                    Anchor::Right {
-                        top,
-                        right: (layout.width - sidebar.right()) + SIDEBAR_INSET,
-                    }
-                } else {
-                    Anchor::Left {
-                        top,
-                        left: sidebar.x + SIDEBAR_INSET,
-                    }
+        let field = field_sidebar.map(|sidebar| {
+            let top = sidebar.y + layout.first_row_top - ARC_FIELD_GAP + BELOW_FIELD;
+            if layout.trailing {
+                Anchor::Right {
+                    top,
+                    right: (layout.width - sidebar.right()) + SIDEBAR_INSET,
+                }
+            } else {
+                Anchor::Left {
+                    top,
+                    left: sidebar.x + SIDEBAR_INSET,
                 }
             }
-            None => toolbar_anchor(layout, bookmarks_bar, active_pane(c)),
-        };
+        });
         Place {
-            anchor,
+            anchor: field.unwrap_or_else(|| toolbar_anchor(layout, bookmarks_bar, None)),
+            pane: field.unwrap_or_else(|| toolbar_anchor(layout, bookmarks_bar, active_pane(c))),
             width: layout.width,
             height: layout.height,
+        }
+    }
+
+    pub fn anchor_for(&self, hang: Hang) -> Anchor {
+        match hang {
+            Hang::Window => self.anchor,
+            Hang::Pane => self.pane,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hang {
+    Window,
+    Pane,
+}
+
+impl Dialog {
+    fn hang(&self) -> Option<Hang> {
+        match self {
+            Dialog::Added { .. } => Some(Hang::Pane),
+            Dialog::AllTabs { .. } => Some(Hang::Window),
+            Dialog::Editor { .. } => None,
         }
     }
 }
@@ -881,7 +903,9 @@ pub fn render(
     let tree = tree?;
     let template = template(ctx);
     let mut body: Vec<AnyElement> = Vec::new();
-    let (title, width, placed): (SharedString, f32, bool) = match dialog {
+    let hang = dialog.hang();
+    let placed = hang.is_some();
+    let (title, width): (SharedString, f32) = match dialog {
         Dialog::Added { editing, .. } => (
             if *editing {
                 "Edit Bookmark"
@@ -890,13 +914,10 @@ pub fn render(
             }
             .into(),
             ADDED_WIDTH,
-            true,
         ),
-        Dialog::AllTabs { tabs, .. } => (
-            format!("Bookmark {} Tabs", tabs.len()).into(),
-            ADDED_WIDTH,
-            true,
-        ),
+        Dialog::AllTabs { tabs, .. } => {
+            (format!("Bookmark {} Tabs", tabs.len()).into(), ADDED_WIDTH)
+        }
         Dialog::Editor {
             bookmark,
             folder_kind,
@@ -910,7 +931,6 @@ pub fn render(
             }
             .into(),
             EDITOR_WIDTH,
-            false,
         ),
     };
     let name_label = match dialog {
@@ -1093,8 +1113,8 @@ pub fn render(
                 close(&dismiss, cx);
             }
         });
-    let backdrop = if placed {
-        let (left, top) = match place.anchor {
+    let backdrop = if let Some(hang) = hang {
+        let (left, top) = match place.anchor_for(hang) {
             Anchor::Right { top, right } => (place.width - right - width, top),
             Anchor::Left { top, left } => (left, top),
         };
@@ -1284,5 +1304,51 @@ mod tests {
             toolbar_anchor(&layout, 0.0, Some(stray)),
             "stray pane",
         );
+    }
+
+    #[test]
+    fn bookmark_all_tabs_keeps_the_window_anchor_while_the_added_popup_follows_the_pane() {
+        let layout = laid_out(false, 0.0);
+        let [_, bottom_pane] = pane_bars(&layout, ardia_state::model::Orientation::Vertical);
+        let place = Place {
+            anchor: toolbar_anchor(&layout, 0.0, None),
+            pane: toolbar_anchor(&layout, 0.0, Some(bottom_pane)),
+            width: layout.width,
+            height: layout.height,
+        };
+        assert_ne!(place.anchor, place.pane);
+        assert_eq!(
+            place.anchor_for(Hang::Window),
+            toolbar_anchor(&layout, 0.0, None)
+        );
+        assert_eq!(place.anchor_for(Hang::Pane), place.pane);
+        let (_, right_edge, top) = popup_box(&layout, place.anchor_for(Hang::Window));
+        assert_near(right_edge, layout.card.right() - RIGHT_INSET);
+        assert_near(top, layout.card.y + layout.toolbar - BELOW_TOOLBAR);
+    }
+
+    #[test]
+    fn a_zero_toolbar_window_hangs_a_lower_pane_popup_from_the_pane_top() {
+        let mut layout = crate::window::layout::floating_for_tests(false, 1.0);
+        layout.toolbar = 0.0;
+        let page = layout.page();
+        let rects = pane_rects(
+            &split(ardia_state::model::Orientation::Vertical),
+            page.w,
+            page.h,
+            layout.frame.split_gap,
+        );
+        let [top_pane, bottom_pane] =
+            [rects[0].1, rects[1].1].map(|rect| PaneBar { rect, bar: 0.0 });
+
+        let on_top = toolbar_anchor(&layout, 0.0, Some(top_pane));
+        assert_eq!(on_top, toolbar_anchor(&layout, 0.0, None));
+        assert_inside_window(&layout, on_top, "zero-toolbar top pane");
+
+        let on_bottom = toolbar_anchor(&layout, 0.0, Some(bottom_pane));
+        let (_, right_edge, top) = popup_box(&layout, on_bottom);
+        assert_near(right_edge, layout.card.right() - RIGHT_INSET);
+        assert_near(top, layout.card.y + bottom_pane.rect.y - BELOW_TOOLBAR);
+        assert_inside_window(&layout, on_bottom, "zero-toolbar bottom pane");
     }
 }
