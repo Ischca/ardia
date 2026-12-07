@@ -92,6 +92,7 @@ int PortArg(const base::DictValue& dict) {
 base::Time CreationKeepingExpiry(base::Time creation,
                                  std::optional<base::Time> expires,
                                  net::CookieSourceScheme scheme,
+                                 net::CookieSameSite same_site,
                                  base::Time now) {
   if (!expires) {
     return creation;
@@ -103,7 +104,12 @@ base::Time CreationKeepingExpiry(base::Time creation,
   if (*expires - longest_lifetime <= creation) {
     return creation;
   }
-  return std::min(*expires - longest_lifetime, now);
+  const base::Time latest =
+      same_site == net::CookieSameSite::UNSPECIFIED
+          ? std::max(creation,
+                     now - net::kLaxAllowUnsafeMaxAge - base::Seconds(1))
+          : now;
+  return std::min(*expires - longest_lifetime, latest);
 }
 
 struct Imported {
@@ -155,12 +161,14 @@ std::optional<Imported> ToCookie(const base::Value& entry, base::Time now) {
     creation = now;
   }
   const std::optional<base::Time> expires = TimeArg(*dict, "expires");
+  const net::CookieSameSite same_site =
+      SameSiteArg(StringArg(*dict, "sameSite"));
   const base::Time stored_creation = CreationKeepingExpiry(
       creation, expires,
       secure || source_url.SchemeIsCryptographic()
           ? net::CookieSourceScheme::kSecure
           : net::CookieSourceScheme::kNonSecure,
-      now);
+      same_site, now);
   base::Time last_access = TimeArg(*dict, "lastAccess").value_or(creation);
   if (last_access < stored_creation) {
     last_access = stored_creation;
@@ -187,8 +195,7 @@ std::optional<Imported> ToCookie(const base::Value& entry, base::Time now) {
       net::CanonicalCookie::CreateSanitizedCookie(
           source_url, *name, *value, domain_cookie ? *domain : std::string(),
           *path, stored_creation, expires.value_or(base::Time()), last_access,
-          secure, dict->FindBool("httpOnly").value_or(false),
-          SameSiteArg(StringArg(*dict, "sameSite")),
+          secure, dict->FindBool("httpOnly").value_or(false), same_site,
           PriorityArg(StringArg(*dict, "priority")), std::move(partition_key),
           &status);
   if (!cookie || cookie->IsExpired(now)) {

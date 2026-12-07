@@ -369,7 +369,8 @@ base::DictValue Imported(std::string name,
                          double expires,
                          int source_port,
                          std::string value = "signed-in",
-                         bool secure = true) {
+                         bool secure = true,
+                         std::string same_site = "lax") {
   return base::DictValue()
       .Set("name", std::move(name))
       .Set("value", std::move(value))
@@ -377,7 +378,7 @@ base::DictValue Imported(std::string name,
       .Set("path", std::string("/"))
       .Set("secure", secure)
       .Set("httpOnly", true)
-      .Set("sameSite", std::string("lax"))
+      .Set("sameSite", std::move(same_site))
       .Set("priority", std::string("medium"))
       .Set("sourceScheme", std::string(secure ? "secure" : "nonSecure"))
       .Set("sourcePort", source_port)
@@ -500,6 +501,25 @@ void TheNewerCopyWinsEvenWhenTheOlderOneExpiresLater(bool newer_last) {
   Expect(Count(carry, "existing") == 1, scenario, "the older copy counts as existing");
 }
 
+void AnOldUnspecifiedCookieGetsNoNewLaxPostGrace() {
+  const std::string scenario = "a two-year-old SameSite-unspecified cookie expiring 400 days from now";
+  const double now = base::Time::now_ms;
+  const double grace_ends = now - 2 * 60 * 1000.0;
+  Carry carry = CarryBack({}, Entries(Imported("sid", "example.com", now - 730 * kDayMs, now + 400 * kDayMs, 443,
+                                               "signed-in", true, "unspecified")),
+                          false);
+  Expect(Count(carry, "imported") == 1, scenario, "one imported, " + std::to_string(Count(carry, "imported")));
+  const CanonicalCookie* cookie = Find(carry, "sid");
+  Expect(cookie != nullptr, scenario, "sid is in Chromium");
+  if (!cookie) return;
+  Expect(cookie->SameSite() == CookieSameSite::UNSPECIFIED, scenario, "sid keeps SameSite unspecified");
+  Expect(cookie->CreationDate() < base::Time::FromMillisecondsSinceUnixEpoch(grace_ends), scenario,
+         "sid is created before the Lax+POST grace window");
+  Expect(!cookie->IsExpired(base::Time::Now()), scenario, "sid is live");
+  Expect(cookie->ExpiryDate() == base::Time::FromMillisecondsSinceUnixEpoch(grace_ends - 1000 + 400 * kDayMs),
+         scenario, "sid loses at most the grace window from its expiry");
+}
+
 }
 
 int main() {
@@ -533,6 +553,7 @@ int main() {
   ANonSecureSignInKeepsItsExpiry(true);
   TheNewerCopyWinsEvenWhenTheOlderOneExpiresLater(true);
   TheNewerCopyWinsEvenWhenTheOlderOneExpiresLater(false);
+  AnOldUnspecifiedCookieGetsNoNewLaxPostGrace();
   if (failures) {
     std::printf("%d failures\n", failures);
     return 1;

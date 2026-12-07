@@ -17,6 +17,8 @@ class TimeDelta {
   double ms_ = 0;
 };
 constexpr double kMillisecondsPerDay = 24.0 * 60 * 60 * 1000;
+constexpr TimeDelta Seconds(int seconds) { return TimeDelta::FromMilliseconds(seconds * 1000.0); }
+constexpr TimeDelta Minutes(int minutes) { return TimeDelta::FromMilliseconds(minutes * 60.0 * 1000); }
 constexpr TimeDelta Hours(int hours) { return TimeDelta::FromMilliseconds(hours * 60.0 * 60 * 1000); }
 constexpr TimeDelta Days(int days) { return TimeDelta::FromMilliseconds(days * kMillisecondsPerDay); }
 class Time {
