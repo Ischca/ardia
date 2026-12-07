@@ -9,6 +9,7 @@ const themeScript = header.slice(header.indexOf('R"JS(') + 5, header.indexOf(')J
 const macScript = read("../../../../crates/ardia-engine/src/page_script.js");
 const linkSession = read("../src/ardia/win/page_links_session.cc");
 const linkHeard = read("../src/ardia/win/page_links.cc");
+const tabState = read("../src/ardia/win/tab_state.cc");
 
 function element(tag, style = {}, parent = null) {
   const attributes = {};
@@ -26,38 +27,59 @@ function element(tag, style = {}, parent = null) {
   };
 }
 
-function run({ top = true, protocol = "https:", metas = [], headerColor = null, bodyColor = "rgb(255, 255, 255)", times = 1 } = {}) {
+function eventTarget() {
+  const listeners = [];
+  return {
+    addEventListener: (type, fn) => listeners.push({ type, fn }),
+    removeEventListener() {},
+    dispatch: (type, init = {}) => {
+      for (const entry of listeners.filter((l) => l.type === type)) entry.fn({ type, isTrusted: true, ...init });
+    },
+  };
+}
+
+function meta(content, media) {
+  const node = element("meta");
+  node.setAttribute("name", "theme-color");
+  node.setAttribute("content", content);
+  if (media) node.setAttribute("media", media);
+  return node;
+}
+
+function page({ top = true, protocol = "https:", metas = [], headerColor = null, bodyColor = "rgb(255, 255, 255)" } = {}) {
   const sent = [];
   const documentElement = element("html");
   const body = element("body", { backgroundColor: bodyColor }, documentElement);
-  const head = element("head", {}, documentElement);
-  const bar = headerColor ? element("header", { backgroundColor: headerColor, position: "sticky" }, body) : null;
-  const metaNodes = metas.map(({ content, media }) => {
-    const meta = element("meta");
-    meta.setAttribute("name", "theme-color");
-    meta.setAttribute("content", content);
-    if (media) meta.setAttribute("media", media);
-    return meta;
-  });
+  let headNode = element("head", {}, documentElement);
+  let metaNodes = metas.map(({ content, media }) => meta(content, media));
+  let bar = headerColor ? element("header", { backgroundColor: headerColor, position: "sticky" }, body) : null;
   const probes = [];
+  const observed = [];
+  let mutations = null;
+  let timers = [];
+  let frames = [];
+  let nextTimer = 1;
+  const documentEvents = eventTarget();
+  const windowEvents = eventTarget();
   const document = {
     readyState: "complete",
     documentElement,
     body,
-    head,
+    get head() {
+      return headNode;
+    },
     scrollingElement: documentElement,
     querySelectorAll: () => metaNodes,
     elementFromPoint: () => bar ?? body,
-    addEventListener() {},
+    addEventListener: documentEvents.addEventListener,
+    removeEventListener() {},
     createElement: (tag) => {
       const probe = element(tag);
       probes.push(probe);
       return probe;
     },
   };
-  const window = {};
   const sandbox = {
-    window,
     document,
     location: { protocol },
     innerWidth: 1280,
@@ -68,24 +90,70 @@ function run({ top = true, protocol = "https:", metas = [], headerColor = null, 
     parseInt,
     parseFloat,
     MutationObserver: class {
-      observe() {}
+      constructor(callback) {
+        mutations = callback;
+      }
+      observe(target, options) {
+        observed.push({ target, options });
+      }
     },
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
     getComputedStyle: (el) => (probes.includes(el) ? { color: el.style.color } : el._style),
-    requestAnimationFrame() {},
-    setTimeout: () => 0,
-    clearTimeout() {},
-    addEventListener() {},
+    requestAnimationFrame: (fn) => frames.push(fn),
+    setTimeout: (fn, ms = 0) => {
+      const id = nextTimer++;
+      timers.push({ id, fn, ms });
+      return id;
+    },
+    clearTimeout: (id) => {
+      timers = timers.filter((t) => t.id !== id);
+    },
+    addEventListener: windowEvents.addEventListener,
+    removeEventListener() {},
     ardiaPeekSend: (payload) => sent.push(JSON.parse(payload)),
   };
   sandbox.globalThis = sandbox;
-  Object.assign(window, sandbox);
-  window.top = top ? window : {};
-  sandbox.window = window;
+  sandbox.window = sandbox;
+  sandbox.top = top ? sandbox : {};
   vm.createContext(sandbox);
-  window.scrollY = 0;
-  for (let i = 0; i < times; i++) vm.runInContext(themeScript, sandbox);
-  return sent.filter((m) => m.kind === "theme").map((m) => m.data);
+  const env = {
+    run: () => vm.runInContext(themeScript, sandbox),
+    themes: () => sent.filter((m) => m.kind === "theme").map((m) => m.data),
+    flush: () => {
+      for (let round = 0; round < 50 && (frames.length || timers.length); round++) {
+        const due = frames;
+        frames = [];
+        for (const fn of due) fn();
+        const ready = timers;
+        timers = [];
+        for (const t of ready) t.fn();
+      }
+    },
+    setHeader: (color) => {
+      bar = element("header", { backgroundColor: color, position: "sticky" }, body);
+    },
+    replaceHead: (contents) => {
+      headNode = element("head", {}, documentElement);
+      metaNodes = contents;
+      mutations([{ type: "childList", target: documentElement, addedNodes: [headNode], removedNodes: [] }]);
+    },
+    changeMeta: (content) => {
+      metaNodes = [meta(content)];
+      mutations([{ type: "attributes", target: metaNodes[0], attributeName: "content" }]);
+    },
+    watches: (target) => observed.some((o) => o.target === target),
+    head: () => headNode,
+    window: windowEvents,
+    document: documentEvents,
+    api: () => sandbox.ardiaTheme,
+  };
+  return env;
+}
+
+function run(options = {}, times = 1) {
+  const env = page(options);
+  for (let i = 0; i < times; i++) env.run();
+  return env.themes();
 }
 
 test("a page without a theme-color meta sends its pinned header's color", () => {
@@ -110,13 +178,84 @@ test("a light meta on a dark page gives way to the page, as on the Mac", () => {
 test("subframes and pages off the web send nothing, and a re-run page installs once", () => {
   assert.deepEqual(run({ top: false, headerColor: "rgb(1, 2, 3)" }), []);
   assert.deepEqual(run({ protocol: "chrome:", headerColor: "rgb(1, 2, 3)" }), []);
-  assert.equal(run({ headerColor: "rgb(1, 2, 3)", times: 2 }).length, 1);
+  assert.equal(run({ headerColor: "rgb(1, 2, 3)" }, 2).length, 1);
 });
 
-test("the link session installs the theme sampler and hands its samples to the tab", () => {
+test("two documents with different colours each send their own", () => {
+  assert.deepEqual(run({ headerColor: "rgb(200, 0, 0)" }), [{ color: "#C80000", source: "header" }]);
+  assert.deepEqual(run({ headerColor: "rgb(0, 0, 200)" }), [{ color: "#0000C8", source: "header" }]);
+});
+
+test("a page restored from the back/forward cache sends its colour again, once per restore", () => {
+  const env = page({ headerColor: "rgb(26, 43, 60)" });
+  env.run();
+  env.flush();
+  assert.equal(env.themes().length, 1);
+  env.window.dispatch("pageshow", { persisted: true });
+  env.window.dispatch("pageshow", { persisted: true });
+  env.window.dispatch("pageshow", { persisted: true });
+  env.flush();
+  assert.deepEqual(env.themes(), [
+    { color: "#1A2B3C", source: "header" },
+    { color: "#1A2B3C", source: "header" },
+  ]);
+});
+
+test("synthetic restore and load events from the page are ignored", () => {
+  const env = page({ headerColor: "rgb(26, 43, 60)" });
+  env.run();
+  env.flush();
+  for (let i = 0; i < 20; i++) {
+    env.window.dispatch("pageshow", { persisted: true, isTrusted: false });
+    env.document.dispatch("prerenderingchange", { isTrusted: false });
+    env.window.dispatch("load", { isTrusted: false });
+  }
+  env.flush();
+  assert.equal(env.themes().length, 1);
+});
+
+test("a same-document route change that only swaps the header retints the toolbar", () => {
+  const env = page({ headerColor: "rgb(26, 43, 60)" });
+  env.run();
+  env.flush();
+  env.setHeader("rgb(200, 100, 0)");
+  env.flush();
+  assert.equal(env.themes().length, 1, "a body change the observers don't watch sends nothing by itself");
+  env.api().resample();
+  env.api().resample();
+  env.flush();
+  assert.deepEqual(env.themes(), [
+    { color: "#1A2B3C", source: "header" },
+    { color: "#C86400", source: "header" },
+  ]);
+});
+
+test("a theme-color in a head that replaced the first one is still followed", () => {
+  const env = page({ metas: [{ content: "rgb(16, 32, 48)" }] });
+  env.run();
+  env.flush();
+  const first = env.head();
+  assert.ok(env.watches(first));
+  env.replaceHead([meta("rgb(64, 0, 64)")]);
+  env.flush();
+  assert.ok(env.watches(env.head()), "the new head is observed");
+  env.changeMeta("rgb(0, 64, 0)");
+  env.flush();
+  assert.deepEqual(env.themes(), [
+    { color: "#102030", source: "meta" },
+    { color: "#400040", source: "meta" },
+    { color: "#004000", source: "meta" },
+  ]);
+});
+
+test("the link session installs the sampler, caps messages and hands samples to the tab", () => {
   assert.match(linkSession, /kLinkScript\) \+ "\\n" \+ kThemeScript/);
+  assert.match(linkHeard, /payload\.size\(\) > kLongestMessage/);
+  assert.ok(linkHeard.indexOf("kLongestMessage") < linkHeard.indexOf("JSONReader::ReadDict(payload"), "the cap runs before parsing");
   assert.match(linkHeard, /\*kind == "theme" && frame->IsInPrimaryMainFrame\(\)/);
-  assert.match(linkHeard, /SetSampledTheme\(/);
+  assert.match(linkHeard, /page_theme::ReadReport\(/);
+  assert.match(linkHeard, /if \(report && tab\)/);
+  assert.match(tabState, /IsSameDocument\(\)\) \{\n\s+if \(PageLinks\* links = PageLinks::FromWebContents\(web_contents\(\)\)\) \{\n\s+links->ResampleTheme\(\);/);
 });
 
 const SHARED = [
@@ -140,7 +279,7 @@ const definition = (source, name) => {
   const start = source.indexOf(`\n  const ${name} = `);
   assert.ok(start >= 0, `${name} is defined`);
   const rest = source.slice(start + 1);
-  const end = rest.slice(1).search(/\n  (const|let|if|for|addEventListener|document|matchMedia) /);
+  const end = rest.slice(1).search(/\n  (const|let|if|for|addEventListener|document|matchMedia|api) /);
   return rest.slice(0, end < 0 ? undefined : end + 1).trim();
 };
 

@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace ardia_win::page_theme {
 
@@ -43,6 +44,19 @@ inline std::optional<Sample> Read(const std::string* color,
   return Sample{*color, *source};
 }
 
+inline std::optional<std::optional<Sample>> ReadReport(
+    const std::string* color,
+    const std::string* source,
+    bool cleared) {
+  if (cleared) {
+    return std::optional<Sample>();
+  }
+  if (std::optional<Sample> sample = Read(color, source)) {
+    return sample;
+  }
+  return std::nullopt;
+}
+
 inline std::string MetaHex(uint32_t argb) {
   char text[8];
   std::snprintf(text, sizeof(text), "#%02x%02x%02x",
@@ -62,6 +76,34 @@ inline std::optional<Sample> Shown(std::optional<uint32_t> meta,
   }
   return std::nullopt;
 }
+
+template <typename Document>
+class Kept {
+ public:
+  template <typename Frame>
+  bool Take(std::optional<Sample> sample, Document document, Frame* current) {
+    if (!current || document.AsRenderFrameHostIfValid() != current ||
+        sample == For(current)) {
+      return false;
+    }
+    sample_ = std::move(sample);
+    document_ = std::move(document);
+    return true;
+  }
+
+  template <typename Frame>
+  std::optional<Sample> For(Frame* current) const {
+    if (!sample_ || !current ||
+        document_.AsRenderFrameHostIfValid() != current) {
+      return std::nullopt;
+    }
+    return sample_;
+  }
+
+ private:
+  std::optional<Sample> sample_;
+  Document document_;
+};
 
 }
 

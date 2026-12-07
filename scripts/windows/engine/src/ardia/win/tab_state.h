@@ -110,8 +110,6 @@ class TabState : public content::WebContentsObserver,
   void WatchKeysOf(content::RenderFrameHost* frame);
   void StopWatchingKeys();
   void SendMedia();
-  std::optional<page_theme::Sample> SampledTheme(
-      content::WebContents* contents) const;
 
   std::string key_;
   bool closed_by_host_ = false;
@@ -123,8 +121,7 @@ class TabState : public content::WebContentsObserver,
   bool left_by_download_ = false;
   bool navigation_pending_ = false;
   int http_status_ = 0;
-  std::optional<page_theme::Sample> sampled_theme_;
-  content::WeakDocumentPtr sampled_document_;
+  page_theme::Kept<content::WeakDocumentPtr> sampled_theme_;
   std::vector<raw_ptr<content::RenderWidgetHost>> keys_widgets_;
   base::ScopedObservation<favicon::FaviconDriver,
                           favicon::FaviconDriverObserver>

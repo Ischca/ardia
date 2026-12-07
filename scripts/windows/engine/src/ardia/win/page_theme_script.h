@@ -5,7 +5,7 @@ namespace ardia_win {
 
 inline constexpr char kThemeScript[] = R"JS((() => {
   if (globalThis.ardiaTheme || window !== window.top || !/^(https?|file):$/.test(location.protocol)) return;
-  globalThis.ardiaTheme = true;
+  const api = (globalThis.ardiaTheme = {});
   const send = (kind, data) => {
     try {
       globalThis.ardiaPeekSend(JSON.stringify({ kind, data }));
@@ -226,34 +226,54 @@ inline constexpr char kThemeScript[] = R"JS((() => {
       queueTheme();
     }, PAGE_THEME_GAP_MS);
   };
+  let observer = null;
+  let watchedHead = null;
+  const watchHead = () => {
+    const head = document.head;
+    if (!observer || !head || head === watchedHead) return;
+    watchedHead = head;
+    observer.observe(head, { childList: true, subtree: true, attributes: true, attributeFilter: ["content", "media", "name"] });
+  };
+  const headReplaced = (records) => records.some((r) => r.type === "childList" && r.target === document.documentElement);
   const themeChanged = guard((records) => {
+    if (headReplaced(records)) {
+      watchHead();
+      scheduleTheme();
+      return;
+    }
     const touched = themeTouched(records);
     if (touched === "meta") scheduleTheme();
     else if (touched === "page") queuePageTheme();
   });
   const startTheme = guard(() => {
     reportTheme();
-    const observer = new MutationObserver(themeChanged);
-    observer.observe(document.head || document.documentElement, {
+    observer = new MutationObserver(themeChanged);
+    observer.observe(document.documentElement, {
       childList: true,
-      subtree: true,
       attributes: true,
-      attributeFilter: ["content", "media", "name"],
+      attributeOldValue: true,
+      attributeFilter: ["class", "style", "data-theme"],
     });
-    for (const el of [document.documentElement, document.body])
-      if (el) observer.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ["class", "style", "data-theme"] });
+    if (document.body) observer.observe(document.body, { attributes: true, attributeOldValue: true, attributeFilter: ["class", "style", "data-theme"] });
+    watchHead();
     for (const ms of [300, 1000, 3000]) setTimeout(() => whenIdle(scheduleTheme), ms);
   });
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", startTheme, { once: true });
   else startTheme();
   const resendTheme = () => {
     lastTheme = undefined;
-    metaCache = undefined;
-    reportTheme();
+    scheduleTheme();
   };
-  addEventListener("pageshow", (e) => e.persisted && resendTheme());
-  document.addEventListener("prerenderingchange", resendTheme);
-  addEventListener("load", scheduleTheme);
+  addEventListener("pageshow", (e) => e.isTrusted && e.persisted && resendTheme());
+  document.addEventListener("prerenderingchange", (e) => e.isTrusted && resendTheme());
+  addEventListener("load", (e) => e.isTrusted && scheduleTheme());
+  const ROUTE_SETTLE_MS = 300;
+  let routeSettle = 0;
+  api.resample = guard(() => {
+    scheduleTheme();
+    clearTimeout(routeSettle);
+    routeSettle = setTimeout(() => whenIdle(scheduleTheme), ROUTE_SETTLE_MS);
+  });
   let scrollSampleQueued = false;
   let scrolledPastTop = false;
   let scrollSettle = 0;

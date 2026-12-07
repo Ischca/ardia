@@ -133,7 +133,8 @@ void TabState::SendNavigation() {
     data.Set("httpStatus", http_status_);
   }
   if (std::optional<page_theme::Sample> theme = page_theme::Shown(
-          contents->GetThemeColor(), SampledTheme(contents))) {
+          contents->GetThemeColor(),
+          sampled_theme_.For(contents->GetPrimaryMainFrame()))) {
     data.Set("themeColor", theme->color);
     data.Set("themeColorSource", theme->source);
   } else {
@@ -146,26 +147,10 @@ void TabState::SendNavigation() {
 void TabState::SetSampledTheme(std::optional<page_theme::Sample> sample,
                                content::WeakDocumentPtr document) {
   content::WebContents* contents = web_contents();
-  content::RenderFrameHost* frame = document.AsRenderFrameHostIfValid();
-  if (!contents || !frame || frame != contents->GetPrimaryMainFrame()) {
-    return;
+  if (contents && sampled_theme_.Take(std::move(sample), std::move(document),
+                                      contents->GetPrimaryMainFrame())) {
+    NoteNavigation();
   }
-  if (sample == SampledTheme(contents)) {
-    return;
-  }
-  sampled_theme_ = std::move(sample);
-  sampled_document_ = std::move(document);
-  NoteNavigation();
-}
-
-std::optional<page_theme::Sample> TabState::SampledTheme(
-    content::WebContents* contents) const {
-  if (!sampled_theme_ ||
-      sampled_document_.AsRenderFrameHostIfValid() !=
-          contents->GetPrimaryMainFrame()) {
-    return std::nullopt;
-  }
-  return sampled_theme_;
 }
 
 void TabState::SendMedia() {
@@ -192,6 +177,11 @@ void TabState::DidFinishNavigation(content::NavigationHandle* handle) {
   }
   if (!handle->IsInPrimaryMainFrame()) {
     return;
+  }
+  if (handle->HasCommitted() && handle->IsSameDocument()) {
+    if (PageLinks* links = PageLinks::FromWebContents(web_contents())) {
+      links->ResampleTheme();
+    }
   }
   if (handle->HasCommitted() && !handle->IsSameDocument()) {
     const net::HttpResponseHeaders* headers = handle->GetResponseHeaders();
