@@ -10,6 +10,7 @@ use super::staging::{Journal, root, valid_extension_id, write_atomic};
 
 pub const SET_ENABLED: &str = "ac_extensions_set_enabled";
 pub const SUSPENDED_FILE: &str = "suspended.json";
+pub const MAX_SUSPENDED_BYTES: u64 = 256 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Suspended {
@@ -38,9 +39,9 @@ impl Suspensions {
 
     pub fn load(data_dir: &Path) -> Suspensions {
         let path = root(data_dir).join(SUSPENDED_FILE);
-        let held = std::fs::read(&path)
+        let held = crate::plugins::folders::read_regular_capped(&path, MAX_SUSPENDED_BYTES)
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<Stored>(&bytes).ok())
+            .and_then(|text| serde_json::from_str::<Stored>(&text).ok())
             .unwrap_or_default()
             .suspended
             .into_iter()
