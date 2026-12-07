@@ -918,7 +918,6 @@ fn tremble(scene: &Scene, lifted: &mut Lifted, y: f32) -> Vec<Aim> {
 fn a_row_held_at_a_collapsed_folders_bottom_edge_keeps_inside_or_after(cx: &mut TestAppContext) {
     let scene = scene(cx, 6, false);
     let mut lifted = lift(&scene, cx);
-    let kyrra = lifted.kyrra;
     let after = Aim::Row(format!(
         "{:?}",
         crate::sidebar::drag::DropSpot::AfterRow(crate::sidebar::drag_motion::group_row_key(
@@ -941,18 +940,31 @@ fn a_row_held_at_a_collapsed_folders_bottom_edge_keeps_inside_or_after(cx: &mut 
         .collect();
     assert_eq!(kyrra_members.len(), 2);
     let inside_of = |aim: &Aim| kyrra_members.contains(aim);
-    let edge = kyrra + 34.25;
+    let header_key = crate::sidebar::drag_motion::group_row_key(&scene.folders[0]);
+    let frames = with_drag(scene.browser.window.as_str(), |s| s.frames.clone());
+    let header = frames
+        .iter()
+        .find(|f| f.tab == header_key)
+        .expect("Kyrra's header is laid out");
+    let first_member = frames
+        .iter()
+        .filter(|f| f.lane.group.as_ref() == Some(&scene.folders[0]))
+        .min_by(|a, b| a.top.total_cmp(&b.top))
+        .expect("Kyrra's first member is laid out");
+    let height = crate::sidebar::drag_motion::Metrics::now().height;
+    let edge = header.top + height / 2.0 + (first_member.top - header.top) / 2.0;
+    let past = crate::sidebar::drag_motion::LEVEL_HOLD + 1.0;
     walk(
         &mut lifted.visual,
-        point(lifted.x, px(kyrra + 80.0)),
+        point(lifted.x, px(first_member.top + height + 30.0)),
         point(lifted.x, px(edge)),
     );
     let from_below = tremble(&scene, &mut lifted, edge);
-    move_to(&mut lifted.visual, point(lifted.x, px(kyrra + 31.0)));
-    let reached_after = seen(&scene, &mut lifted.visual, kyrra + 31.0).aim;
+    move_to(&mut lifted.visual, point(lifted.x, px(edge - past)));
+    let reached_after = seen(&scene, &mut lifted.visual, edge - past).aim;
     let from_above = tremble(&scene, &mut lifted, edge);
-    move_to(&mut lifted.visual, point(lifted.x, px(kyrra + 37.0)));
-    let reached_inside = seen(&scene, &mut lifted.visual, kyrra + 37.0).aim;
+    move_to(&mut lifted.visual, point(lifted.x, px(edge + past)));
+    let reached_inside = seen(&scene, &mut lifted.visual, edge + past).aim;
     release_at_start(&mut lifted);
     assert!(
         inside_of(&from_below[0]) && from_below.iter().all(|a| *a == from_below[0]),

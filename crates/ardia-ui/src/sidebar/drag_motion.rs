@@ -24,6 +24,7 @@ pub const PANE_GAP: f32 = 4.0;
 pub const SCROLL_EDGE: f32 = 28.0;
 pub const PINNED_END_HOLD: f32 = 4.0;
 pub const LEVEL_HOLD: f32 = 2.0;
+pub const LEVEL_HOLD_SHARE: f32 = 0.4;
 
 pub fn edge_scroll_speed(y: f32, top: f32, height: f32, edge: f32) -> f32 {
     if y < top + edge {
@@ -343,7 +344,7 @@ fn level_at(spots: Vec<DropSpot>, from: f32, to: f32, y: f32, gap: Option<&DropS
     let band = (to - from).max(f32::EPSILON) / spots.len().max(1) as f32;
     let place = (y - from) / band;
     let at = place.floor().clamp(0.0, last as f32) as usize;
-    let hold = LEVEL_HOLD / band;
+    let hold = LEVEL_HOLD.min(band * LEVEL_HOLD_SHARE) / band;
     let kept = gap
         .and_then(|g| spots.iter().position(|s| s == g))
         .filter(|&held| {
@@ -1136,7 +1137,7 @@ mod tests {
         let tremor: Vec<f32> = (0..16)
             .map(|i| edge + if i % 2 == 0 { 0.25 } else { -0.25 })
             .collect();
-        for start in [after.clone(), inside.clone()] {
+        for start in [after, inside] {
             let spots = aim_from(&frames, &source, start.clone(), &tremor);
             assert!(
                 spots.iter().all(|spot| *spot == start),
@@ -1163,6 +1164,56 @@ mod tests {
         for (spot, next) in spots.iter().zip(spots.iter().skip(1)) {
             assert!(!(*spot == after && *next == inside), "{spots:?}");
         }
+    }
+
+    #[test]
+    fn a_slow_sweep_below_a_deeply_nested_row_visits_every_level() {
+        let depth = 20;
+        let mut frames: Vec<RowFrame> = (0..depth)
+            .map(|level| RowFrame {
+                open_group: true,
+                lane: Lane {
+                    pinned: false,
+                    group: (level > 0).then(|| GroupId::new(format!("g{}", level - 1))),
+                },
+                ..frame(&format!("~group:g{level}"), level as f32 * 37.0, false)
+            })
+            .collect();
+        let deepest = RowFrame {
+            lane: Lane {
+                pinned: false,
+                group: Some(GroupId::new(format!("g{}", depth - 1))),
+            },
+            ..frame("deepest", depth as f32 * 37.0, false)
+        };
+        let mid = deepest.top + m().height / 2.0;
+        let tail = deepest.top + m().height + m().pitch / 2.0;
+        frames.push(deepest);
+        let levels: Vec<DropSpot> =
+            std::iter::once(DropSpot::AfterRow(TabId::from("deepest")))
+                .chain((1..depth).rev().map(|level| {
+                    DropSpot::AfterRow(TabId::from(format!("~group:g{level}").as_str()))
+                }))
+                .collect();
+        assert_eq!(levels.len(), 20);
+        assert!((tail - mid) / levels.len() as f32 <= LEVEL_HOLD);
+        let steps = ((tail - mid) / 0.05) as usize;
+        let down: Vec<f32> = (1..steps).map(|i| mid + i as f32 * 0.05).collect();
+        let up: Vec<f32> = down.iter().rev().copied().collect();
+        let visited = |from: &DropSpot, ys: &[f32]| {
+            let mut gap = from.clone();
+            let mut seen = vec![gap.clone()];
+            for &y in ys {
+                gap = aim_rows(&frames, None, Some(&gap), y, m());
+                if seen.last() != Some(&gap) {
+                    seen.push(gap.clone());
+                }
+            }
+            seen
+        };
+        assert_eq!(visited(&levels[0], &down), levels);
+        let reversed: Vec<DropSpot> = levels.iter().rev().cloned().collect();
+        assert_eq!(visited(&levels[levels.len() - 1], &up), reversed);
     }
 
     #[test]
