@@ -39,6 +39,8 @@ pub struct Pending {
     pub crx: bool,
     #[serde(default)]
     pub discard: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub landed: bool,
     #[serde(default)]
     pub since_ms: i64,
 }

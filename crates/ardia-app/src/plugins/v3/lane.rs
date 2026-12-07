@@ -96,7 +96,9 @@ impl Lane {
     }
 }
 
+pub const ENGINE_WAIT: Duration = Duration::from_secs(30);
 pub const DROPPED: &str = "the engine dropped the request";
+pub const TIMED_OUT: &str = "the engine didn't answer in time";
 
 pub struct EnvHost {
     pub env: Arc<dyn V3Env>,
@@ -117,6 +119,10 @@ impl ExtensionHost for EnvHost {
                 let _ = reply.send(outcome);
             }),
         );
-        answer.recv().unwrap_or_else(|_| Err(DROPPED.into()))
+        match answer.recv_timeout(ENGINE_WAIT) {
+            Ok(outcome) => outcome,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(TIMED_OUT.into()),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(DROPPED.into()),
+        }
     }
 }

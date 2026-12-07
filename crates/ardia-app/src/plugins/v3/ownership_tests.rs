@@ -219,6 +219,7 @@ fn an_unconfirmed_crx_record_never_adopts_the_users_own_copy() {
                 path: path_text(&target),
                 crx: true,
                 discard: false,
+                landed: false,
                 since_ms,
             })
             .unwrap();
@@ -344,6 +345,7 @@ fn a_discard_record_never_uninstalls_an_unpacked_copy_from_another_folder() {
                 path: path_text(&staged),
                 crx: false,
                 discard: true,
+                landed: false,
                 since_ms: now_ms(),
             })
             .unwrap();
@@ -369,6 +371,7 @@ fn filler(index: usize, path: usize) -> Pending {
         path: "x".repeat(path),
         crx: false,
         discard: false,
+        landed: false,
         since_ms: 0,
     }
 }
@@ -412,6 +415,7 @@ fn a_cleanup_record_that_cannot_fit_keeps_the_original_entry() {
         path: "/data/PluginExtensions/p/companion".into(),
         crx: false,
         discard: false,
+        landed: false,
         since_ms: now_ms(),
     };
     journal.begin(entry.clone()).unwrap();
@@ -453,6 +457,7 @@ fn an_undo_near_the_journal_cap_still_leaves_a_cleanup_record() {
         path: path_text(&target),
         crx: true,
         discard: false,
+        landed: false,
         since_ms: now_ms(),
     };
     let mut filled = Journal::in_memory();
@@ -503,6 +508,7 @@ fn a_journal_write_over_the_load_cap_is_refused_and_nothing_is_lost() {
             path: long.clone(),
             crx: false,
             discard: false,
+            landed: false,
             since_ms: 0,
         };
         if let Err(problem) = journal.begin(entry) {
@@ -560,6 +566,7 @@ fn an_install_cut_short_by_a_crash_is_adopted_while_wanted_and_removed_otherwise
                 path: slot,
                 crx: false,
                 discard: false,
+                landed: false,
                 since_ms: now_ms(),
             })
             .unwrap();

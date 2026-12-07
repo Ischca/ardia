@@ -114,6 +114,7 @@ impl<'a> Round<'a> {
             path: path_text(&wanted.path),
             crx: wanted.crx,
             discard: false,
+            landed: false,
             since_ms: self.now_ms,
         }
     }
@@ -314,7 +315,10 @@ impl<'a> Round<'a> {
     }
 
     fn proven(&self, entry: &Pending, item: &Listed) -> bool {
-        !entry.crx || entry.discard || self.journal.lock().owns(&entry.profile, &item.id)
+        !entry.crx
+            || entry.discard
+            || entry.landed
+            || self.journal.lock().owns(&entry.profile, &item.id)
     }
 
     pub fn reconcile_pending(

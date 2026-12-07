@@ -195,3 +195,58 @@ fn a_restage_that_fails_keeps_the_last_working_tree() {
     staging::stage_prepared(plugin.path(), "ext", &target, inject).unwrap();
     assert_eq!(std::fs::read_to_string(target.join("c.js")).unwrap(), "2");
 }
+
+#[test]
+fn swap_in_restores_the_previous_folder_when_replacing_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("live");
+    write(&target.join("manifest.json"), "working");
+    let missing = dir.path().join("does-not-exist");
+    assert!(staging::swap_in(&missing, &target).is_err());
+    assert_eq!(
+        std::fs::read_to_string(target.join("manifest.json")).unwrap(),
+        "working"
+    );
+    assert!(!dir.path().join("live.prev").exists());
+}
+
+#[test]
+fn an_older_journal_with_landed_crx_still_proves_ownership() {
+    let data = tempfile::tempdir().unwrap();
+    let id = "a".repeat(32);
+    let journal_path = staging::root(data.path()).join(staging::JOURNAL_FILE);
+    write(
+        &journal_path,
+        &serde_json::json!({
+            "version": 1,
+            "owned": [],
+            "pending": [{
+                "plugin": "p",
+                "name": "tool",
+                "profile": "Default",
+                "expectedId": id,
+                "path": "/tmp/tool.crx",
+                "crx": true,
+                "discard": false,
+                "landed": true,
+                "sinceMs": ardia_shell::diagnostics::now_ms()
+            }]
+        })
+        .to_string(),
+    );
+    let loaded = super::journal::Journal::load(data.path());
+    assert_eq!(loaded.pending().len(), 1);
+    assert!(loaded.pending()[0].landed);
+    let engine = super::fake_engine::FakeEngine::with_profiles(&["Default"]);
+    engine.installed.lock().insert(
+        "Default".into(),
+        vec![(
+            id.clone(),
+            format!("/Users/me/Library/Application Support/Ardia/Default/Extensions/{id}/1.0_0"),
+        )],
+    );
+    let journal = parking_lot::Mutex::new(loaded);
+    super::extensions::remove_all(engine.as_ref(), &journal, data.path(), "p");
+    assert!(engine.ids("Default").is_empty());
+    assert!(journal.lock().pending().is_empty());
+}

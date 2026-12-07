@@ -118,15 +118,23 @@ fn copy_file(from: &Path, to: &Path, size: u64, budget: &mut Budget) -> Result<(
     Ok(())
 }
 
-fn swap_in(staged: &Path, target: &Path) -> Result<(), String> {
-    match std::fs::symlink_metadata(target) {
-        Ok(meta) if meta.is_dir() => {
-            std::fs::remove_dir_all(target).map_err(|error| error.to_string())?
-        }
-        Ok(_) => std::fs::remove_file(target).map_err(|error| error.to_string())?,
-        Err(_) => {}
+pub(crate) fn swap_in(staged: &Path, target: &Path) -> Result<(), String> {
+    let backup = sibling(target, ".prev");
+    remove_any(&backup);
+    let had_target = std::fs::symlink_metadata(target).is_ok();
+    if had_target {
+        std::fs::rename(target, &backup).map_err(|error| error.to_string())?;
     }
-    std::fs::rename(staged, target).map_err(|error| error.to_string())
+    if let Err(error) = std::fs::rename(staged, target) {
+        if had_target {
+            let _ = std::fs::rename(&backup, target);
+        }
+        return Err(error.to_string());
+    }
+    if had_target {
+        remove_any(&backup);
+    }
+    Ok(())
 }
 
 fn sibling(target: &Path, suffix: &str) -> PathBuf {
@@ -163,7 +171,7 @@ pub fn stage_prepared(
         remove_any(&next);
         return Err(problem);
     }
-    swap_in(&next, target)
+    swap_in(&next, target).inspect_err(|_| remove_any(&next))
 }
 
 fn inside(base: &Path, path: &Path) -> Result<PathBuf, String> {
