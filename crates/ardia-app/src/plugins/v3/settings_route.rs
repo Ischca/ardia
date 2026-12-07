@@ -1,7 +1,10 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ardia_ui::host::{LinkedProgram, PluginDetail};
-use ardia_ui::plugins::model::{PluginRemoval, RemovalIdentity};
+use ardia_ui::plugins::PluginHost;
+use ardia_ui::plugins::disclosure::AccessToggle;
+use ardia_ui::plugins::model::{ConsentOwner, PluginPrograms, PluginRemoval, RemovalIdentity};
 
 use super::Manager;
 use crate::plugins::PluginService;
@@ -11,6 +14,19 @@ pub trait LegacyPlugins {
     fn removal_identity(&self, name: &str) -> Option<RemovalIdentity>;
     fn remove_confirmed(&self, name: &str, confirmed: &RemovalIdentity) -> PluginRemoval;
     fn linked_programs(&self, name: &str) -> Vec<LinkedProgram>;
+    fn turn_off(&self, name: &str) {
+        let _ = name;
+    }
+    fn turn_on(&self, name: &str) {
+        let _ = name;
+    }
+    fn plugin_programs(&self) -> Vec<PluginPrograms> {
+        Vec::new()
+    }
+    fn relink_programs(&self, name: &str) -> Result<(), String> {
+        let _ = name;
+        Err("This plugin has no programs.".to_owned())
+    }
 }
 
 impl LegacyPlugins for PluginService {
@@ -28,6 +44,24 @@ impl LegacyPlugins for PluginService {
 
     fn linked_programs(&self, name: &str) -> Vec<LinkedProgram> {
         PluginService::linked_programs(self, name)
+    }
+
+    fn turn_off(&self, name: &str) {
+        PluginService::turn_plugin_off(self, name);
+    }
+
+    fn turn_on(&self, name: &str) {
+        if !PluginHost::turn_on_approved(self, name) {
+            PluginHost::ask_consent(self, name, ConsentOwner::Settings);
+        }
+    }
+
+    fn plugin_programs(&self) -> Vec<PluginPrograms> {
+        PluginHost::plugin_programs(self)
+    }
+
+    fn relink_programs(&self, name: &str) -> Result<(), String> {
+        PluginHost::relink_programs(self, name)
     }
 }
 
@@ -88,5 +122,69 @@ impl Route<'_> {
                 .map(|legacy| legacy.linked_programs(name))
                 .unwrap_or_default(),
         }
+    }
+
+    pub fn turn_off(&self, name: &str) {
+        match self.owner(name) {
+            Some(manager) => {
+                manager.set_toggle(name, AccessToggle::Enabled, false, "");
+            }
+            None => {
+                if let Some(legacy) = self.legacy {
+                    legacy.turn_off(name);
+                }
+            }
+        }
+    }
+
+    pub fn turn_on(&self, name: &str) {
+        match self.owner(name) {
+            Some(manager) => {
+                manager.turn_on_approved(name);
+            }
+            None => {
+                if let Some(legacy) = self.legacy {
+                    legacy.turn_on(name);
+                }
+            }
+        }
+    }
+
+    pub fn plugin_programs(&self) -> Vec<PluginPrograms> {
+        let v3_entries = self
+            .v3
+            .map(|manager| manager.plugin_programs())
+            .unwrap_or_default();
+        let v3_names: BTreeSet<String> = v3_entries
+            .iter()
+            .map(|entry| entry.plugin.clone())
+            .collect();
+        let mut combined: Vec<PluginPrograms> = self
+            .legacy
+            .map(|legacy| legacy.plugin_programs())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|entry| {
+                !v3_names.contains(&entry.plugin)
+                    && self
+                        .v3
+                        .is_none_or(|manager| !manager.owns_official(&entry.plugin))
+            })
+            .collect();
+        combined.extend(v3_entries);
+        combined.sort_by(|left, right| left.plugin.cmp(&right.plugin));
+        combined
+    }
+
+    pub fn relink_programs(&self, name: &str) -> Result<(), String> {
+        if let Some(manager) = self.v3.filter(|manager| {
+            manager.owns_official(name) || manager.programs().state(name).is_some()
+        }) {
+            return manager.relink_programs(name);
+        }
+        self.legacy.map_or_else(
+            || Err("This plugin has no programs.".to_owned()),
+            |legacy| legacy.relink_programs(name),
+        )
     }
 }

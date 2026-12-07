@@ -220,8 +220,15 @@ fn lock_file(places: &Places, name: &str) -> Option<FileLock> {
     FileLock::acquire(file)
 }
 
+fn is_plugin_id(store: &Path, text: &str) -> bool {
+    is_name(text)
+        || (store.file_name().and_then(|name| name.to_str())
+            == Some(crate::plugins::v3::programs::STORE)
+            && crate::plugins::v3::manifest::valid_id(text))
+}
+
 fn plugin_lock(places: &Places, plugin: &str) -> Option<FileLock> {
-    if !is_name(plugin) {
+    if !is_plugin_id(&places.store, plugin) {
         return None;
     }
     lock_file(places, &format!(".{plugin}.lock"))
@@ -309,7 +316,7 @@ pub fn launcher_owner(target: &[u8], store: &Path) -> Option<String> {
         return None;
     }
     let owner = std::str::from_utf8(parts[0]).ok()?;
-    is_name(owner).then(|| owner.to_owned())
+    is_plugin_id(store, owner).then(|| owner.to_owned())
 }
 
 fn is_launcher_path(target: &[u8], store: &Path, plugin: Option<&str>) -> bool {
@@ -429,7 +436,14 @@ impl Bin {
         target: &[u8],
         before_claim: impl FnOnce(),
     ) -> Swapped {
-        self.swap_from(name, existing, &self.store, target, before_claim)
+        self.swap_from(
+            name,
+            existing,
+            &self.store,
+            target,
+            &self.store,
+            before_claim,
+        )
     }
 
     fn handed_off(&self, name: &str, plugin: &str, earlier: &Path) -> Option<Vec<u8>> {
@@ -443,13 +457,14 @@ impl Bin {
         existing: &[u8],
         existing_store: &Path,
         target: &[u8],
+        target_store: &Path,
         before_claim: impl FnOnce(),
     ) -> Swapped {
         let entry = self.entry(name);
         let hidden = format!(".{}.{}", os::launcher_file(name), unique_tag());
         let staged = self.path.join(&hidden);
         let claimed = self.path.join(format!("{hidden}.old"));
-        if !os::write_launcher(&staged, target, &self.store) {
+        if !os::write_launcher(&staged, target, target_store) {
             return Swapped::Failed;
         }
         let unstaged = |outcome| {
@@ -698,20 +713,29 @@ fn commit_link(
             Swapped::Changed => Err(changed),
             Swapped::Failed => Err(failed),
         },
-        Seen::HandOff(old, earlier) => match bin.swap_from(name, old, earlier, target, || {}) {
-            Swapped::Done => Ok(written()),
-            Swapped::Changed => Err(changed),
-            Swapped::Failed => Err(failed),
-        },
+        Seen::HandOff(old, earlier) => {
+            match bin.swap_from(name, old, earlier, target, &bin.store, || {}) {
+                Swapped::Done => Ok(written()),
+                Swapped::Changed => Err(changed),
+                Swapped::Failed => Err(failed),
+            }
+        }
     }
 }
 
-fn put_back_launcher(bin: &Bin, name: &str, linked: &LinkedOne, before: Option<&[u8]>) -> bool {
+fn put_back_launcher(
+    bin: &Bin,
+    name: &str,
+    linked: &LinkedOne,
+    before: Option<(&[u8], &Path)>,
+) -> bool {
     let LinkedOne::Written(written) = linked else {
         return true;
     };
     match before {
-        Some(before) => bin.swap(name, written, before) == Swapped::Done,
+        Some((before, before_store)) => {
+            bin.swap_from(name, written, &bin.store, before, before_store, || {}) == Swapped::Done
+        }
         None => bin.remove_holding(name, written),
     }
 }
@@ -1352,13 +1376,20 @@ pub fn install_adopting(
             });
         }
     }
-    let snapshot: BTreeMap<String, Option<Vec<u8>>> = programs
+    let snapshot: BTreeMap<String, Option<(Vec<u8>, PathBuf)>> = programs
         .iter()
         .map(|p| {
-            (
-                p.name.clone(),
-                bin.as_ref().ok().and_then(|b| b.target_bytes(&p.name)),
-            )
+            let prior = bin.as_ref().ok().and_then(|b| {
+                b.target_bytes(&p.name)
+                    .map(|target| (target, places.store.clone()))
+                    .or_else(|| {
+                        places.handoff.as_deref().and_then(|earlier| {
+                            b.handed_off(&p.name, plugin, earlier)
+                                .map(|old| (old, earlier.to_path_buf()))
+                        })
+                    })
+            });
+            (p.name.clone(), prior)
         })
         .collect();
     if !swap_link(&plugin_store, CURRENT, &name) {
@@ -1378,9 +1409,14 @@ pub fn install_adopting(
         let before = before.unwrap_or_default();
         let mut restored = swap_link(&plugin_store, CURRENT, &before);
         for (program, done) in &linked {
-            let earlier = snapshot.get(program).cloned().flatten();
+            let earlier = snapshot.get(program).and_then(Option::as_ref);
             let put_back = match &bin {
-                Ok(bin) => put_back_launcher(bin, program, done, earlier.as_deref()),
+                Ok(bin) => put_back_launcher(
+                    bin,
+                    program,
+                    done,
+                    earlier.map(|(bytes, store)| (bytes.as_slice(), store.as_path())),
+                ),
                 Err(_) => *done == LinkedOne::Kept,
             };
             if !put_back {
@@ -1503,7 +1539,7 @@ pub fn withdraw_all_but(
     let plugins: Vec<String> = std::fs::read_dir(&places.store)
         .map(|dir| {
             dir.filter_map(|e| e.ok()?.file_name().into_string().ok())
-                .filter(|n| is_name(n) && !active.contains(n))
+                .filter(|n| is_plugin_id(&places.store, n) && !active.contains(n))
                 .collect()
         })
         .unwrap_or_default();

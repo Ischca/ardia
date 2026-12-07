@@ -49,15 +49,26 @@ pub fn receipts_path(data_dir: &Path) -> PathBuf {
     data_dir.join(GRANTS_FOLDER).join(RECEIPTS_FILE)
 }
 
-pub fn read_receipts(data_dir: &Path) -> BTreeMap<String, Receipt> {
-    crate::plugins::folders::read_regular_capped(&receipts_path(data_dir), MAX_RECEIPTS_BYTES)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Stored>(&text).ok())
-        .map(|stored| stored.plugins)
-        .unwrap_or_default()
+fn load_receipts(data_dir: &Path) -> Result<BTreeMap<String, Receipt>, String> {
+    let text = match crate::plugins::folders::read_regular_capped(
+        &receipts_path(data_dir),
+        MAX_RECEIPTS_BYTES,
+    ) {
+        Ok(text) => text,
+        Err(crate::plugins::folders::ReadProblem::Missing) => return Ok(BTreeMap::new()),
+        Err(_) => return Err("Ardia couldn't read its official plugin receipts".to_owned()),
+    };
+    let stored: Stored = serde_json::from_str(&text)
+        .map_err(|error| format!("Ardia's official plugin receipts are unreadable ({error})"))?;
+    Ok(stored
+        .plugins
         .into_iter()
         .filter(|(name, receipt)| manifest::valid_id(name) && legacy::is_sha(&receipt.sha256))
-        .collect()
+        .collect())
+}
+
+pub fn read_receipts(data_dir: &Path) -> BTreeMap<String, Receipt> {
+    load_receipts(data_dir).unwrap_or_default()
 }
 
 fn write_receipts(data_dir: &Path, plugins: BTreeMap<String, Receipt>) -> Result<(), String> {
@@ -84,7 +95,7 @@ fn write_receipts(data_dir: &Path, plugins: BTreeMap<String, Receipt>) -> Result
 }
 
 pub fn forget_receipt(data_dir: &Path, name: &str) -> Result<bool, String> {
-    let mut receipts = read_receipts(data_dir);
+    let mut receipts = load_receipts(data_dir)?;
     if receipts.remove(name).is_none() {
         return Ok(false);
     }
@@ -254,7 +265,7 @@ fn install_with_scratch(
         ));
     }
     package.go_on()?;
-    let mut receipts = read_receipts(package.data_dir);
+    let mut receipts = load_receipts(package.data_dir)?;
     let previous = receipts
         .get(&entry.name)
         .map(|receipt| receipt.version.clone());

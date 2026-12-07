@@ -5295,10 +5295,27 @@ impl UiHost for AppCoordinator {
     }
 
     fn turn_plugin_off(&self, name: String) {
-        if let Some(service) = self.plugins.lock().clone() {
-            service.turn_plugin_off(&name);
-        }
+        let (v3, legacy) = (self.plugins_v3(), self.plugin_service());
+        plugin_route(v3.as_ref(), legacy.as_deref()).turn_off(&name);
         self.signal.emit(ardia_ui::host_data::HostTopics::PLUGINS);
+    }
+
+    fn turn_plugin_on(&self, name: String) {
+        let (v3, legacy) = (self.plugins_v3(), self.plugin_service());
+        plugin_route(v3.as_ref(), legacy.as_deref()).turn_on(&name);
+        self.signal.emit(ardia_ui::host_data::HostTopics::PLUGINS);
+    }
+
+    fn plugin_programs(&self) -> Vec<ardia_ui::plugins::model::PluginPrograms> {
+        let (v3, legacy) = (self.plugins_v3(), self.plugin_service());
+        plugin_route(v3.as_ref(), legacy.as_deref()).plugin_programs()
+    }
+
+    fn relink_programs(&self, plugin: &str) -> Result<(), String> {
+        let (v3, legacy) = (self.plugins_v3(), self.plugin_service());
+        let outcome = plugin_route(v3.as_ref(), legacy.as_deref()).relink_programs(plugin);
+        self.signal.emit(ardia_ui::host_data::HostTopics::PLUGINS);
+        outcome
     }
 
     fn download_settings(&self, profile: &ProfileId) -> Option<ardia_ui::DownloadSettings> {

@@ -26,7 +26,7 @@ impl Manager {
         }
     }
 
-    fn begin_official_install(&self, name: &str) -> Arc<AtomicBool> {
+    pub(in super::super) fn begin_official_install(&self, name: &str) -> Arc<AtomicBool> {
         let cancel = Arc::new(AtomicBool::new(false));
         let earlier = self
             .official_installs
@@ -38,7 +38,7 @@ impl Manager {
         cancel
     }
 
-    fn end_official_install(&self, name: &str, cancel: &Arc<AtomicBool>) {
+    pub(in super::super) fn end_official_install(&self, name: &str, cancel: &Arc<AtomicBool>) {
         let mut installs = self.official_installs.lock();
         if installs
             .get(name)
@@ -84,6 +84,10 @@ impl Manager {
         let _serial = self.lifecycle.lock();
         if cancel.load(Ordering::Acquire) {
             return Err(CANCELLED.to_owned());
+        }
+        let local = self.roots()[0].0.join(name);
+        if local != root.join(name) && std::fs::symlink_metadata(&local).is_ok() {
+            return Err(official::FOLDER_TAKEN.to_owned());
         }
         self.stop_locked(name, false);
         let installed = official::install_archive(&self.package(entry, &root, cancel), archive);
@@ -140,11 +144,27 @@ impl Manager {
         name: &str,
         transport: &dyn Download,
     ) -> Result<Option<Installed>, String> {
+        let cancel = self.begin_official_install(name);
+        let updated = self.update_official_with_cancel(name, transport, Arc::clone(&cancel));
+        self.end_official_install(name, &cancel);
+        updated
+    }
+
+    fn update_official_with_cancel(
+        self: &Arc<Self>,
+        name: &str,
+        transport: &dyn Download,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Option<Installed>, String> {
+        if cancel.load(Ordering::Acquire) {
+            ardia_telemetry::counts::count("plugin_v3_official_cancelled");
+            return Err(CANCELLED.to_owned());
+        }
         let receipts = official::read_receipts(&self.config.data_dir);
         if official::up_to_date(&self.official_catalog(), &receipts, name) && self.intact(name) {
             return Ok(None);
         }
-        self.install_official(name, transport).map(Some)
+        self.download_and_install(name, transport, cancel).map(Some)
     }
 
     pub fn deliver_official(
@@ -152,10 +172,26 @@ impl Manager {
         name: &str,
         transport: &dyn Download,
     ) -> Result<Option<Installed>, String> {
+        let cancel = self.begin_official_install(name);
+        let delivered = self.deliver_official_with_cancel(name, transport, Arc::clone(&cancel));
+        self.end_official_install(name, &cancel);
+        delivered
+    }
+
+    pub(in super::super) fn deliver_official_with_cancel(
+        self: &Arc<Self>,
+        name: &str,
+        transport: &dyn Download,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Option<Installed>, String> {
         if !self.serves_official(name) {
             return Err(NOT_IN_CATALOG.into());
         }
-        let delivered = self.update_official(name, transport)?;
+        let delivered = self.update_official_with_cancel(name, transport, Arc::clone(&cancel))?;
+        if cancel.load(Ordering::Acquire) {
+            ardia_telemetry::counts::count("plugin_v3_official_cancelled");
+            return Err(CANCELLED.to_owned());
+        }
         self.migrate_official_v2(name)?;
         Ok(delivered)
     }
@@ -189,7 +225,9 @@ impl Manager {
             let mut book = self.book.lock();
             migrate::carry_over(&mut book, &manifest, verified, approved)?
         };
-        if outcome == Migration::Migrated && !self.refuses_in_safe_mode() {
+        let should_start = outcome == Migration::Migrated
+            || (outcome == Migration::Already && !self.is_running(name));
+        if should_start && !self.refuses_in_safe_mode() {
             self.enable_locked(name)?;
             self.env.changed();
         }
@@ -201,13 +239,14 @@ impl Manager {
         name: &str,
         confirmed: &RemovalIdentity,
     ) -> PluginRemoval {
+        let _serial = self.lifecycle.lock();
         if self.removal_identity(name).as_ref() != Some(confirmed) {
             return PluginRemoval {
                 removed: false,
                 reason: Some("It changed while you were deciding. Try again.".into()),
             };
         }
-        match self.uninstall_official(name) {
+        match self.uninstall_official_locked(name) {
             Ok(()) => PluginRemoval {
                 removed: true,
                 reason: None,
@@ -221,6 +260,10 @@ impl Manager {
 
     pub fn uninstall_official(self: &Arc<Self>, name: &str) -> Result<(), String> {
         let _serial = self.lifecycle.lock();
+        self.uninstall_official_locked(name)
+    }
+
+    fn uninstall_official_locked(self: &Arc<Self>, name: &str) -> Result<(), String> {
         self.cancel_official_install(name);
         if !official::read_receipts(&self.config.data_dir).contains_key(name) {
             return Err(format!("{name} {NOT_OURS}"));

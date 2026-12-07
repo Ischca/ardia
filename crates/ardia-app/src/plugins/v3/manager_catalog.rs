@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use ardia_shell::HostModule;
 use ardia_ui::host::{LinkedProgram, OfficialPlugin, OfficialPluginState, PluginDetail};
-use ardia_ui::plugins::model::RemovalIdentity;
+use ardia_ui::plugins::disclosure::AccessToggle;
+use ardia_ui::plugins::model::{PluginPrograms, ProgramsStatus, RemovalIdentity};
 
 use super::super::host::{self, PluginCtx};
 use super::super::manifest::ManifestV3;
@@ -310,6 +311,62 @@ impl Manager {
                 .collect(),
             _ => Vec::new(),
         }
+    }
+
+    pub fn plugin_programs(&self) -> Vec<PluginPrograms> {
+        self.ids()
+            .into_iter()
+            .filter_map(|plugin| {
+                let manifest = self.manifest(&plugin)?;
+                if manifest.contributions.programs.is_empty() {
+                    return None;
+                }
+                let status = match self.programs.state(&plugin)? {
+                    LinkState::Linking => ProgramsStatus::Linking,
+                    LinkState::Linked {
+                        linked,
+                        failed,
+                        bin_dir,
+                        ..
+                    } => ProgramsStatus::Linked {
+                        linked,
+                        refused: failed.into_iter().collect(),
+                        bin_dir,
+                    },
+                    LinkState::Failed(reason) => ProgramsStatus::Failed { reason },
+                };
+                Some(PluginPrograms {
+                    plugin,
+                    title: manifest.name,
+                    programs: manifest
+                        .contributions
+                        .programs
+                        .into_iter()
+                        .map(|program| program.name)
+                        .collect(),
+                    status,
+                })
+            })
+            .collect()
+    }
+
+    pub fn relink_programs(&self, id: &str) -> Result<(), String> {
+        let result = self.programs.relink(id).map(|_| ());
+        self.env.changed();
+        result
+    }
+
+    pub fn turn_on_approved(self: &Arc<Self>, id: &str) -> bool {
+        let Some(manifest) = self.manifest(id) else {
+            return false;
+        };
+        let hash = manifest.capability_hash();
+        let approved = self
+            .book
+            .lock()
+            .get(id)
+            .is_some_and(|grants| grants.approved == hash);
+        approved && self.set_toggle(id, AccessToggle::Enabled, true, &hash)
     }
 
     pub(super) fn unlink_programs(&self, id: &str, uninstalled: bool) {

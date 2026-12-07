@@ -519,3 +519,42 @@ fn reloading_without_programs_withdraws_the_earlier_launcher() {
     assert!(std::fs::symlink_metadata(&entry).is_err());
     assert!(bench.manager.programs().relink("tool").is_err());
 }
+
+#[test]
+fn relink_rechecks_the_current_catalog_before_trusting_an_official_copy() {
+    let bench = bench();
+    let dir = bench.config.join("plugins").join("cli");
+    let text = programs_manifest("cli", "1.0.0", &tool("ardia"), r#","official":true"#);
+    write_plugin(&dir, &text, &["ardia"]);
+    trust(&bench, "cli", &dir);
+    let request = Request {
+        id: "cli".into(),
+        dir,
+        manifest: parse(&text).unwrap(),
+        official: true,
+        approved_hash: parse(&text).unwrap().capability_hash(),
+    };
+    let linked = bench.manager.programs().link(request);
+    assert!(matches!(linked, Some(LinkState::Linked { .. })));
+    bench.manager.set_official_catalog(Vec::new());
+    let relinked = bench.manager.programs().relink("cli").unwrap();
+    assert_eq!(relinked, LinkState::Failed(SPOOFED_OFFICIAL.into()));
+    assert!(std::fs::symlink_metadata(launcher(&bench.scratch, "ardia")).is_err());
+}
+
+#[test]
+fn a_41_char_manifest_v3_id_links_its_programs() {
+    let bench = bench();
+    let id = "a".repeat(41);
+    let dir = bench.data.join("Plugins").join(&id);
+    write_plugin(
+        &dir,
+        &programs_manifest(&id, "1.0.0", &tool("long-tool"), ""),
+        &["long-tool"],
+    );
+    enable(&bench.manager, &id);
+    let entry = launcher(&bench.scratch, "long-tool");
+    assert!(std::fs::symlink_metadata(&entry).is_ok());
+    bench.manager.disable(&id);
+    assert!(std::fs::symlink_metadata(&entry).is_err());
+}

@@ -229,20 +229,28 @@ pub fn deliver_official_in_background(
     name: &str,
 ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
     let (answer, reply) = futures::channel::oneshot::channel();
-    let manager = Arc::clone(manager);
-    let name = name.to_owned();
+    let cancel = manager.begin_official_install(name);
+    let cancel_for_thread = Arc::clone(&cancel);
+    let worker = Arc::clone(manager);
+    let plugin = name.to_owned();
     let spawned = crate::counted::thread_under(
         "ardia-plugins-v3-official",
         crate::counted::token(),
         move || {
-            let delivered = manager
-                .deliver_official(&name, &crate::plugins::official::HttpDownload)
+            let delivered = worker
+                .deliver_official_with_cancel(
+                    &plugin,
+                    &crate::plugins::official::HttpDownload,
+                    Arc::clone(&cancel_for_thread),
+                )
                 .map(|_| ());
-            manager.notify_changed();
+            worker.end_official_install(&plugin, &cancel_for_thread);
+            worker.notify_changed();
             let _ = answer.send(delivered);
         },
     );
     if spawned.is_err() {
+        manager.end_official_install(name, &cancel);
         log::warn!(target: "ardia_app::plugins::v3", "couldn't start the official plugin download");
     }
     reply

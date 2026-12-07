@@ -493,3 +493,60 @@ fn an_update_during_safe_mode_waits_without_withdrawing_commands() {
     assert!(std::fs::symlink_metadata(launcher(&bench.scratch, "ardia")).is_ok());
     bench.manager.shutdown();
 }
+
+#[test]
+fn corrupted_receipts_refuse_install_instead_of_overwriting_existing_receipts() {
+    let bench = bench();
+    let receipts = super::official::receipts_path(&bench.data);
+    std::fs::create_dir_all(receipts.parent().unwrap()).unwrap();
+    std::fs::write(&receipts, "{not json").unwrap();
+    let good = archive("1.0.0", "");
+    bench.manager.set_official_catalog(vec![entry(&good, None)]);
+    let problem = bench
+        .manager
+        .install_official_archive("cli", &saved(&bench, &good))
+        .unwrap_err();
+    assert!(problem.contains("receipts"), "{problem}");
+    assert_eq!(std::fs::read_to_string(&receipts).unwrap(), "{not json");
+    assert!(!bench.manager.official_root().join("cli").exists());
+}
+
+#[test]
+fn a_local_plugin_in_data_root_blocks_official_install_without_being_changed() {
+    let bench = bench();
+    let local = bench.data.join("Plugins").join("cli");
+    std::fs::create_dir_all(&local).unwrap();
+    std::fs::write(
+        local.join("plugin.json"),
+        r#"{"manifest":3,"id":"cli","name":"Local CLI","version":"0.1.0","main":"main.js"}"#,
+    )
+    .unwrap();
+    std::fs::write(local.join("main.js"), "export function activate() {}").unwrap();
+    let good = archive("1.0.0", "");
+    bench.manager.set_official_catalog(vec![entry(&good, None)]);
+    let problem = bench
+        .manager
+        .install_official_archive("cli", &saved(&bench, &good))
+        .unwrap_err();
+    assert_eq!(problem, super::official::FOLDER_TAKEN);
+    assert!(read_receipts(&bench.data).is_empty());
+    assert!(!bench.manager.official_root().join("cli").exists());
+    assert!(local.join("plugin.json").exists());
+}
+
+#[test]
+fn settings_route_exposes_v3_programs_and_relinks_through_v3() {
+    let bench = bench();
+    let legacy = Legacy::default();
+    let route = Route {
+        v3: Some(&bench.manager),
+        legacy: Some(&legacy),
+    };
+    install_cli(&bench);
+    let listed = route.plugin_programs();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].plugin, "cli");
+    assert_eq!(listed[0].programs, vec!["ardia".to_owned()]);
+    assert!(route.relink_programs("cli").is_ok());
+    bench.manager.shutdown();
+}

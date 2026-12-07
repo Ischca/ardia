@@ -386,13 +386,18 @@ impl Linker {
 
     pub fn relink(&self, id: &str) -> Result<LinkState, String> {
         let _serial = self.serial.lock();
-        let (request, pinned) = self
+        let (request, _) = self
             .book
             .lock()
             .requests
             .get(id)
             .cloned()
             .ok_or("its programs aren't linked while it's off")?;
+        let pinned = self.verify(&request);
+        self.book
+            .lock()
+            .requests
+            .insert(request.id.clone(), (request.clone(), pinned.clone()));
         Ok(self.link_locked(&request, pinned))
     }
 

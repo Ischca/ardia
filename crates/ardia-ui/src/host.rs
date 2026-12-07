@@ -1287,6 +1287,27 @@ pub trait UiHost: Send + Sync + 'static {
         let _ = name;
     }
 
+    fn turn_plugin_on(&self, name: String) {
+        if let Some(plugins) = self.plugins()
+            && !plugins.turn_on_approved(&name)
+        {
+            plugins.ask_consent(&name, crate::plugins::model::ConsentOwner::Settings);
+        }
+    }
+
+    fn plugin_programs(&self) -> Vec<crate::plugins::model::PluginPrograms> {
+        self.plugins()
+            .map(|plugins| plugins.plugin_programs())
+            .unwrap_or_default()
+    }
+
+    fn relink_programs(&self, plugin: &str) -> Result<(), String> {
+        self.plugins().map_or_else(
+            || Err("This plugin has no programs.".to_owned()),
+            |plugins| plugins.relink_programs(plugin),
+        )
+    }
+
     fn download_settings(&self, profile: &ProfileId) -> Option<DownloadSettings> {
         let _ = profile;
         None
