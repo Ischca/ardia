@@ -1,14 +1,15 @@
 import { materialColorSource } from "../../lib/material/schemePick";
+import { syncLoaded } from "../sync/loaded";
 import { useDynamicScheme } from "../app/dynamicScheme";
 import { themeFixesScheme, useAppearanceDesign } from "../settings/appearance";
 import { AppState, Platform } from "react-native";
 import { lookBudget, nativeGlassRender, systemLook, systemLookNow } from "../../platform/look";
 import { create } from "zustand";
 import { createGate, DAILY_KEY, type SharingSource } from "../../lib/telemetryGate";
-import { backdropProps, COUNTED, glassClarityBucket, launchMediaSettings, launchProps, launchTrayProps, legacyImportOutcome, parseDaily, pendingUsage, searchOpenProps, searchSuggestProps, type Counted } from "../../lib/telemetrySchema";
-import { canPostTelemetry, deviceFacts, JS_STARTED_AT, launchBackdropShownAt, newTelemetryId, postTelemetry, processStartedAt, setUsageConsent, takeExits, takePendingCounts } from "../../platform/telemetry";
+import { backdropProps, COUNTED, glassClarityBucket, launchMediaSettings, launchProps, launchPageProps, launchTrayProps, legacyImportOutcome, materialInkLaunchProps, parseDaily, pendingUsage, searchOpenProps, searchSuggestProps, type Counted } from "../../lib/telemetrySchema";
+import { canPostTelemetry, dailyFacts, deviceFacts, JS_STARTED_AT, launchBackdropShownAt, newTelemetryId, postTelemetry, processStartedAt, setUsageConsent, takeExits, takePendingCounts } from "../../platform/telemetry";
 import { collectCrashes, jsErrorReason, MOST_CRASHES_PER_LAUNCH, PENDING_CRASH_KEY, pendingJsCrash, previousSession, SESSION_KEY, sessionMark, type PreviousSession } from "../../lib/crashReports";
-import { appearanceTelemetry, chromeStyle, colorChoiceTelemetry, glassRenderTelemetry, macLookOf, offeredInterfaceStyle, offeredScheme } from "../../lib/appearance";
+import { appearanceTelemetry, chromeStyle, colorChoiceTelemetry, glassRenderTelemetry, macLookOf, offeredScheme } from "../../lib/appearance";
 import { useBoot } from "../app/bootState";
 import { isDemoSession } from "../app/launchFlags";
 import { currentPreferences } from "../settings/store";
@@ -16,7 +17,12 @@ import { readPreference, writePreference } from "../store/browserDatabase";
 import { browserDatabase } from "../store/database";
 import { syncOffered } from "../../platform/system";
 import { pages } from "../../platform/pages";
+import { appIcon } from "../../platform/appIcon";
+import { appIconSettingProps, offeredAppIcons } from "../../lib/appIcons";
 import { syncData } from "../sync/store";
+import { passwordsTelemetry } from "../../lib/passwords";
+import { PASSWORDS_COUNTED } from "../../lib/passwordsTelemetry";
+import { refreshPasswords } from "../settings/passwords";
 
 const DAILY_CHECK_MS = 60 * 60_000;
 
@@ -31,6 +37,7 @@ const gate = createGate({
   canPost: canPostTelemetry,
   newId: newTelemetryId,
   device: deviceFacts,
+  dailyFacts,
   now: () => Date.now(),
   setTimer: (run, ms) => setTimeout(run, ms),
   clearTimer: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
@@ -127,25 +134,44 @@ export function countUsage(field: Counted) {
 
 export const usageCountingWindow = (): ((field: Counted) => void) => (isDemoSession() ? () => undefined : gate.countingWindow());
 
+type LaunchCapture = ReturnType<ReturnType<typeof createGate>["capturingWindow"]>;
+
+const withPasswordsLaunchFields =
+  (send: LaunchCapture, fields: ReturnType<typeof passwordsTelemetry>): LaunchCapture =>
+  (event, props) =>
+    send(event, event === "app_launched" ? { ...props, ...fields } : props);
+
 let reported = false;
 
 export async function reportLaunch(firstScreenAt: number) {
+  await syncLoaded();
   if (reported || !gate.isSharing()) return;
   reported = true;
+  const send = withPasswordsLaunchFields(gate.capturingWindow(), passwordsTelemetry(await refreshPasswords(), syncData().status.isEnabled));
   const boot = useBoot.getState();
   const look = lookBudget.mode(await systemLook());
+  const appIconSetting = await launchAppIconSetting();
   const { interfaceStyle, schemeChoice, colorChoice, dynamicColors, pageBorder, pageCornerRadius, glassClarity, autoPictureInPicture, keepsPlaying, miniPlayer, miniPlayerEverySpace, mediaSkipSeconds } = currentPreferences();
   const material_colors = materialColorSource(useAppearanceDesign.getState().design === "material", colorChoice, useDynamicScheme.getState().pair, dynamicColors);
   const color_choice = colorChoiceTelemetry(colorChoice);
   const design = useAppearanceDesign.getState().design;
   const { status, view } = syncData();
-  const glass_render = glassRenderTelemetry(Platform.OS, design, chromeStyle(design, interfaceStyle, macLookOf(status.isEnabled, view.look), systemLookNow().reduceTransparency), nativeGlassRender());
-  gate.capture("app_launched", { legacy_import: legacyImportOutcome(boot.outcome), legacy_import_failures: boot.failures, look_mode: look, ...appearanceTelemetry(offeredInterfaceStyle(interfaceStyle, syncOffered()), offeredScheme(schemeChoice, syncOffered())), material_colors, material_inks_fixed: material_colors === "wallpaper" ? useDynamicScheme.getState().inksFixed : 0, color_choice, theme_fixed_scheme: themeFixesScheme(), glass_render, page_border: pageBorder, page_corner_radius: pageCornerRadius, glass_clarity: glassClarityBucket(glassClarity), previous_session: launchPrevious, ...launchMediaSettings(pages.reportsMedia(), { autoPictureInPicture, keepsPlaying, miniPlayer, miniPlayerEverySpace, mediaSkipSeconds }) });
+  const glass_render = glassRenderTelemetry(Platform.OS, design, chromeStyle(design, interfaceStyle, systemLookNow().reduceTransparency), nativeGlassRender());
+  send("app_launched", { legacy_import: legacyImportOutcome(boot.outcome), legacy_import_failures: boot.failures, look_mode: look, ...appearanceTelemetry(interfaceStyle, offeredScheme(schemeChoice, syncOffered()), macLookOf(status.isEnabled, view.look)), material_colors, ...materialInkLaunchProps(Platform.OS, material_colors, useDynamicScheme.getState().inksFixed), color_choice, theme_fixed_scheme: themeFixesScheme(), glass_render, page_border: pageBorder, page_corner_radius: pageCornerRadius, glass_clarity: glassClarityBucket(glassClarity), previous_session: launchPrevious, ...launchMediaSettings(pages.reportsMedia(), { autoPictureInPicture, keepsPlaying, miniPlayer, miniPlayerEverySpace, mediaSkipSeconds }), ...appIconSetting });
   const processStart = await processStartedAt();
   const timings = launchProps(processStart, JS_STARTED_AT, firstScreenAt);
-  if (timings) gate.capture("perf_launch", timings);
+  if (timings) send("perf_launch", timings);
   const backdrop = backdropProps(processStart, launchBackdropShownAt());
-  if (backdrop) gate.capture("perf_backdrop", backdrop);
+  if (backdrop) send("perf_backdrop", backdrop);
+}
+
+async function launchAppIconSetting() {
+  try {
+    const [choices, current] = await Promise.all([appIcon.choices(), appIcon.inUse()]);
+    return appIconSettingProps(offeredAppIcons(choices), current);
+  } catch {
+    return {};
+  }
 }
 
 let trayReported = false;
@@ -153,8 +179,20 @@ let trayReported = false;
 export async function reportLaunchTray(trayUpAt: number) {
   if (trayReported || isDemoSession() || !gate.isSharing()) return;
   trayReported = true;
+  const send = gate.capturingWindow();
   const props = launchTrayProps(await processStartedAt(), trayUpAt);
-  if (props) gate.capture("perf_launch_tray", props);
+  if (props) send("perf_launch_tray", props);
+}
+
+let launchPageReported = false;
+
+export async function reportLaunchPage(uncoveredAt: number, cover: "drawn" | "cap") {
+  if (launchPageReported) return;
+  launchPageReported = true;
+  if (isDemoSession() || !gate.isSharing()) return;
+  const send = gate.capturingWindow();
+  const props = launchPageProps(await processStartedAt(), uncoveredAt, cover);
+  if (props) send("perf_launch_page", props);
 }
 
 let searchOpenReported = false;
@@ -180,6 +218,6 @@ export function reportSearchSuggest(localMs: number, remoteMs: number) {
 export function usageToday(): { day: string | null; counts: Partial<Record<Counted, number>>; sharing: boolean } {
   const daily = parseDaily(readPreference(browserDatabase(), DAILY_KEY));
   const counts: Partial<Record<Counted, number>> = {};
-  if (daily) for (const field of COUNTED) if (daily[field] > 0) counts[field] = daily[field];
+  if (daily) for (const field of [...COUNTED, ...PASSWORDS_COUNTED]) if ((daily[field] ?? 0) > 0) counts[field] = daily[field];
   return { day: daily?.day ?? null, counts, sharing: gate.isSharing() };
 }

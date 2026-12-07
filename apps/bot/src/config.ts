@@ -3,6 +3,9 @@ export type InferenceMode = "vibeproxy" | "codex";
 export interface BotConfig {
   nodeEnv: string;
   discordBotToken: string;
+  releaseChannelId: string;
+  releaseStatusEnabled: boolean;
+  githubToken?: string;
   inferenceMode: InferenceMode;
   modelId: string;
   vibeproxyBaseUrl: string;
@@ -13,8 +16,6 @@ export interface BotConfig {
   codexToken?: string;
   codexRefreshToken?: string;
   codexAccountId?: string;
-  deepwikiMcpUrl: string;
-  deepwikiRepo: string;
   otelServiceName: string;
   otelEndpoint?: string;
   otelTracesEndpoint?: string;
@@ -66,10 +67,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BotConfig {
   const otelLogsEndpoint =
     env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT?.trim() ||
     (collectorHost ? `http://${collectorHost}:4318/v1/logs` : undefined);
+  const releaseStatusFlag = env.RELEASE_STATUS_ENABLED?.trim().toLowerCase();
 
   return {
     nodeEnv,
     discordBotToken: env.DISCORD_BOT_TOKEN?.trim() || "",
+    releaseChannelId: env.RELEASE_CHANNEL_ID?.trim() ?? "1577688638186065930",
+    releaseStatusEnabled: releaseStatusFlag !== "false" && releaseStatusFlag !== "0",
+    githubToken: env.GITHUB_TOKEN?.trim() || undefined,
     inferenceMode,
     modelId: env.MODEL_ID?.trim() || "gpt-6-luna",
     vibeproxyBaseUrl: (env.VIBEPROXY_BASE_URL?.trim() || "http://localhost:8317/v1").replace(/\/+$/, ""),
@@ -80,8 +85,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BotConfig {
     codexToken: env.CODEX_TOKEN?.trim() || env.CODEX_ACCESS_TOKEN?.trim() || undefined,
     codexRefreshToken: env.CODEX_REFRESH_TOKEN?.trim() || undefined,
     codexAccountId: env.CODEX_ACCOUNT_ID?.trim() || undefined,
-    deepwikiMcpUrl: env.DEEPWIKI_MCP_URL?.trim() || "https://mcp.deepwiki.com/mcp",
-    deepwikiRepo: env.DEEPWIKI_REPO?.trim() || "ardia-browser/ardia",
     otelServiceName: env.OTEL_SERVICE_NAME?.trim() || "ardia-discord-bot",
     otelEndpoint: env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim() || undefined,
     otelTracesEndpoint: env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT?.trim() || undefined,

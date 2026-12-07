@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View, type TextInputInstance } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
-import Animated, { useAnimatedStyle, useSharedValue, type SharedValue } from "react-native-reanimated";
+import Animated, { useAnimatedProps, useAnimatedStyle, useSharedValue, type SharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
@@ -12,8 +12,9 @@ import { useSelectedTab } from "../../state/tabs/hooks";
 import { noteDeckBarTop, watchDeckBar } from "../../state/toasts/store";
 import type { MaterialScheme } from "../../lib/material/schemes";
 import type { BrowserTab } from "../../state/tabs/tabModels";
-import { Favicon, LoadWash, materialWashTint, Symbol, useReduceMotion, type LoadWashValues } from "../ui";
+import { Favicon, LoadWash, materialWashTint, screenReaderActions, Symbol, useReduceMotion, type LoadWashValues } from "../ui";
 import { MaterialBottomBar, type MaterialBottomBarProps } from "../ui/MaterialBottomBar";
+import { AddressMenuTrigger } from "./addressMenu";
 import { barAddress, spokenAddress } from "./FloatingBar";
 import { NotSecureLock } from "./NotSecureLock";
 import { DownloadIndicator } from "./DownloadIndicator";
@@ -36,6 +37,7 @@ type Registration = {
   gesture?: ReturnType<typeof Gesture.Race>;
   hidden?: boolean;
   blocked?: boolean;
+  fenced?: SharedValue<boolean>;
   collapse?: BarCollapse;
   fold?: BarFold;
   siteSettingsSheet?: ReactNode;
@@ -130,6 +132,15 @@ function MaterialBarHost({ store, enabled }: { store: ReturnType<typeof makeStor
     const scale = 1 + (shrink - 1) * folding;
     return { opacity: (1 - progress) * (1 - folding), transform: [{ translateY: progress * travelValue.value + (materialBottomBar.height / 2) * (1 - scale) }, { scale }] };
   }, [collapseProgress, foldProgress, shrink]);
+  const blockedValue = useSharedValue(Boolean(blocked));
+  useLayoutEffect(() => {
+    blockedValue.value = Boolean(blocked);
+  }, [blocked, blockedValue]);
+  const fenced = entry?.fenced ?? null;
+  const inputFence = useAnimatedProps<{ pointerEvents: "none" | "auto"; importantForAccessibility: "no-hide-descendants" | "auto" }>(() => {
+    const off = blockedValue.value || (fenced ? fenced.value : false);
+    return { pointerEvents: off ? "none" : "auto", importantForAccessibility: off ? "no-hide-descendants" : "auto" };
+  }, [fenced]);
   const pillStyle = useMaterialPillFold(foldProgress);
   useEffect(() => {
     collapseRevision.value += 1;
@@ -168,6 +179,7 @@ function MaterialBarHost({ store, enabled }: { store: ReturnType<typeof makeStor
             pointerEvents: blocked ? "none" : "auto",
             importantForAccessibility: blocked ? "no-hide-descendants" : "auto",
             accessibilityElementsHidden: Boolean(blocked),
+            animatedProps: inputFence,
             style: barStyles,
           }}
         />
@@ -181,7 +193,7 @@ function MaterialBarHost({ store, enabled }: { store: ReturnType<typeof makeStor
           accessibilityElementsHidden={!folded}
           style={[styles.pillPlace, { bottom: insets.bottom + materialBottomBar.inset - materialBarPill.shadowRoom, left: Math.max(insets.left, insets.right) + materialBottomBar.edge, right: Math.max(insets.left, insets.right) + materialBottomBar.edge }, pillStyle]}
         >
-          <MaterialBarPill tab={bar.tab} scheme={scheme} wash={bar.wash} onExpand={fold.expand} />
+          <MaterialBarPill tab={bar.tab} scheme={scheme} wash={bar.wash} onExpand={fold.expand} onMore={bar.onMore} />
         </Animated.View>
       ) : null}
       {enabled && surface === "browsing" && matches && page?.siteSettingsSheet ? (
@@ -215,32 +227,39 @@ export function useMaterialPillFold(progress: SharedValue<number> | null) {
   }, [progress, shrink]);
 }
 
-export function MaterialBarPill({ tab, scheme, wash = null, onExpand }: { tab: BrowserTab; scheme: MaterialScheme; wash?: LoadWashValues | null; onExpand: () => void }) {
+export function MaterialBarPill({ tab, scheme, wash = null, onExpand, onMore }: { tab: BrowserTab; scheme: MaterialScheme; wash?: LoadWashValues | null; onExpand: () => void; onMore?: () => void }) {
   const address = barAddress(tab);
   return (
-    <Pressable
-      testID="materialBarPill"
-      accessibilityRole="button"
-      accessibilityLabel="Show Toolbar"
-      accessibilityValue={{ text: spokenAddress(address) }}
-      android_ripple={{ color: scheme.onSurface, borderless: false, foreground: true }}
-      onPressIn={haptics.barPress}
-      onPress={onExpand}
-      style={[styles.pill, { backgroundColor: scheme.surfaceContainer }]}
-    >
-      {wash ? <LoadWash testID="materialBarPillLoadWash" values={wash} tint={materialWashTint(scheme, tab.isPrivate)} cornerRadius={materialShape.full} /> : null}
-      {address.isPrivate ? (
-        <Symbol name="eyes" size={materialBarPill.siteIcon} color={scheme.onSurfaceVariant} />
-      ) : address.insecure ? (
-        <NotSecureLock testID="materialBarPillNotSecure" size={materialBarPill.siteIcon} color={scheme.error} />
-      ) : address.pageUrl ? (
-        <Favicon iconUrl={address.iconUrl} pageUrl={address.pageUrl} size={materialBarPill.siteIcon} />
-      ) : null}
-      <Text testID="materialBarPillHost" numberOfLines={1} ellipsizeMode="middle" style={[materialType.labelLarge, styles.pillHost, { color: scheme.onSurface }]}>
-        {address.host}
-      </Text>
-      <DownloadIndicator place="pill" testID="materialBarPillDownloads" ink={scheme.onSurfaceVariant} scheme={scheme} />
-    </Pressable>
+    <AddressMenuTrigger tab={tab} onMore={onMore}>
+      {({ onLongPress, screenReaderActions: menuActions }) => (
+        <Pressable
+          testID="materialBarPill"
+          accessibilityRole="button"
+          accessibilityLabel="Show Toolbar"
+          accessibilityValue={{ text: spokenAddress(address) }}
+          accessibilityHint="Touch and hold for link options."
+          {...screenReaderActions([{ name: "activate", run: onExpand }, ...menuActions])}
+          android_ripple={{ color: scheme.onSurface, borderless: false, foreground: true }}
+          onPressIn={haptics.barPress}
+          onPress={onExpand}
+          onLongPress={onLongPress}
+          style={[styles.pill, { backgroundColor: scheme.surfaceContainer }]}
+        >
+          {wash ? <LoadWash testID="materialBarPillLoadWash" values={wash} tint={materialWashTint(scheme, tab.isPrivate)} cornerRadius={materialShape.full} /> : null}
+          {address.isPrivate ? (
+            <Symbol name="eyes" size={materialBarPill.siteIcon} color={scheme.onSurfaceVariant} />
+          ) : address.insecure ? (
+            <NotSecureLock testID="materialBarPillNotSecure" size={materialBarPill.siteIcon} color={scheme.error} />
+          ) : address.pageUrl ? (
+            <Favicon iconUrl={address.iconUrl} pageUrl={address.pageUrl} size={materialBarPill.siteIcon} />
+          ) : null}
+          <Text testID="materialBarPillHost" numberOfLines={1} ellipsizeMode="middle" style={[materialType.labelLarge, styles.pillHost, { color: scheme.onSurface }]}>
+            {address.host}
+          </Text>
+          <DownloadIndicator place="pill" testID="materialBarPillDownloads" ink={scheme.onSurfaceVariant} scheme={scheme} />
+        </Pressable>
+      )}
+    </AddressMenuTrigger>
   );
 }
 

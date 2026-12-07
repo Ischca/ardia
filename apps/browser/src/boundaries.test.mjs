@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import inventory from "./boundaries.json" with { type: "json" };
-import { evaluateCalls, listenerCalls as parsedListenerCalls, messageCalls } from "../../../scripts/security/boundary-detectors.mjs";
+import { listenerCalls as parsedListenerCalls, messageCalls, rustTestOnlyFiles } from "../../../scripts/security/boundary-detectors.mjs";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const onDisk = new Map();
@@ -12,7 +12,6 @@ const readFromDisk = (path) => {
   if (!onDisk.has(path)) onDisk.set(path, readFileSync(join(ROOT, path), "utf8"));
   return onDisk.get(path);
 };
-const filesIn = (dir, pick) => readdirSync(join(ROOT, dir)).filter(pick).map((name) => `${dir}/${name}`);
 const walk = (dir, pick) =>
   readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((entry) => {
     const path = `${dir}/${entry.name}`;
@@ -22,23 +21,10 @@ const walk = (dir, pick) =>
 const matches = (text, pattern) => [...text.matchAll(pattern)].map((m) => m[1]);
 const count = (text, pattern) => [...text.matchAll(pattern)].length;
 const unique = (list) => [...new Set(list)].sort();
-const notTest = (name) => !/\.test\.|\.d\.ts$/.test(name);
 
 const PAGE_SCRIPT = "packages/ardiacore/ios/page_script.js";
-const IOS = "packages/ardiacore/ios";
-
-function bodyOf(text, signature) {
-  const start = text.indexOf(signature);
-  assert.ok(start >= 0, `${signature} is where the inventory reads it`);
-  const end = text.indexOf("\n  }\n", start);
-  return text.slice(start, end < 0 ? undefined : end);
-}
 
 const KIND = /^[A-Za-z0-9_.:-]+$/;
-const SENT = /\b(?:send|post)\(\s*"([^"\n]*)"|\b(?:send|post)\(\s*'([^'\n]*)'/g;
-const RECEIVED_NATIVE = /\[kind isEqualToString:@"([^"\n]*)"\]/g;
-const RECEIVED_SWIFT = /case "([^"\n]*)":/g;
-const quoted = (text, pattern) => [...text.matchAll(pattern)].map((m) => m[1] ?? m[2]);
 const NATIVE_ADD_LISTENER = /(?:const|let|var)\s+(\w+)\s*=\s*(?:[\w.]+\s*&&\s*)?(?:window\.)?EventTarget\.prototype\.addEventListener\b|(\w+):\s*(?:window\.)?EventTarget\.prototype\.addEventListener\b/g;
 
 function listenerAliases(text) {
@@ -57,8 +43,54 @@ function listenerPatterns(text) {
   };
 }
 
+const CRATES = "crates";
+const RUST_SCRIPT_HANDLER = /\b(?:method_id|method|sel!)\s*\(\s*userContentController\s*:\s*didReceiveScriptMessage\s*:/g;
+const RUST_SCHEME_HANDLER = /\b(?:method_id|method|sel!)\s*\(\s*webView\s*:\s*startURLSchemeTask\s*:/g;
+const RUST_EXTERNAL_DROP = /\bExternal(?:Paths|Items)\b/g;
+const RUST_TOKEN = /->|=>|::|[A-Za-z_][A-Za-z0-9_]*|'[A-Za-z_][A-Za-z0-9_]*|\S/g;
+
+function rustAdapterImpls(text) {
+  const tokens = [...text.matchAll(RUST_TOKEN)].map((m) => m[0]);
+  const skipAngles = (at) => {
+    if (tokens[at] !== "<") return at;
+    let depth = 0;
+    for (let i = at; i < tokens.length; i++) {
+      if (tokens[i] === "<") depth++;
+      else if (tokens[i] === ">" && --depth === 0) return i + 1;
+    }
+    return tokens.length;
+  };
+  const path = (at) => {
+    const names = [];
+    let i = tokens[at] === "::" ? at + 1 : at;
+    while (/^[A-Za-z_]/.test(tokens[i] ?? "")) {
+      names.push(tokens[i]);
+      i = skipAngles(i + 1);
+      if (tokens[i] !== "::") break;
+      i++;
+    }
+    return { names, next: i };
+  };
+  const found = [];
+  tokens.forEach((token, at) => {
+    if (token !== "impl") return;
+    const trait = path(skipAngles(at + 1));
+    if (trait.names.at(-1) !== "Adapter" || tokens[trait.next] !== "for") return;
+    const target = path(trait.next + 1);
+    if (target.names.length) found.push(target.names.at(-1));
+  });
+  return found;
+}
+const RUST_SOCKET_AREA = /^\s*area: "([^"\n]*)",/gm;
+const RUST_TABLE_METHOD = /^\s*(?:name:\s*|(?:old|custom)_(?:now|later)\s*\(\s*)"([^".\n]*)\.[^"\n]*",/gm;
+const RUST_TABLE_DIR = "crates/ardia-app/src/control_ops/";
+const ALL_RUST_FILES = walk(CRATES, (n) => n.endsWith(".rs"));
+const rustSources = (read) => {
+  const testOnly = rustTestOnlyFiles(ALL_RUST_FILES, read);
+  return ALL_RUST_FILES.filter((f) => !testOnly.has(f));
+};
+
 const listenedEvents = (text) => matches(text, listenerPatterns(text).named);
-const listenerCalls = (text) => count(text, listenerPatterns(text).calls);
 
 function detectedEntries(read = readFromDisk) {
   const entries = [];
@@ -75,53 +107,28 @@ function detectedEntries(read = readFromDisk) {
   const pageScript = read(PAGE_SCRIPT);
   const pageListeners = parsedListenerCalls(PAGE_SCRIPT, pageScript);
   const pageMessages = messageCalls(PAGE_SCRIPT, pageScript);
-  const pageMessageFiles = filesIn(IOS, (n) => n.endsWith(".mm")).filter((f) => /didReceivePageMessage:\(NSString \*\)kind|holdPageMessage:\(NSString \*\)kind/.test(read(f)));
-  const nativeReceivers = pageMessageFiles.flatMap((f) => quoted(read(f), RECEIVED_NATIVE));
-  addKinds("chromium-page-message", [...pageMessages.filter((m) => !m.computed).map((m) => m.name), ...nativeReceivers], "a Chromium page message kind");
+  addKinds("chromium-page-message", pageMessages.filter((m) => !m.computed).map((m) => m.name), "a Chromium page message kind");
   add("page-script-message-count", "page_script.js", { count: pageMessages.length });
   addKinds("page-script-listener", pageListeners.filter((l) => !l.computed).map((l) => l.name), "a page script event name");
   add("page-script-listener-count", "page_script.js", { count: pageListeners.length });
 
-  const webkitScripts = filesIn(IOS, (n) => /^WebKit.*\.swift$/.test(n));
-  const webkitPosted = webkitScripts.flatMap((f) => quoted(read(f), SENT)).filter((k) => !["close", "show", "showConsole", "toggleElementSelection"].includes(k));
-  const webkitReceived = [
-    ...quoted(bodyOf(read(`${IOS}/WebKitTab.swift`), "func pageMessage("), RECEIVED_SWIFT),
-    ...quoted(read(`${IOS}/WebKitTab+Site.swift`), RECEIVED_SWIFT),
-    ...quoted(read(`${IOS}/WebKitTab+FieldProviders.swift`), RECEIVED_SWIFT),
-  ];
-  addKinds("webkit-page-message", [...webkitPosted, ...webkitReceived], "a WebKit page message kind");
-  for (const f of webkitScripts) {
-    const n = listenerCalls(read(f));
-    if (n) add("webkit-page-listener-count", f.slice(IOS.length + 1), { count: n });
+  const rustFiles = rustSources(read);
+  for (const f of rustFiles) {
+    const text = read(f);
+    const file = f.slice(CRATES.length + 1);
+    const handlers = count(text, RUST_SCRIPT_HANDLER);
+    if (handlers) add("rust-webkit-handler", file, { count: handlers });
+    const schemes = count(text, RUST_SCHEME_HANDLER);
+    if (schemes) add("rust-scheme-handler", file, { count: schemes });
+    const drops = count(text, RUST_EXTERNAL_DROP);
+    if (drops) add("rust-external-drop", file, { count: drops });
+    for (const name of rustAdapterImpls(text)) add("rust-sync-adapter", `${file}#${name}`);
   }
-  for (const f of [...filesIn(IOS, (n) => n.endsWith(".swift")), ...filesIn("packages/shell/ios", (n) => n.endsWith(".swift"))])
-    if (/func userContentController\(/.test(read(f))) add("webkit-script-handler", relative("packages", f));
-
-  for (const f of walk("apps/browser/src", (n) => /\.(ts|tsx)$/.test(n) && notTest(n))) {
-    const n = evaluateCalls(f, read(f));
-    if (n) add("evaluate-result", f.slice("apps/browser/src/".length), { count: n });
-  }
-
-  const shellEvents = read("packages/shell/ios/ShellEvents.swift");
-  for (const channel of matches(bodyOf(shellEvents, "enum Channel"), /case (\w+) = "/g)) add("native-channel", channel);
-
-  for (const f of walk("apps/browser/src/state/sync", (n) => n.endsWith(".ts") && notTest(n))) {
-    const file = f.slice("apps/browser/src/state/sync/".length);
-    for (const [, name, many] of read(f).matchAll(/^export function (\w+)\((?:(?!^export )[\s\S])*?\): (?:Adapter|ExtensionsAdapter|\(forced: boolean\) => Adapter)(\[\])? \{$/gm))
-      add(many ? "sync-adapter-set" : "sync-adapter", `${file}#${name}`);
-    for (const name of matches(read(f), /^export const (\w+): Adapter = /gm)) add("sync-adapter", `${file}#${name}`);
-  }
-
-  const channelApi = read("apps/browser/src/state/plugins/channelApi.ts");
-  addKinds("plugin-method", quoted(channelApi, RECEIVED_SWIFT), "a plugin method name");
-
-  const catalog = read("apps/browser/src/state/automation/socketCatalog.ts");
-  const families = /SOCKET_FAMILIES = \[([^\]]+)\]/.exec(catalog)[1];
-  for (const family of matches(families, /"([a-z_]+)"/g)) add("socket-family", family);
-
-  for (const f of walk("apps/browser/src/state", (n) => n.endsWith(".ts") && notTest(n))) {
-    const n = count(read(f), /settings: \{ ?\.\.\.(?:s|state|before|now|prev|get\(\))\.settings\b/g);
-    if (n) add("raw-settings-write", f.slice("apps/browser/src/".length), { count: n });
+  const tables = rustFiles.filter((f) => f.startsWith(RUST_TABLE_DIR) && /(?:SocketMethod|socket_methods!)\s*\{/.test(read(f)));
+  const areas = [...matches(read(`${CRATES}/ardia-app/src/control_protocol.rs`), RUST_SOCKET_AREA), ...tables.flatMap((f) => matches(read(f), RUST_TABLE_METHOD))];
+  for (const area of unique(areas)) {
+    if (KIND.test(area)) add("rust-socket-area", area, { count: areas.filter((a) => a === area).length });
+    else outside.push(`a Rust socket method area: ${JSON.stringify(area)}`);
   }
   return entries;
 }
@@ -170,27 +177,7 @@ test("every place page, sync, plugin, socket or other-app data enters the browse
 
 const withAdded = (additions) => (path) => readFromDisk(path) + (additions[path] ? `\n${/\.(?:m?js|tsx?)$/.test(path) ? ";\n" : ""}${additions[path]}\n` : "");
 
-const NO_ROW_TS = "apps/browser/src/state/site/contentBlocking.ts";
-const ROW_TS = "apps/browser/src/state/site/translate.ts";
-const NEW_EVALUATE = "evaluate-result:state/site/contentBlocking.ts";
-
 const PROMISED_FORMS = {
-  "TypeScript (parsed): evaluate": [
-    { form: "a plain call", code: "void web.evaluate(code);" },
-    { form: "an optional-chained receiver", code: "void web?.evaluate(code);" },
-    { form: "an optional call", code: "void web.evaluate?.(code);" },
-    { form: "a function type in the generic", code: "void web.evaluate<() => void>(code);" },
-    { form: "a nested generic", code: "void web?.evaluate<Array<Record<string, string>>>(code);" },
-    { form: "computed access by name", code: 'void web["evaluate"](code);' },
-    { form: "a destructured binding", code: "const { evaluate } = web;\nvoid evaluate(code);" },
-    { form: "a renamed destructured binding", code: "const { evaluate: run } = web;\nvoid run(code);" },
-    { form: "an alias variable", code: "const ev = web.evaluate;\nvoid ev(code);" },
-    { form: "call and apply", code: "void web.evaluate.call(web, code);\nvoid web.evaluate.apply(web, [code]);" },
-    { form: "a cast callee", code: "void (web.evaluate as (c: string) => Promise<unknown>)(code);" },
-    { form: "an alias passed through an object and destructured", code: "const kit = { look: web.evaluate };\nconst { look } = kit;\nvoid look(code);" },
-    { form: "an instantiation expression held in a variable", code: "const runFixture = web.evaluate<unknown>;\nvoid runFixture(code);" },
-    { form: "a parenthesized computed key", code: 'void web[("evaluate")](code);' },
-  ].map((f) => ({ ...f, file: NO_ROW_TS, missing: NEW_EVALUATE })).concat([{ form: "one more call in a file with a row", file: ROW_TS, code: "void webviews.get(tabId)?.evaluate?.(code);", changed: "evaluate-result:state/site/translate.ts" }]),
   "page_script.js (parsed): listeners": [
     { form: "addEventListener", code: 'window.addEventListener("fixture-a", f);', missing: "page-script-listener:fixture-a" },
     { form: "the event name on the next line", code: 'document.addEventListener(\n  "fixture-b",\n  f,\n);', missing: "page-script-listener:fixture-b" },
@@ -217,21 +204,36 @@ const PROMISED_FORMS = {
     { form: "a kind with a space fails", code: 'send("has space", {});', outside: '"has space"' },
     { form: "an empty kind fails", code: 'send("", {});', outside: '""' },
   ].map((f) => ({ ...f, file: PAGE_SCRIPT })),
-  "Objective-C++ receivers (pattern)": [
-    { form: "[kind isEqualToString:@\"…\"] with every grammar character", file: "packages/ardiacore/ios/ArdiaWebView+PageMessages.mm", code: '} else if ([kind isEqualToString:@"2fa.pick-done:x_y"]) {', missing: "chromium-page-message:2fa.pick-done:x_y" },
-    { form: "a kind with a space fails", file: "packages/ardiacore/ios/ArdiaWebView+PageMessages.mm", code: '} else if ([kind isEqualToString:@"has space"]) {', outside: '"has space"' },
-  ],
-  "Swift (pattern)": [
-    { form: 'a receiver case "…":', file: "packages/ardiacore/ios/WebKitTab+Site.swift", code: 'case "2fa-done": break', missing: "webkit-page-message:2fa-done" },
-    { form: "a receiver kind with a space fails", file: "packages/ardiacore/ios/WebKitTab+Site.swift", code: 'case "has space": break', outside: '"has space"' },
-    { form: "a WebKit post with a space fails", file: "packages/ardiacore/ios/WebKitPageScript.swift", code: "post('has space', {})", outside: '"has space"' },
-    { form: "post or send with a quoted kind in a WebKit script", file: "packages/ardiacore/ios/WebKitPageScript.swift", code: "post('9fixture', {})", missing: "webkit-page-message:9fixture" },
-    { form: "an addEventListener call in a WebKit script", file: "packages/ardiacore/ios/WebKitPageScript.swift", code: 'document.addEventListener("fixture", f)', changed: "webkit-page-listener-count:WebKitPageScript.swift" },
-    { form: "apply through an alias a WebKit script assigns", file: "packages/ardiacore/ios/WebKitPageScript.swift", code: 'const hearFixture = EventTarget.prototype.addEventListener; apply(hearFixture, document, ["fixture", f])', changed: "webkit-page-listener-count:WebKitPageScript.swift" },
-    { form: "apply through a listen alias in a WebKit script", file: "packages/ardiacore/ios/WebKitPageScript.swift", code: 'apply(listen, document, ["fixture", f])', changed: "webkit-page-listener-count:WebKitPageScript.swift" },
-  ],
-  "Other tables (pattern)": [
-    { form: 'a plugin method case "…":', file: "apps/browser/src/state/plugins/channelApi.ts", code: 'switch (method) { case "tabs.read-all": break; }', missing: "plugin-method:tabs.read-all" },
+  "Rust (pattern)": [
+    { form: "a WebKit script message handler in a file with no row", file: "crates/ardia-app/src/ipc.rs", code: "#[unsafe(method(userContentController:didReceiveScriptMessage:))]", missing: "rust-webkit-handler:ardia-app/src/ipc.rs" },
+    { form: "a reply handler in a file with no row", file: "crates/ardia-app/src/ipc.rs", code: "#[unsafe(method(userContentController:didReceiveScriptMessage:replyHandler:))]", missing: "rust-webkit-handler:ardia-app/src/ipc.rs" },
+    { form: "a handler added at run time with sel!", file: "crates/ardia-app/src/ipc.rs", code: "let handler = sel!(userContentController:didReceiveScriptMessage:);", missing: "rust-webkit-handler:ardia-app/src/ipc.rs" },
+    { form: "whitespace inside the selector", file: "crates/ardia-app/src/ipc.rs", code: "#[unsafe(method( userContentController: didReceiveScriptMessage:))]", missing: "rust-webkit-handler:ardia-app/src/ipc.rs" },
+    { form: "a space before the selector's parenthesis in sel!", file: "crates/ardia-app/src/ipc.rs", code: "let handler = sel! (userContentController:didReceiveScriptMessage:);", missing: "rust-webkit-handler:ardia-app/src/ipc.rs" },
+    { form: "a handler declared with method_id", file: "crates/ardia-app/src/ipc.rs", code: "#[unsafe(method_id(userContentController:didReceiveScriptMessage:))]", missing: "rust-webkit-handler:ardia-app/src/ipc.rs" },
+    { form: "one more handler in a file with a row", file: "crates/ardia-app/src/webkit/page.rs", code: "#[unsafe(method(userContentController:didReceiveScriptMessage:))]", changed: "rust-webkit-handler:ardia-app/src/webkit/page.rs" },
+    { form: "a URL scheme handler", file: "crates/ardia-app/src/ipc.rs", code: "#[unsafe(method(webView:startURLSchemeTask:))]", missing: "rust-scheme-handler:ardia-app/src/ipc.rs" },
+    { form: "a URL scheme handler with whitespace in its selector", file: "crates/ardia-app/src/ipc.rs", code: "#[unsafe(method( webView : startURLSchemeTask: ))]", missing: "rust-scheme-handler:ardia-app/src/ipc.rs" },
+    { form: "a file drop from another app", file: "crates/ardia-ui/src/sidebar/footer.rs", code: "fn fixture() { div().on_drop(move |paths: &gpui::ExternalPaths, w, cx| {}); }", missing: "rust-external-drop:ardia-ui/src/sidebar/footer.rs" },
+    { form: "a link or text drop from another app", file: "crates/ardia-ui/src/sidebar/footer.rs", code: "fn fixture() { div().on_drop(move |items: &gpui::ExternalItems, w, cx| {}); }", missing: "rust-external-drop:ardia-ui/src/sidebar/footer.rs" },
+    { form: "one more drop in a file with a row", file: "crates/ardia-ui/src/window/browser_window.rs", code: "fn fixture(paths: &gpui::ExternalPaths) {}", changed: "rust-external-drop:ardia-ui/src/window/browser_window.rs" },
+    { form: "a sync adapter", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl Adapter for FixtureAdapter {}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#FixtureAdapter" },
+    { form: "an indented sync adapter inside a module", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "mod fixture {\n    impl Adapter for IndentedAdapter {}\n}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#IndentedAdapter" },
+    { form: "a trait-qualified sync adapter", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl ardia_state::sync_engine::scope::Adapter for QualifiedAdapter {}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#QualifiedAdapter" },
+    { form: "a generic sync adapter for a qualified type", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl<T: Send> super::Adapter for crate::fixture::GenericAdapter<T> {}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#GenericAdapter" },
+    { form: "nested generic bounds", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl<A: Adapter<Item = Vec<Option<B>>>, B, F: Fn(A) -> B> Adapter for NestedAdapter<A, B, F> {}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#NestedAdapter" },
+    { form: "generics over several lines", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl<\n    A: Adapter,\n    B: Clone,\n> Adapter\n    for MultilineAdapter<A, B>\n{}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#MultilineAdapter" },
+    { form: "an absolute trait path", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl ::ardia_state::sync_engine::scope::Adapter for AbsoluteAdapter {}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#AbsoluteAdapter" },
+    { form: "an impl of another trait named like Adapter doesn't count", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl FixtureAdapterLike for Thing {}\nimpl Adapters for Other {}", unchanged: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs" },
+    { form: "an Adapter impl in a #[cfg(test)] module doesn't count", file: "crates/ardia-app/src/sync_engine/adapters/tests_support.rs", code: "impl Adapter for TestOnlySupportAdapter {}", unchanged: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tests_support.rs" },
+    { form: "an Adapter impl in a #[cfg(all(test, unix))] module doesn't count", file: "crates/ardia-app/src/sync_engine/growth_invariants.rs", code: "impl Adapter for TestOnlyGrowthAdapter {}", unchanged: "rust-sync-adapter:ardia-app/src/sync_engine/growth_invariants.rs" },
+    { form: "a socket method in an area with a row", file: "crates/ardia-app/src/control_protocol.rs", code: '    area: "tabs",', changed: "rust-socket-area:tabs" },
+    { form: "a socket method in a new area", file: "crates/ardia-app/src/control_protocol.rs", code: '    area: "fixture",', missing: "rust-socket-area:fixture" },
+    { form: "a socket area outside the grammar fails", file: "crates/ardia-app/src/control_protocol.rs", code: '    area: "has space",', outside: '"has space"' },
+    { form: "a table method in an area with a row", file: "crates/ardia-app/src/control_ops/splits.rs", code: '    name: "splits.fixture",', changed: "rust-socket-area:splits" },
+    { form: "a table method in a new area", file: "crates/ardia-app/src/control_ops/splits.rs", code: '    name: "fixture.list",', missing: "rust-socket-area:fixture" },
+    { form: "a macro table method in an area with a row", file: "crates/ardia-app/src/control_ops/splits.rs", code: '    old_now( "splits.fixture", false, "", "", list ),', changed: "rust-socket-area:splits" },
+    { form: "a macro table method in a new area", file: "crates/ardia-app/src/control_ops/splits.rs", code: '    old_now( "fixture.list", false, "", "", list ),', missing: "rust-socket-area:fixture" },
   ],
 };
 
@@ -249,7 +251,53 @@ for (const [group, forms] of Object.entries(PROMISED_FORMS))
 const customEventsIn = (path, text) => (path.endsWith(".js") ? parsedListenerCalls(path, text).map((l) => l.name).filter(Boolean) : listenedEvents(text)).filter((event) => /[-:]|ardia/i.test(event) && !inventory.customEvents?.[event]);
 
 test("no page script listens for a DOM event a page can name itself", () => {
-  const scripts = [PAGE_SCRIPT, ...filesIn(IOS, (n) => /^WebKit.*\.swift$/.test(n))];
-  for (const f of scripts) assert.deepEqual(customEventsIn(f, readFromDisk(f)), [], `${f}: a custom DOM event any page can dispatch needs a row in customEvents and a trusted-sender check`);
+  for (const f of [PAGE_SCRIPT]) assert.deepEqual(customEventsIn(f, readFromDisk(f)), [], `${f}: a custom DOM event any page can dispatch needs a row in customEvents and a trusted-sender check`);
   assert.deepEqual(customEventsIn("fixture.js", 'const { addEventListener: hear } = EventTarget.prototype; document.addEventListener("ardia-hide-element", f); apply(hear, document, ["ardia-pick", f]);'), ["ardia-hide-element", "ardia-pick"]);
+});
+
+test("Rust test-only modules are skipped without hiding production modules", () => {
+  const files = {
+    "crates/demo/src/lib.rs": [
+      "#[cfg(test)] mod unit_only;",
+      "#[cfg(all(test, unix))] pub(crate) mod unix_only;",
+      "#[cfg(test)] #[path = \"custom_cases.rs\"] mod cases;",
+      "#[cfg(test)] mod dir_suite;",
+      "#[cfg(any(test, windows))] pub mod prod_or_test;",
+      "#[cfg(not(test))] mod prod_only;",
+      "#[cfg(test)] pub fn helper() {}",
+      "mod after_test_fn;",
+      "const LITERAL: &str = \"#[cfg(test)] mod fake_skip;\";",
+      "mod fake_skip;",
+      "#[cfg(test)] mod shared_both;",
+      "#[path = \"shared_both.rs\"] mod prod_shared_both;",
+      "mod inner_cfg_file;",
+    ].join("\n"),
+    "crates/demo/src/unit_only.rs": "impl Adapter for UnitOnlyAdapter {}",
+    "crates/demo/src/unix_only.rs": "impl Adapter for UnixOnlyAdapter {}",
+    "crates/demo/src/custom_cases.rs": "impl Adapter for CasesAdapter {}",
+    "crates/demo/src/dir_suite/mod.rs": "pub mod child;",
+    "crates/demo/src/dir_suite/child.rs": "impl Adapter for ChildAdapter {}",
+    "crates/demo/src/prod_or_test.rs": "impl Adapter for ProdOrTestAdapter {}",
+    "crates/demo/src/prod_only.rs": "impl Adapter for ProdOnlyAdapter {}",
+    "crates/demo/src/after_test_fn.rs": "impl Adapter for AfterTestFnAdapter {}",
+    "crates/demo/src/fake_skip.rs": "impl Adapter for FakeSkipAdapter {}",
+    "crates/demo/src/shared_both.rs": "impl Adapter for SharedBothAdapter {}",
+    "crates/demo/src/inner_cfg_file.rs": "#![cfg(all(test, unix))]\nmod inner_child;",
+    "crates/demo/src/inner_cfg_file/inner_child.rs": "impl Adapter for InnerChildAdapter {}",
+  };
+  const skipped = [...rustTestOnlyFiles(Object.keys(files), (p) => files[p])].sort();
+  assert.deepEqual(skipped, [
+    "crates/demo/src/custom_cases.rs",
+    "crates/demo/src/dir_suite/child.rs",
+    "crates/demo/src/dir_suite/mod.rs",
+    "crates/demo/src/inner_cfg_file.rs",
+    "crates/demo/src/inner_cfg_file/inner_child.rs",
+    "crates/demo/src/unit_only.rs",
+    "crates/demo/src/unix_only.rs",
+  ]);
+  const added = withAdded({
+    "crates/ardia-app/src/sync_engine/adapters/tests_support.rs": "impl Adapter for FixtureOnlyAdapter {}",
+    "crates/ardia-app/src/sync_engine/store/harness/crash.rs": "impl Adapter for HarnessOnlyAdapter {}",
+  });
+  assert.deepEqual(unlisted(detectedEntries(added)).missing, []);
 });

@@ -2,11 +2,13 @@ param(
   [Parameter(Mandatory = $true)][string]$Source,
   [Parameter(Mandatory = $true)][string]$Out,
   [Parameter(Mandatory = $true)][ValidateSet("x64", "arm64")][string]$Cpu,
-  [string]$Version = ""
+  [string]$Version = "",
+  [switch]$FastCompression
 )
 
 $ErrorActionPreference = "Stop"
-. (Join-Path $PSScriptRoot "shell-layout.ps1")
+. (Join-Path $PSScriptRoot "gpui-layout.ps1")
+. (Join-Path $PSScriptRoot "inno-compiler.ps1")
 
 $compiler = @{
   Version = "6.7.4"
@@ -15,21 +17,6 @@ $compiler = @{
 }
 $allowed = @{ x64 = "x64compatible"; arm64 = "arm64" }
 $repository = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-
-function Find-Compiler([string]$installed) {
-  $onPath = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($onPath) { return $onPath.Source }
-  $folders = @($installed)
-  foreach ($programs in ${env:ProgramFiles(x86)}, $env:ProgramFiles) {
-    if ($programs) { $folders += (Join-Path $programs "Inno Setup 6") }
-  }
-  if ($env:LOCALAPPDATA) { $folders += (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6") }
-  foreach ($folder in $folders) {
-    $candidate = Join-Path $folder "ISCC.exe"
-    if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
-  }
-  return $null
-}
 
 function Install-Compiler([string]$installed, [string]$scratch) {
   $setup = Join-Path $scratch "innosetup.exe"
@@ -41,42 +28,46 @@ function Install-Compiler([string]$installed, [string]$scratch) {
 }
 
 if (-not (Test-Path -LiteralPath (Join-Path $Source "Ardia.exe") -PathType Leaf)) { throw "'$Source' has no Ardia.exe" }
+if (-not (Test-Path -LiteralPath (Join-Path $Source "ArdiaApp.dll") -PathType Leaf)) { throw "'$Source' has no ArdiaApp.dll" }
 if (-not (Test-Path -LiteralPath (Join-Path $Source "chrome.dll") -PathType Leaf)) { throw "'$Source' has no chrome.dll: the installer ships the app assembled with the engine" }
 $sourceRoot = (Resolve-Path -LiteralPath $Source).Path
-if (Get-ChildItem -LiteralPath $sourceRoot -Recurse -File -Force -Filter "Ardia.test-build" | Select-Object -First 1) { throw "'$Source' holds an Ardia.test-build marker: an installer never ships it, so a build people install ignores test keys" }
-$shellKind = Resolve-ShellLayout $sourceRoot "webui"
-$problems = Get-ShellLayoutProblems $sourceRoot "webui"
-if ($problems.Count) { throw "'$Source' is not a shippable WebUI build: $($problems -join '; ')" }
+if (Get-ChildItem -LiteralPath $sourceRoot -Recurse -File -Force -Filter "Ardia.test-build" | Select-Object -First 1) { throw "'$Source' holds an Ardia.test-build marker" }
+$problems = Get-GpuiLayoutProblems $sourceRoot
+if ($problems.Count) { throw "'$Source' is not a shippable GPUI build: $($problems -join '; ')" }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $outRoot = (Resolve-Path -LiteralPath $Out).Path
 if (-not $Version) { $Version = & (Join-Path $PSScriptRoot "project-version.ps1") }
-$icon = Join-Path $repository "apps\browser\windows\Ardia\Ardia.ico"
+$icon = Join-Path $repository "scripts\windows\engine\inputs\Ardia.ico"
 $script = Join-Path $PSScriptRoot "installer\Ardia.iss"
 
 $scratch = Join-Path ([System.IO.Path]::GetTempPath()) ("ardia-installer-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $scratch | Out-Null
 try {
   $installed = Join-Path $scratch "inno"
-  $iscc = Find-Compiler $installed
+  $supports = { param($candidate) Test-InnoCompiler $candidate $scratch }
+  $iscc = Find-InnoCompiler (Get-InnoCandidates $installed) $supports
   if (-not $iscc) {
     Install-Compiler $installed $scratch
-    $iscc = Find-Compiler $installed
-    if (-not $iscc) { throw "Inno Setup installed without an ISCC.exe" }
+    $iscc = Join-Path $installed "ISCC.exe"
+    if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) { throw "Inno Setup $($compiler.Version) installed without an ISCC.exe" }
   }
   Write-Host "make-installer: using $iscc"
   $retired = Join-Path $scratch "retired-shell.txt"
-  Write-RetiredShellList $shellKind $retired
+  Write-RetiredLegacyList $retired
   $kept = Join-Path $scratch "kept-files.txt"
   Write-KeptFileList $kept
-  $manifest = Join-Path $scratch (Get-ShellManifestName $shellKind)
-  Write-ShellManifest $sourceRoot $shellKind $manifest
-  Write-Host "make-installer: the $shellKind shell ships $(@(Get-Content -LiteralPath $manifest | Where-Object { $_ }).Count) files of its own, listed in $(Get-ShellManifestName $shellKind)"
-  & $iscc "/Q" "/DSource=$sourceRoot" "/DOut=$outRoot" "/DCpu=$Cpu" "/DAllowed=$($allowed[$Cpu])" "/DVersion=$Version" "/DIcon=$icon" "/DRetiredList=$retired" "/DKeptList=$kept" "/DShellManifest=$manifest" $script
+  $manifest = Join-Path $scratch $GpuiLayout.Manifest
+  Write-GpuiManifest $sourceRoot $manifest
+  Write-Host "make-installer: GPUI ships $(@(Get-Content -LiteralPath $manifest | Where-Object { $_ }).Count) files of its own, listed in $($GpuiLayout.Manifest)"
+  $isccArgs = @("/Q", "/DSource=$sourceRoot", "/DOut=$outRoot", "/DCpu=$Cpu", "/DAllowed=$($allowed[$Cpu])", "/DVersion=$Version", "/DIcon=$icon", "/DRetiredList=$retired", "/DKeptList=$kept", "/DShellManifest=$manifest")
+  if ($FastCompression) { $isccArgs += "/DCompressionLevel=lzma2/fast" }
+  $isccArgs += $script
+  & $iscc @isccArgs
   if ($LASTEXITCODE -ne 0) { throw "ISCC exited with $LASTEXITCODE" }
   $setup = Join-Path $outRoot "Ardia-Setup-$Cpu.exe"
   if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw "ISCC wrote no $setup" }
   $size = [Math]::Round((Get-Item -LiteralPath $setup).Length / 1MB)
-  Write-Host "make-installer: Ardia $Version for $Cpu ($shellKind shell) is $setup ($size MB)"
+  Write-Host "make-installer: Ardia $Version for $Cpu (GPUI) is $setup ($size MB)"
 } finally {
   Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -1,4 +1,5 @@
 name: Android Release
+run-name: ${{ inputs.mode == 'draft' && (inputs.version != '' && format('Prepare Android release draft {0}', inputs.version) || 'Prepare Android release draft') || 'Android release dry run' }}
 
 on:
   workflow_dispatch:
@@ -13,7 +14,7 @@ on:
         type: string
         default: ""
       version:
-        description: The release version, 0.2.47 or 0.2.47-nightly.2 (empty takes the Mac app's MARKETING_VERSION at that commit, as the iPhone release does)
+        description: The release version, 0.2.47 or 0.2.47-nightly.2 (empty takes ARDIA_VERSION in version.env at that commit, as the iPhone release does)
         type: string
         default: ""
 
@@ -29,7 +30,7 @@ env:
 
 jobs:
   release:
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 120
     permissions:
       contents: write
@@ -57,9 +58,12 @@ jobs:
             echo "::error::This commit doesn't have the Android release scripts (missing:$missing). They arrive with the Expo phone app; until it is merged, dispatch with --ref t3/unify-expo-architecture."
             exit 1
           fi
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/phone/pnpm-lock.yaml
       - id: plan
         name: Commit, version and tag
         run: |
@@ -87,24 +91,46 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - id: gradle-key
+        run: echo "key=gradle-phone-${{ hashFiles('apps/phone/android/gradle/wrapper/gradle-wrapper.properties', 'apps/phone/android/**/*.gradle', 'packages/phone/android/build.gradle', 'apps/phone/pnpm-lock.yaml') }}" >> "$GITHUB_OUTPUT"
+      - id: gradle
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle-key.outputs.key }}-${{ steps.plan.outputs.commit }}
+          restore-keys: |
+            ${{ steps.gradle-key.outputs.key }}-
+            gradle-phone-
       - name: The Android SDK parts the build pins
         run: |
           set -euo pipefail
           manager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$manager" --licenses > /dev/null || true
           "$manager" --install "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.1.12297006" "cmake;3.22.1" > /dev/null
+      - name: Talk to Me's engine (Phonon, built from source or restored)
+        if: ${{ hashFiles('.github/actions/phonon-android/action.yml') != '' }}
+        uses: ./.github/actions/phonon-android
       - name: The phone app's dependencies
         run: (cd apps/phone && pnpm install --frozen-lockfile)
       - name: Build the release APK (lab off, sync not offered)
         env:
           COMMIT: ${{ steps.plan.outputs.commit }}
           VERSION: ${{ steps.plan.outputs.version }}
+          ARDIA_GRADLE_WORKERS: "16"
         run: |
           set -euo pipefail
           export TMPDIR="$RUNNER_TEMP"
           ARDIA_APK_DIR="$RUNNER_TEMP/android-release" ARDIA_GRADLE_EPHEMERAL=1 \
             apps/phone/scripts/build-apk "android-$VERSION" --store --commit "$COMMIT" --version "$VERSION"
+      - if: ${{ success() && steps.gradle.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle-key.outputs.key }}-${{ steps.plan.outputs.commit }}
       - name: The signing script loads a PKCS12 keystore (a throwaway key)
         run: apps/phone/test/release/sign-release-apk.test.sh
       - name: Sign with the release key

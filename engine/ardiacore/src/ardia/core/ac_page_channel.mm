@@ -15,6 +15,7 @@
 #include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "chrome/browser/ardia/ac_cli_page_signals.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/media_session.h"
@@ -28,6 +29,7 @@
 #include "third_party/blink/public/mojom/frame/user_activation_notification_type.mojom.h"
 #include "ardia/core/ac_browser.h"
 #include "ardia/core/ac_content_hooks.h"
+#include "ardia/core/ac_contents_background.h"
 #include "ardia/core/ac_page_limits.h"
 #import "ardia/core/ardiacore_internal.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
@@ -228,6 +230,16 @@ void PageChannel::Post(const std::string& kind, const std::string& json) {
   }
 }
 
+void PageChannel::NotePageScript(const blink::DocumentToken& document,
+                                 int32_t script_id) {
+  content::RenderFrameHost& frame = receivers_.CurrentTargetFrame();
+  if (frame.GetParentOrOuterDocument() || !frame.IsActive() ||
+      !content::ArdiaIsCurrentDocument(&frame, document.value())) {
+    return;
+  }
+  ardia::SetDocumentPageScriptId(&frame, script_id);
+}
+
 bool PageChannel::Deliver(content::RenderFrameHost& frame,
                           const std::string& kind,
                           const std::string& json) {
@@ -392,6 +404,32 @@ void PageChannel::EnterPictureInPictureInDocument(
     return;
   }
   page->EnterPictureInPictureForUser(*document, std::move(opened));
+}
+
+bool PageChannel::PageWindowDragDocumentCurrent(base::TimeTicks press) {
+  return !InAheadBlank(&GetWebContents()) &&
+         MainDocumentUnchangedSince(press);
+}
+
+void PageChannel::PageWindowDragHit(const std::string& hit_test,
+                                    base::TimeTicks press,
+                                    base::OnceCallback<void(bool)> reply) {
+  auto answer = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+      base::BindPostTaskToCurrentDefault(std::move(reply)), false);
+  mojom::ACPage* page = PageWindowDragDocumentCurrent(press) ? MainPage() : nullptr;
+  if (!page) {
+    std::move(answer).Run(false);
+    return;
+  }
+  page->PageWindowDragHit(
+      hit_test,
+      base::BindOnce(
+          [](base::WeakPtr<PageChannel> channel, base::TimeTicks press,
+             base::OnceCallback<void(bool)> answer, bool eligible) {
+            std::move(answer).Run(eligible && channel &&
+                                  channel->PageWindowDragDocumentCurrent(press));
+          },
+          weak_factory_.GetWeakPtr(), press, std::move(answer)));
 }
 
 void PageChannel::Evaluate(

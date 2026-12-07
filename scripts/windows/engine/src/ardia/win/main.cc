@@ -12,6 +12,8 @@
 
 #include "ardia/core/ac_hooks.h"
 #include "ardia/core/ac_launch_switches.h"
+#include "chrome/browser/ardia/ac_cli_lean_mode.h"
+#include "chrome/browser/ardia/ac_cli_tab_interceptors.h"
 #include "ardia/win/api.h"
 #include "ardia/win/external_apps.h"
 #include "ardia/win/frame_view.h"
@@ -27,6 +29,7 @@
 #include "base/base_paths.h"
 #include "base/base_paths_win.h"
 #include "base/base_switches.h"
+#include "base/callback_list.h"
 #include "base/command_line.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
@@ -40,13 +43,16 @@
 #include "base/process/process.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "base/values.h"
+#include "chrome/browser/ardia/ac_cli_network_ring.h"
 #include "chrome/browser/devtools/chrome_devtools_manager_delegate.h"
 #include "chrome/chrome_elf/chrome_elf_main.h"
 #include "chrome/install_static/user_data_dir.h"
 #include "chrome/browser/chrome_browser_main.h"
 #include "chrome/browser/chrome_browser_main_extra_parts.h"
 #include "chrome/browser/lifetime/application_lifetime_desktop.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/common/chrome_switches.h"
 #include "components/keep_alive_registry/keep_alive_types.h"
@@ -259,13 +265,12 @@ void AddLaunchSwitches(base::CommandLine* command_line) {
          (data_dir.back() == L'\\' || data_dir.back() == L'/')) {
     data_dir.pop_back();
   }
-  const bool background = Set(Environment(L"ARDIA_BACKGROUND"));
   if (!data_dir.empty()) {
     command_line->AppendSwitchNative(ardiacore::kDataDirSwitch, data_dir);
     command_line->AppendSwitchNative(switches::kUserDataDir,
                                      data_dir + L"\\Chromium");
   }
-  if (background) {
+  if (IsBackgroundLaunch()) {
     command_line->AppendSwitch(ardiacore::kBackgroundSwitch);
     command_line->AppendSwitch(switches::kMuteAudio);
     command_line->AppendSwitch(switches::kUseFakeDeviceForMediaStream);
@@ -412,14 +417,8 @@ bool PreTranslate(const MSG& msg) {
   return taken;
 }
 
-bool Background() {
-  return Set(Environment(L"ARDIA_BACKGROUND")) ||
-         base::CommandLine::ForCurrentProcess()->HasSwitch(
-             ardiacore::kBackgroundSwitch);
-}
-
 void ShowStartFailureAndQuit(const std::wstring& reason) {
-  if (!Background()) {
+  if (!IsBackgroundLaunch()) {
     const std::wstring log = LaunchLogPath();
     std::wstring text = L"Ardia couldn't start.\n\n" + reason +
                         L"\n\nInstalling Ardia again from ardia.dev usually "
@@ -452,7 +451,7 @@ std::wstring AppRefusal(HMODULE module, int result) {
 }
 
 void ShowRecoveryNotice(const std::wstring& folder) {
-  if (Background()) {
+  if (IsBackgroundLaunch()) {
     return;
   }
   const std::wstring text =
@@ -548,6 +547,7 @@ class MainParts : public ChromeBrowserMainExtraParts {
     NoteLaunchGuard();
     ClaimGuardUntilOwned(kClaimAttempts);
     Host::Get()->Start();
+    ardia::InstallCliNetworkRing();
     WatchEngineEvents();
     if (!StartApp()) {
       return;
@@ -597,6 +597,7 @@ class WebUIMainParts : public ChromeBrowserMainExtraParts {
                    "not loaded");
     ClaimGuardUntilOwned(kClaimAttempts);
     StartRendererEfficiency();
+    ardia::InstallCliNetworkRing();
     base::g_ardia_pre_translate_message = &WebUIShellPreTranslate;
     OpenWebUIShell();
   }
@@ -712,6 +713,27 @@ void RelaunchIntoWebUIProfile() {
   base::Process::TerminateCurrentProcessImmediately(child.IsValid() ? 0 : 1);
 }
 
+void InstallWinAgentHooks() {
+  ardia::InstallCliTabInterceptors();
+  g_ardia_will_create_subresource_url_loader_factory =
+      &ardia::MaybeProxyLeanURLLoaderFactory;
+  static auto* previous_prompt = g_ardia_create_permission_prompt;
+  g_ardia_create_permission_prompt = [](content::WebContents* contents,
+                                        permissions::PermissionPrompt::Delegate* delegate,
+                                        bool* default_handling)
+      -> std::unique_ptr<permissions::PermissionPrompt> {
+    if (auto agent = ardia::MaybeCreateAgentPermissionPrompt(contents, delegate)) {
+      *default_handling = false;
+      return agent;
+    }
+    if (previous_prompt) {
+      return previous_prompt(contents, delegate, default_handling);
+    }
+    *default_handling = true;
+    return nullptr;
+  };
+}
+
 void BeforeWebUIChromeMain(base::CommandLine* command_line) {
   command_line->RemoveSwitch(kWebUIRelaunchedSwitch);
   const std::wstring app_data = WebUIAppData();
@@ -736,13 +758,14 @@ void BeforeWebUIChromeMain(base::CommandLine* command_line) {
   command_line->AppendSwitch(switches::kHideCrashRestoreBubble);
   AddFeatures(command_line, switches::kDisableFeatures,
               "CalculateNativeWinOcclusion");
-  if (Set(Environment(L"ARDIA_BACKGROUND"))) {
+  if (IsBackgroundLaunch()) {
     command_line->AppendSwitch(ardiacore::kBackgroundSwitch);
     command_line->AppendSwitch(switches::kMuteAudio);
   }
   g_ardia_win_add_main_parts = &AddWebUIMainParts;
   g_ardia_win_relaunched = &WebUIRelaunched;
   InstallWebUIShellHooks();
+  InstallWinAgentHooks();
 }
 
 bool KeepsWindowWithoutTabs(const BrowserWindowInterface* browser) {
@@ -770,6 +793,13 @@ bool Relaunched(const base::CommandLine& command_line,
   return true;
 }
 
+}
+
+bool IsBackgroundLaunch() {
+  const auto* command_line = base::CommandLine::ForCurrentProcess();
+  return Set(Environment(L"ARDIA_BACKGROUND")) ||
+         command_line->HasSwitch(ardiacore::kBackgroundSwitch) ||
+         command_line->HasSwitch("background");
 }
 
 void NoteForTest(const std::string& line) {
@@ -814,6 +844,7 @@ void BeforeChromeMain() {
   g_ardia_win_relaunched = &Relaunched;
   InstallExternalAppAsks();
   g_ardia_keeps_window_without_tabs = &KeepsWindowWithoutTabs;
+  InstallWinAgentHooks();
 }
 
 void AfterChromeMain(int exit_code) {
@@ -828,9 +859,70 @@ const char* TestGateDecision() {
   return TheGate().refusal.c_str();
 }
 
+namespace {
+
+constexpr base::TimeDelta kQuitCheckEvery = base::Milliseconds(250);
+
+base::CallbackListSubscription& ClosingAllBrowsersWatch() {
+  static base::NoDestructor<base::CallbackListSubscription> watch;
+  return *watch;
+}
+
+base::RepeatingTimer& QuitStillGoingWatch() {
+  static base::NoDestructor<base::RepeatingTimer> timer;
+  return *timer;
+}
+
+bool& QuitPending() {
+  static bool pending = false;
+  return pending;
+}
+
+void QuitWasCancelled() {
+  if (!QuitPending()) {
+    return;
+  }
+  QuitPending() = false;
+  QuitStillGoingWatch().Stop();
+  if (!KeepAlive()) {
+    KeepAlive() = std::make_unique<ScopedKeepAlive>(
+        KeepAliveOrigin::APP_CONTROLLER, KeepAliveRestartOption::DISABLED);
+  }
+  base::DictValue cancelled;
+  cancelled.Set("event", "quitCancelled");
+  Emit("bridge", std::move(cancelled));
+}
+
+void OnClosingAllBrowsersChanged(bool closing) {
+  if (!closing) {
+    QuitWasCancelled();
+  }
+}
+
+void CheckQuitStillGoing() {
+  if (!browser_shutdown::IsTryingToQuit()) {
+    QuitWasCancelled();
+  }
+}
+
+void WatchQuitCancelled() {
+  static bool subscribed = false;
+  if (!subscribed) {
+    subscribed = true;
+    ClosingAllBrowsersWatch() = chrome::AddClosingAllBrowsersCallback(
+        base::BindRepeating(&OnClosingAllBrowsersChanged));
+  }
+  QuitPending() = true;
+  QuitStillGoingWatch().Start(FROM_HERE, kQuitCheckEvery,
+                              base::BindRepeating(&CheckQuitStillGoing));
+}
+
+}
+
 void QuitApp() {
   MarkExiting();
   MarkStartSettled();
+  WatchQuitCancelled();
   KeepAlive().reset();
   ChromeDevToolsManagerDelegate::AllowBrowserToClose();
   chrome::CloseAllBrowsersAndQuit();

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BackHandler, KeyboardAvoidingView, StyleSheet, Text, useWindowDimensions, View, type ViewInstance, type ViewStyle } from "react-native";
-import { Gesture, GestureDetector, Pressable } from "react-native-gesture-handler";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import { GesturePressable as Pressable } from "./GesturePressable";
 import Animated, { cancelAnimation, interpolateColor, runOnJS, useAnimatedStyle, useDerivedValue, useSharedValue, withDelay, type SharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { predictiveBack, TRAY_BACK_TRAVEL } from "@ardia/phone-native";
@@ -16,7 +17,6 @@ import { Portal } from "./Overlay";
 import { Symbol } from "./Symbol";
 import type { SymbolName } from "./symbolPaths";
 import { dismissWords } from "../../lib/sharedWords";
-import { floatingPanelLayout } from "./tokens";
 
 const HIDE_FALLBACK_MS = 900;
 const SHEET_TOP_GAP = materialSize.topAppBar;
@@ -133,11 +133,10 @@ export function MaterialSwitchTrack({ value, disabled }: { value: boolean; disab
   );
 }
 
-export const materialSheetFrame = (expanded: number, searching: number, across: number, sheetWidth: number, width: number, safeLeft: number) => {
+export const materialSheetFrame = (expanded: number, across: number, sheetWidth: number, width: number, safeLeft: number) => {
   "worklet";
   const centred = safeLeft + (across - sheetWidth) / 2;
-  const side = Math.max(floatingPanelLayout.inset - (across - sheetWidth) / 2, 0) * searching * (1 - expanded);
-  return { left: centred * (1 - expanded) + side, width: sheetWidth + (width - sheetWidth) * expanded - side * 2 };
+  return { left: centred * (1 - expanded), width: sheetWidth + (width - sheetWidth) * expanded };
 };
 
 export const materialSheetMs = (reduceMotion: boolean, entering: boolean) =>
@@ -315,7 +314,7 @@ export function MaterialSheet({ open, onDismiss, onTapAway, onBack, onHidden, ex
     return {
       height: searching || progress > 0 ? liveSheetHeight.value : undefined,
       maxHeight: searching || progress > 0 ? height : maxHeight,
-      ...materialSheetFrame(progress, searchProgress.value, across, sheetWidth, width, insets.left),
+      ...materialSheetFrame(progress, across, sheetWidth, width, insets.left),
       paddingTop: insets.top * progress,
       paddingLeft: insets.left * progress,
       paddingRight: insets.right * progress,
@@ -324,19 +323,21 @@ export function MaterialSheet({ open, onDismiss, onTapAway, onBack, onHidden, ex
       borderTopRightRadius: radius,
     };
   });
+  const dockedBarBottom = insets.bottom + materialBottomBar.inset + (materialBottomBar.height - materialBottomBar.field) / 2;
   const dockedBarStyle = useAnimatedStyle(() => {
     const expanded = expansion.value;
-    const { left: panelLeft, width: panelWidth } = materialSheetFrame(expanded, searchProgress.value, across, sheetWidth, width, insets.left);
+    const { left: panelLeft, width: panelWidth } = materialSheetFrame(expanded, across, sheetWidth, width, insets.left);
     const barSide = search?.barSide ?? Math.max(insets.left, insets.right) + materialBottomBar.edge + materialBottomBar.pad + materialSize.touchTarget + materialBottomBar.gap;
-    const bottom = insets.bottom + materialBottomBar.inset + (materialBottomBar.height - materialBottomBar.field) / 2;
-    const dockInset = materialSize.touchTarget + insets.top * expanded;
-    const lift = liveSheetHeight.value - bottom - materialBottomBar.field - dockInset;
     return {
-      bottom,
-      transform: [{ translateY: drag.value - lift * shown.value }],
+      bottom: dockedBarBottom,
       left: barSide * (1 - barSpread.value) + (panelLeft + materialBottomBar.edge + insets.left * expanded) * barSpread.value,
       right: barSide * (1 - barSpread.value) + (width - panelLeft - panelWidth + materialBottomBar.edge + insets.right * expanded) * barSpread.value,
     };
+  });
+  const dockedBarLift = useAnimatedStyle(() => {
+    const dockInset = materialSize.touchTarget + insets.top * expansion.value;
+    const lift = liveSheetHeight.value - dockedBarBottom - materialBottomBar.field - dockInset;
+    return { transform: [{ translateY: drag.value - lift * shown.value }] };
   });
   const grip = (
     <View testID="materialSheetGrip" collapsable={false}>
@@ -359,7 +360,7 @@ export function MaterialSheet({ open, onDismiss, onTapAway, onBack, onHidden, ex
       {searching ? <Animated.View style={[styles.searchBody, searchBody]}>{children}</Animated.View> : children}
     </Animated.View>
   );
-  const dockedBarFill = dockedBarReserved ? (dockedBarColor ?? (searching ? scheme.surfaceContainerHigh : undefined)) : undefined;
+  const dockedBarFill = dockedBarReserved ? (dockedBarColor ?? (searching ? scheme.surfaceContainerHighest : undefined)) : undefined;
   return (
     <View style={StyleSheet.absoluteFill} pointerEvents={open ? "box-none" : "none"} collapsable={false} importantForAccessibility={open ? "auto" : "no-hide-descendants"} accessibilityElementsHidden={!open}>
       <Animated.View testID="materialScrim" style={[StyleSheet.absoluteFill, scrim]}>
@@ -375,7 +376,7 @@ export function MaterialSheet({ open, onDismiss, onTapAway, onBack, onHidden, ex
           collapsable={false}
           importantForAccessibility={dockedBarReserved ? "auto" : "no-hide-descendants"}
           accessibilityElementsHidden={!dockedBarReserved}
-          style={[styles.dockedBar, { display: dockedBarReserved ? "flex" : "none", backgroundColor: dockedBarFill ?? "transparent", elevation: dockedBarFill ? 2 : 0 }, dockedBarStyle]}
+          style={[styles.dockedBar, { display: dockedBarReserved ? "flex" : "none", backgroundColor: dockedBarFill ?? "transparent", elevation: dockedBarFill ? 2 : 0 }, dockedBarStyle, dockedBarLift]}
         >
           {dockedBar(barSpread)}
         </Animated.View>

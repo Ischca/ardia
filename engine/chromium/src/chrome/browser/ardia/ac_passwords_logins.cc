@@ -19,7 +19,9 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "base/types/expected.h"
+#include "build/build_config.h"
 #include "chrome/browser/ardia/ac_engine.h"
+#include "chrome/browser/ardia/ac_password_login_revision.h"
 #include "chrome/browser/password_manager/factories/account_password_store_factory.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "components/keyed_service/core/service_access_type.h"
@@ -41,7 +43,7 @@ using CredentialsOrError = base::expected<Credentials, PasswordStoreBackendError
 enum class Store { kProfile, kAccount };
 
 constexpr size_t kEscapedBytesPerUnit = 6;
-constexpr size_t kBytesPerLogin = 128;
+constexpr size_t kBytesPerLogin = 176;
 
 std::string_view NameOf(Store store) {
   return store == Store::kProfile ? "profile" : "account";
@@ -67,7 +69,13 @@ bool TestReleaseAfter(Store store) {
 }
 
 bool Synced(const StoredCredential& credential) {
+#if BUILDFLAG(IS_WIN)
+  return !credential.blocked_by_user &&
+         (!credential.password_value.empty() ||
+          !credential.federation_origin.IsValid());
+#else
   return !credential.blocked_by_user && !credential.password_value.empty();
+#endif
 }
 
 size_t JSONBound(const Credentials& profile, const Credentials& account) {
@@ -83,7 +91,7 @@ size_t JSONBound(const Credentials& profile, const Credentials& account) {
   return bytes;
 }
 
-bool AppendLogin(const StoredCredential& credential, bool first, std::string& json) {
+bool AppendLogin(const StoredCredential& credential, bool first, bool account, std::string& json) {
   if (!first) {
     json += ',';
   }
@@ -91,10 +99,14 @@ bool AppendLogin(const StoredCredential& credential, bool first, std::string& js
   bool valid = base::EscapeJSONString(credential.signon_realm, true, &json);
   json += ",\"username\":";
   valid &= base::EscapeJSONString(credential.username_value, true, &json);
-  json += ",\"password\":";
-  std::u16string password = credential.password_value.value();
-  valid &= base::EscapeJSONString(password, true, &json);
-  Cleanse(password);
+  if (credential.password_value.empty()) {
+    json += ",\"passwordless\":true";
+  } else {
+    json += ",\"password\":";
+    std::u16string password = credential.password_value.value();
+    valid &= base::EscapeJSONString(password, true, &json);
+    Cleanse(password);
+  }
   json += ",\"created\":";
   json += base::NumberToString(credential.date_created.is_null()
                                    ? 0.0
@@ -103,6 +115,10 @@ bool AppendLogin(const StoredCredential& credential, bool first, std::string& js
   const base::Time modified =
       credential.date_password_modified.is_null() ? credential.date_created : credential.date_password_modified;
   json += base::NumberToString(modified.is_null() ? 0.0 : modified.InMillisecondsFSinceUnixEpoch());
+  const std::string revision = PasswordLoginRevision(credential, account);
+  if (!revision.empty()) {
+    json += ",\"revision\":\"" + revision + "\"";
+  }
   json += '}';
   return valid;
 }
@@ -205,6 +221,12 @@ void LoginsRead::Take(Store store, CredentialsOrError result) {
     return;
   }
   if (!result.has_value()) {
+#if BUILDFLAG(IS_WIN)
+    if (result.error().type ==
+        password_manager::PasswordStoreBackendErrorType::kKeychainError) {
+      return Fail("undecryptable");
+    }
+#endif
     return Fail("unreadable");
   }
   (store == Store::kProfile ? profile_ : account_) = std::move(*result);
@@ -236,7 +258,7 @@ void LoginsRead::Send() {
       if (!Synced(credential)) {
         continue;
       }
-      valid &= AppendLogin(credential, first, json);
+      valid &= AppendLogin(credential, first, list == &*account_, json);
       first = false;
     }
   }
@@ -256,10 +278,12 @@ void LoginsRead::Send() {
 }
 
 AC_PROFILE_CALL(ac_passwords_logins) {
+#if !BUILDFLAG(IS_WIN)
   if (base::FeatureList::IsEnabled(
           password_manager::features::kSkipUndecryptablePasswords)) {
     return call.TakeReply().Error("partial password reads");
   }
+#endif
   if (base::FeatureList::IsEnabled(
           password_manager::features::kUseProcessBoundPasswordString)) {
     return call.TakeReply().Error("process-bound password strings");

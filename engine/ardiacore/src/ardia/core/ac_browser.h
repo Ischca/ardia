@@ -13,6 +13,7 @@
 #include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
+#include "chrome/browser/ardia/ac_load_signals.h"
 #include "chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "components/favicon/core/favicon_driver_observer.h"
@@ -85,7 +86,8 @@ class WindowHost : public TabStripModelObserver,
   static WindowHost* ForContents(content::WebContents* contents);
 
   Browser* BrowserFor(Profile* profile);
-  bool AdmitsTabsFor(Profile* profile) const;
+  enum class TabAdmission { kReady, kBusy, kRefused };
+  TabAdmission AdmitTabsFor(Profile* profile) const;
   static bool LetsTabsGo(BrowserWindowInterface* browser,
                          content::WebContents* contents);
   Browser* ExistingBrowserFor(Profile* profile) const;
@@ -93,8 +95,9 @@ class WindowHost : public TabStripModelObserver,
   bool HasTabAskingBeforeLeaving() const;
   static bool AnyTabAskingBeforeLeaving();
   static void ResumeClosesAfterLeaveAsk();
+  static void CloseBrowserlessWindows();
   void SetActiveProfile(Profile* profile);
-  Profile* active_profile() const { return active_profile_; }
+  Profile* active_profile() const { return active_profile_.get(); }
   void NoteHostActivated(Browser* browser);
   bool IsUsersWindow();
   void RequestActivation(Browser* browser);
@@ -156,6 +159,7 @@ class WindowHost : public TabStripModelObserver,
   void CancelClose();
   void CommitClose();
   void CloseWidget();
+  void FinishWidgetClose(bool immediate);
   int DownloadsCancelledByClose() const;
 
   __weak ArdiaCoreWindow* owner_;
@@ -165,7 +169,7 @@ class WindowHost : public TabStripModelObserver,
   NSView* __strong host_view_;
   std::map<Profile*, raw_ptr<Browser>> browsers_;
   std::map<const Browser*, base::CallbackListSubscription> close_cancelled_;
-  raw_ptr<Profile> active_profile_ = nullptr;
+  base::WeakPtr<Profile> active_profile_;
   CloseState close_state_ = CloseState::kOpen;
   raw_ptr<Browser> asking_ = nullptr;
   bool waiting_for_leave_ask_ = false;
@@ -273,6 +277,11 @@ class ACWebContentsDelegate : public BrowserWebContentsDelegate {
       const blink::mojom::WindowFeatures& window_features,
       bool user_gesture,
       bool* was_blocked) override;
+  void RunFileChooser(content::RenderFrameHost* render_frame_host,
+                      scoped_refptr<content::FileSelectListener> listener,
+                      const blink::mojom::FileChooserParams& params) override;
+  void LoadingStateChanged(content::WebContents* source,
+                           bool should_show_loading_ui) override;
 
  private:
   base::WeakPtr<WindowHost> host_;
@@ -350,6 +359,9 @@ class TabBridge : public content::WebContentsObserver,
   int document_http_status() const { return document_http_status_; }
   void ReportWillClose();
   const GURL& favicon_url() const { return favicon_url_; }
+  void SyncLoadingUi();
+  void NotifyHistory();
+  void NotifyHistoryIfChanged();
 
   void PrimaryMainFrameRenderProcessGone(base::TerminationStatus status) override;
   void DidChangeVisibleSecurityState() override;
@@ -429,6 +441,7 @@ class TabBridge : public content::WebContentsObserver,
   std::vector<GURL> rule_blocked_urls_;
   int blocked_pending_ = 0;
   GURL blocked_last_url_;
+  ardia::LoadSignals load_signals_;
   bool will_close_reported_ = false;
   OpenOrigin open_;
   NSDictionary* __strong popup_features_ = nil;

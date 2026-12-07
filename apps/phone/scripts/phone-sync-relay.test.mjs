@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import { stopRelayProcess } from "./phone-sync-relay.mjs";
 
 const relay = join(dirname(fileURLToPath(import.meta.url)), "phone-sync-relay.mjs");
-const skip = (process.platform === "win32" || process.getuid?.() === 0) && "needs a non-root Unix user, so pid 1 belongs to someone else";
+const pidOneOwner = process.platform === "win32" ? null : Number(spawnSync("ps", ["-o", "uid=", "-p", "1"], { encoding: "utf8" }).stdout.trim());
+const skip = (process.platform === "win32" || process.getuid?.() === 0 || pidOneOwner === process.getuid?.()) && "needs pid 1 to belong to another user, which a container that runs as its own pid 1 owner can't give";
 
 function savedRelay(t, saved) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "relay-test-")));
@@ -40,7 +41,7 @@ test("start isn't refused by a saved relay pid that another user's process took 
   assert.doesNotMatch(start.stderr, /a relay already runs/);
 });
 
-test("the relay runs as a single copied file, as docs/phone.md deploys it", (t) => {
+test("the relay runs as a single copied file, as apps/phone/ARCHITECTURE.md deploys it", (t) => {
   const { base, work } = savedRelay(t, { every: 3 });
   const alone = join(base, "phone-sync-relay.mjs");
   copyFileSync(relay, alone);

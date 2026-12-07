@@ -19,6 +19,7 @@ const NATIVE_LIBRARIES: { group: string; name: string; license: string; url: str
   { group: "org.jetbrains.kotlinx", name: "Kotlin coroutines and serialization", license: "Apache-2.0", url: "https://github.com/Kotlin" },
   { group: "com.google.re2j", name: "RE2/J", license: "BSD-3-Clause", url: "https://github.com/google/re2j" },
   { group: "com.google.zxing", name: "ZXing", license: "Apache-2.0", url: "https://github.com/zxing/zxing" },
+  { group: "com.google.android.gms:play-services-auth", name: "Google Identity Services", license: "Android SDK License", url: "https://developer.android.com/studio/terms.html" },
   { group: "com.google.mlkit", name: "Google ML Kit GenAI Prompt API", license: "ML Kit Terms of Service", url: "https://developers.google.com/ml-kit/terms" },
 ];
 
@@ -42,8 +43,12 @@ export function gradleArtifacts(gradle: string): string[] {
 }
 
 export function creditInputs(): string {
-  const lockfile = readFileSync(LOCKFILE, "utf8");
-  const inputs = [importerBlock(projectDocument(lockfile), "."), gradleArtifacts(readFileSync(MODULE_GRADLE, "utf8")).join("\n")];
+  return creditInputsOf(readFileSync(LOCKFILE, "utf8"), readFileSync(MODULE_GRADLE, "utf8"));
+}
+
+export function creditInputsOf(lockfile: string, gradle: string): string {
+  const packages = importerBlock(projectDocument(lockfile), ".").replace(/\(patch_hash=[0-9a-f]+\)/g, "");
+  const inputs = [packages, gradleArtifacts(gradle).join("\n")];
   return createHash("sha256").update(inputs.join("\n---\n")).digest("hex");
 }
 

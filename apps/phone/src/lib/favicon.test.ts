@@ -50,9 +50,21 @@ test("the first candidate that decodes to a visible icon wins, with the backing 
     "https://a.example/favicon.ico": { tone: "darkOnClear", backing: "light" },
   };
   const look = async (url: string) => looks[url] ?? null;
-  assert.deepEqual(await firstUsable(["https://a.example/icon.png", "https://a.example/favicon.ico"], look), { url: "https://a.example/favicon.ico", backing: "light" });
+  assert.deepEqual(await firstUsable(["https://a.example/icon.png", "https://a.example/favicon.ico"], look), { url: "https://a.example/favicon.ico", backing: "light", image: null });
   assert.equal(await firstUsable(["https://a.example/icon.png", "https://b.example/x.png"], look), null);
   assert.equal(await firstUsable(["https://c.example/x.png"], async () => { throw new Error("offline"); }), null);
   assert.equal(usableLook({ tone: "opaque", backing: null }), true);
   assert.equal(usableLook(null), false);
+});
+
+test("once the caller stops wanting the answer, no further candidates are looked up", async () => {
+  let wanted = true;
+  const asked: string[] = [];
+  const look = async (url: string) => {
+    asked.push(url);
+    wanted = false;
+    return { tone: "blank" as const, backing: null };
+  };
+  assert.equal(await firstUsable(["https://a.example/icon.png", "https://a.example/favicon.ico", "https://a.example/apple-touch-icon.png"], look, () => wanted), null);
+  assert.deepEqual(asked, ["https://a.example/icon.png"]);
 });

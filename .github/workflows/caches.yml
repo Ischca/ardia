@@ -55,12 +55,24 @@ jobs:
           --newest-only xcode-cas-ios-
           --newest-only xcode-cas-phone-release-
           --newest-only xcode-cas-mac-
-          --newest-only windows-app-x64-
-          --newest-only windows-app-arm64-
+          --drop-prefix windows-app-x64-
+          --drop-prefix windows-app-arm64-
+          --newest-only core-rs-Windows-
+          --main-only gpui-windows-v3-
+          --newest-only gpui-windows-v3-
+          --main-only gpui-lint-windows-v1-
+          --newest-only gpui-lint-windows-v1-
+          --main-only gpui-win-app-v3-x64-
+          --newest-only gpui-win-app-v3-x64-
+          --main-only gpui-win-app-v3-arm64-
+          --newest-only gpui-win-app-v3-arm64-
+          --newest-only gpui-win-verify-v1-x64-
+          --newest-only gpui-win-verify-v1-arm64-
           --newest-only swiftpm-xcode-
           --newest-only phone-pods-
           --newest-only pods-
           --main-only gradle-phone-
+          --newest-only phonon-android-
           --newest-only gradle-phone-
           --newest-only turbo-
           --newest-only ardia-test-tsx-1-of-6-

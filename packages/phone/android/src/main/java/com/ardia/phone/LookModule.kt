@@ -34,6 +34,10 @@ class LookModule : Module() {
             true
         }
 
+        Function("hasDeckPark") {
+            true
+        }
+
         Function("glassRender") {
             readGlassLaunch()
             val context = appContext.reactContext
@@ -134,6 +138,8 @@ class LookModule : Module() {
                 "strips" to counts.strips,
                 "retints" to LookActivity.retints,
                 "restingLayerHolds" to LookActivity.restingLayerHolds,
+                "deckParks" to LookActivity.deckParks,
+                "parkedDraws" to LookActivity.parkedDraws,
                 "restingLayered" to LookActivity.restingLayered,
             )
         }
@@ -245,6 +251,10 @@ class LookModule : Module() {
             Name("GlassBackdrop")
         }
 
+        View(DeckParkView::class) {
+            Name("DeckPark")
+        }
+
         View(FrameMarkView::class) {
             Name("FrameMark")
             Prop("mark") { view: FrameMarkView, value: String? -> view.mark(value) }
@@ -256,6 +266,7 @@ class LookModule : Module() {
             Name("FrostSource")
             Prop("name") { view: FrostSourceView, value: String? -> view.sourceId = value }
             Prop("heldFill") { view: FrostSourceView, value: android.graphics.Color? -> view.heldFill = value?.toArgb() }
+            Prop("recordingPaused") { view: FrostSourceView, value: Boolean? -> view.recordingPaused = value == true }
             Prop("heldUntil") { view: FrostSourceView, value: String? -> view.heldUntil = value?.takeIf { it.isNotEmpty() } }
         }
 

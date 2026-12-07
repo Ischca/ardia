@@ -10,6 +10,11 @@ on:
       - "apps/phone/package.json"
       - "apps/phone/pnpm-lock.yaml"
       - ".github/workflows/android.yml"
+      - ".github/actions/phonon-android/**"
+      - "apps/phone/scripts/build-phonon-android"
+      - "apps/phone/scripts/phonon-notices.py"
+      - "apps/phone/scripts/phonon-check.py"
+      - "packages/phone/ios/ArdiaTalk/Package.resolved"
   push:
     branches: [main]
     paths:
@@ -20,6 +25,11 @@ on:
       - "apps/phone/package.json"
       - "apps/phone/pnpm-lock.yaml"
       - ".github/workflows/android.yml"
+      - ".github/actions/phonon-android/**"
+      - "apps/phone/scripts/build-phonon-android"
+      - "apps/phone/scripts/phonon-notices.py"
+      - "apps/phone/scripts/phonon-check.py"
+      - "packages/phone/ios/ArdiaTalk/Package.resolved"
 
 permissions:
   contents: read
@@ -55,7 +65,7 @@ jobs:
   app:
     needs: gate
     if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -79,8 +89,10 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ steps.gradle-key.outputs.key }}-${{ github.sha }}
+          key: ${{ steps.gradle-key.outputs.key }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('main-{0}', github.sha) }}
           restore-keys: |
+            ${{ steps.gradle-key.outputs.key }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-
+            ${{ steps.gradle-key.outputs.key }}-main-
             ${{ steps.gradle-key.outputs.key }}-
             gradle-phone-
       - name: The Android SDK parts the build pins
@@ -90,6 +102,8 @@ jobs:
           [ -x "$manager" ] || manager=$(command -v sdkmanager)
           yes | "$manager" --licenses > /dev/null || true
           "$manager" --install "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.1.12297006" "cmake;3.22.1" > /dev/null
+      - name: Talk to Me's engine (Phonon, built from source or restored)
+        uses: ./.github/actions/phonon-android
       - name: The phone app's dependencies
         run: (cd apps/phone && pnpm install --frozen-lockfile)
       - name: Kotlin unit tests (the native module, the app, the design module)
@@ -97,14 +111,14 @@ jobs:
         env:
           ARDIA_LAB: "1"
           EXPO_PUBLIC_ARDIA_LAB: "true"
-        run: ./gradlew -PardiaLab=true --no-daemon --build-cache :ardia-phone-native:testDebugUnitTest :app:testDebugUnitTest :ardia-design:testDebugUnitTest --continue --console=plain
-      - if: ${{ !cancelled() && github.event_name == 'push' && steps.gradle.outputs.cache-hit != 'true' }}
+        run: ./gradlew -PardiaLab=true --no-daemon --build-cache --parallel --max-workers=16 :ardia-phone-native:testDebugUnitTest :app:testDebugUnitTest :ardia-design:testDebugUnitTest --continue --console=plain
+      - if: ${{ !cancelled() && steps.gradle.outputs.cache-hit != 'true' && (github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && !startsWith(steps.gradle.outputs.cache-matched-key, format('{0}-', steps.gradle-key.outputs.key)))) }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ steps.gradle-key.outputs.key }}-${{ github.sha }}
+          key: ${{ steps.gradle-key.outputs.key }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('main-{0}', github.sha) }}
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

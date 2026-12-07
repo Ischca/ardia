@@ -75,23 +75,17 @@ class ReportCoreTests(unittest.TestCase):
         self.assertIn(r'/^crash-[1-9][0-9]?\.ips$/', validate)
         self.assertIn(r'/^attachment-[1-9][0-9]?\.[a-z0-9]{1,8}$/', validate)
         self.assertIn('export const ID_PATTERN = /^FB-[2-9A-HJ-NP-Z]{4,5}$/;', (REPO / 'infra/feedback/lib/ids.mjs').read_text())
-        actions = (REPO / 'apps/browser/src/state/report/actions.ts').read_text()
-        self.assertIn('export const FEEDBACK_URL = "https://ardia.dev/api/feedback";', actions)
+        state = (REPO / 'crates/ardia-ui/src/report/state.rs').read_text()
+        self.assertIn('pub const FEEDBACK_URL: &str = "https://ardia.dev/api/feedback";', state)
         self.assertIn('kEndpoint[] = "https://ardia.dev/api/feedback";', header)
+        self.assertIn('pub const INGEST_KEY_HEADER: &str = "X-Ardia-Key";', state)
         self.assertIn('export const INGEST_KEY_HEADER = "X-Ardia-Key";', (REPO / 'packages/core/src/ingestKeys.ts').read_text())
 
-    def test_the_mac_uploader_gives_the_reply_shape_and_limits(self):
-        uploader = (REPO / 'packages/shell/ios/ReportUploader.swift').read_text()
+    def test_the_uploader_keeps_the_reply_shape_and_limits(self):
         header = (DESKTOP / 'ac_desktop_report_core.h').read_text()
-        self.assertIn('upload.body.prefix(4096)', uploader)
         self.assertIn('kUploadReplyMaxBytes = 4096;', header)
-        self.assertIn('configuration.timeoutIntervalForResource = 15 * 60', uploader)
         self.assertIn('kUploadTimeoutSeconds = 15 * 60;', header)
-        self.assertIn('error.map { cancelled ? "cancelled" : $0.localizedDescription }', uploader)
-        files = (REPO / 'packages/shell/ios/ReportFiles.swift').read_text()
-        self.assertIn('deflateInit2_(&stream, 6, Z_DEFLATED, 31, 8, Z_DEFAULT_STRATEGY', files)
         self.assertIn('deflateInit2(&stream, 6, Z_DEFLATED, 31, 8, Z_DEFAULT_STRATEGY)', (DESKTOP / 'ac_desktop_report_core.cc').read_text())
-        self.assertIn('DocumentStore.url("Report Drafts")', files)
         self.assertIn('kDraftsFolder[] = "Report Drafts";', header)
 
 
@@ -214,8 +208,12 @@ class ReportHostTests(unittest.TestCase):
         progress = self.body('  void OnProgress(', '  void OnLoaded(')
         self.assertIn('.Set("type", "upload").Set("id", id_)', progress)
         self.assertIn('if (done_) std::move(done_).Run(true, Reply(0, std::string(), "cancelled"));', self.service)
-        self.assertIn('| { type: "upload"; id: string; sent: number; total: number }', (REPO / 'packages/shell/src/report.ts').read_text())
-        self.assertIn('export type UploadReply = { status: number; body: string; error?: string | null };', (REPO / 'packages/shell/src/report.ts').read_text())
+        state = (REPO / 'crates/ardia-ui/src/report/state.rs').read_text()
+        for field in ('Uploading {', 'sent: u64,', 'total: u64,'):
+            self.assertIn(field, state)
+        app_report = (REPO / 'crates/ardia-app/src/report.rs').read_text()
+        self.assertIn('struct JsonReply {', app_report)
+        self.assertIn('status: u16,', app_report)
 
     def test_the_host_routes_report_calls_with_its_documents_and_cancels_a_closed_windows_transfers(self):
         route = self.host[self.host.index('if (ardiacore::LinuxReportInvokes(method)) {'):]
@@ -237,9 +235,7 @@ class ReportHostTests(unittest.TestCase):
             self.assertNotIn(refused, self.service)
         self.assertIn('std::ranges::any_of(report::kReportCalls,', self.service)
 
-    def test_the_shell_keeps_its_own_answers_until_it_opts_in(self):
-        fallbacks = (REPO / 'apps/linux/src/appModuleFallbacks.ts').read_text()
-        self.assertIn('if (hostSupports(`${name}.${method}`, host)) return undefined;', fallbacks)
+    def test_the_host_does_not_advertise_the_report_calls(self):
         header = (DESKTOP / 'ac_desktop_report_core.h').read_text()
         advertised = header[header.index('kReportCapabilities[] = {'):header.index('};')]
         self.assertNotIn('ArdiaReport.', advertised)

@@ -4,7 +4,7 @@ import Animated, { makeMutable, startMapper, stopMapper, useAnimatedStyle, useSh
 import { countRender } from "../../state/app/interactionPerf";
 import { isUnseenReceived } from "../../lib/tabFace";
 import { DECK_HEADER, deckBarBand, deckHeaderIconReveal, deckHeaderLeading, deckHeaderPlacement, deckStatusStrip, titleReveal, type DeckGeometry } from "../../lib/deckGeometry";
-import { useHeldPageTone } from "../../state/browse/deckHold";
+import { useHeldDeckPicture, useHeldPageTone } from "../../state/browse/deckHold";
 import { display } from "../../state/search/omnibox";
 import { shownTone } from "../../lib/pageTone";
 import { snapshotPageTop } from "../../lib/shownSnapshots";
@@ -187,7 +187,7 @@ function ContainedCards({ ids, geometry, motion, children }: ContainedCardsProps
   );
 }
 
-export const ContainedDeckCard = memo(function ContainedDeckCard({ tab, index, geometry: g, motion, onOpen, onClose, onCloseNow }: ComponentProps<typeof DeckCard>) {
+export const ContainedDeckCard = memo(function ContainedDeckCard({ tab, selected = false, index, geometry: g, motion, onOpen, onClose, onCloseNow }: ComponentProps<typeof DeckCard>) {
   countRender("DeckCard");
   const theme = useTheme();
   const design = useDesign();
@@ -201,10 +201,8 @@ export const ContainedDeckCard = memo(function ContainedDeckCard({ tab, index, g
     const m = move.value;
     return { transform: [{ translateX: m.x }, { translateY: m.y }, { scale: m.scale }] };
   });
-  const lookStyle = useAnimatedStyle(() => {
-    const l = look.value;
-    return { opacity: l.opacity, borderRadius: l.corner };
-  });
+  const lookStyle = useAnimatedStyle(() => ({ opacity: look.value.opacity }));
+  const lookCorner = useAnimatedStyle(() => ({ borderRadius: look.value.corner }));
   const reachStyle = useAnimatedStyle(() => {
     const r = reach.value;
     return { transform: [{ translateX: r.x }, { translateY: r.y }, { scaleX: r.scaleX }, { scaleY: r.scaleY }] };
@@ -220,7 +218,8 @@ export const ContainedDeckCard = memo(function ContainedDeckCard({ tab, index, g
   }, [g, ratio]);
   const titleStyle = useAnimatedStyle(() => ({ opacity: opacityStep(titleReveal(available.value)) }));
   const underBars = usePageUnderBars();
-  const pageTop = (tab.snapshotFileName ? snapshotPageTop(tab.snapshotFileName) : null) ?? (underBars ? 0 : g.safeTop);
+  const picture = useHeldDeckPicture(tab, selected);
+  const pageTop = (picture ? snapshotPageTop(picture) : null) ?? (underBars ? 0 : g.safeTop);
   const faceStyle = useAnimatedStyle(() => ({ transform: [{ translateY: expanded.value ? deckStatusStrip(g, scaleProgress.value, pageTop) : 0 }] }), [g, pageTop]);
   const bar = deckBarBand(g, barHeight(g.safeBottom), 1);
   const bandStyle = useAnimatedStyle(() => ({ transform: [{ scaleY: expanded.value && !underBars ? deckBarBand(g, 0, scaleProgress.value).grown : 0 }] }), [g, underBars]);
@@ -230,12 +229,12 @@ export const ContainedDeckCard = memo(function ContainedDeckCard({ tab, index, g
   const cardContents = (
     <>
       <Animated.View testID="deckCardFace" style={[StyleSheet.absoluteFill, faceStyle]}>
-        <TabFace tab={tab} title={title} host={host} tone={tone.top} roles={theme} paintedAs={`deck:${tab.id}`} />
+        <TabFace tab={tab} title={title} host={host} tone={tone.top} roles={theme} paintedAs={`deck:${tab.id}`} picture={picture} />
       </Animated.View>
       <Animated.View testID="deckCardBarBand" pointerEvents="none" style={[deckCardStyles.band, { height: bar.height, backgroundColor: tone.bottom ?? theme.canvas }, bandStyle]}>
         {design === "original" ? <View testID="deckCardBarShade" style={[StyleSheet.absoluteFill, { backgroundColor: isDarkColor(tone.bottom ?? theme.canvas) ? tabsInk.barShadeOnDark : tabsInk.barShadeOnLight }]} /> : null}
       </Animated.View>
-      {isUnseenReceived(tab) ? <ReceivedBadge /> : null}
+      {isUnseenReceived(tab) ? <ReceivedBadge cardCorner={g.cardCorner} /> : null}
     </>
   );
   return (
@@ -245,7 +244,7 @@ export const ContainedDeckCard = memo(function ContainedDeckCard({ tab, index, g
         needsOffscreenAlphaCompositing
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
-        style={[deckCardStyles.card, { width: g.cardWidth, height: g.cardHeight, borderColor: theme.cardEdge, backgroundColor: tone.top ?? theme.canvas }, cardZ, lookStyle, moveStyle]}
+        style={[deckCardStyles.card, { width: g.cardWidth, height: g.cardHeight, borderColor: theme.cardEdge, backgroundColor: tone.top ?? theme.canvas }, cardZ, lookCorner, lookStyle, moveStyle]}
       >
         {nativeMenus() ? (
           <DeckCardMenu tab={tab} index={index} onClose={onClose} fill={tone.top ?? theme.canvas} corner={g.cardCorner}>

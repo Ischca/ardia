@@ -16,6 +16,8 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "base/types/expected.h"
+#include "chrome/browser/ardia/ac_cli_ops.h"
+#include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/devtools/devtools_availability_checker.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
@@ -28,6 +30,7 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
 #include "third_party/blink/public/mojom/devtools/console_message.mojom-shared.h"
+#include "url/gurl.h"
 
 namespace ardia {
 namespace {
@@ -65,14 +68,29 @@ std::string Truncated(std::u16string_view text, size_t bytes) {
   return out;
 }
 
+GURL ClipConsolePolicyUrl(const GURL& url) {
+  if (!url.is_valid()) {
+    return GURL();
+  }
+  std::string out;
+  if (url.SchemeIsHTTPOrHTTPS() || url.SchemeIsWSOrWSS() ||
+      url.SchemeIsFile()) {
+    GURL::Replacements strip;
+    strip.ClearUsername();
+    strip.ClearPassword();
+    strip.ClearQuery();
+    strip.ClearRef();
+    base::TruncateUTF8ToByteSize(url.ReplaceComponents(strip).spec(),
+                                 kMaxSource, &out);
+    return GURL(out);
+  }
+  base::TruncateUTF8ToByteSize(url.spec(), kMaxSource, &out);
+  return GURL(out);
+}
+
 uint64_t& LastGeneration() {
   static uint64_t generation = 0;
   return generation;
-}
-
-bool FrameInspectable(content::RenderFrameHost* frame) {
-  Profile* profile = Profile::FromBrowserContext(frame->GetBrowserContext());
-  return !profile || IsInspectionAllowed(profile, frame);
 }
 
 struct ConsoleEntry {
@@ -81,10 +99,12 @@ struct ConsoleEntry {
   bool exception = false;
   bool main_frame = false;
   bool withheld = false;
+  bool plugin_restricted = false;
   std::string text;
   std::string source;
   int line = 0;
   double time = 0;
+  GURL frame_url;
 };
 
 class ConsoleRing : public content::WebContentsObserver,
@@ -110,8 +130,18 @@ class ConsoleRing : public content::WebContentsObserver,
     entry.exception = entry.error && entry.text.starts_with(kUncaught);
     entry.main_frame =
         source_frame && !source_frame->GetParentOrOuterDocument();
-    entry.withheld = !source_frame || !FrameInspectable(source_frame);
+    entry.withheld = !source_frame || CliFrameRefused(source_frame);
+    const GURL& page_url = web_contents()->GetLastCommittedURL();
     entry.source = Truncated(source_id, kMaxSource);
+    const GURL source_url(entry.source);
+    entry.plugin_restricted =
+        CliFramePluginRestricted(source_frame) || page_url.SchemeIsFile() ||
+        CliPluginRefusedUrl(page_url) ||
+        (source_url.is_valid() &&
+         (source_url.SchemeIsFile() || CliPluginRefusedUrl(source_url)));
+    if (source_frame) {
+      entry.frame_url = ClipConsolePolicyUrl(source_frame->GetLastCommittedURL());
+    }
     entry.line = std::max(0, static_cast<int>(line_no));
     entry.time = base::Time::Now().InMillisecondsFSinceUnixEpoch();
     entries_.push_back(std::move(entry));
@@ -122,9 +152,14 @@ class ConsoleRing : public content::WebContentsObserver,
     }
   }
 
+  uint64_t last_seq() const { return last_seq_; }
+  uint64_t generation() const { return generation_; }
+
   base::DictValue Delta(uint64_t after,
                         std::optional<double> generation,
-                        size_t limit) const {
+                        size_t limit,
+                        Profile* profile,
+                        bool allow_file_pages) const {
     const bool reset =
         (generation && *generation != static_cast<double>(generation_)) ||
         after > last_seq_;
@@ -146,7 +181,20 @@ class ConsoleRing : public content::WebContentsObserver,
         break;
       }
       next = entry.seq;
-      if (entry.withheld) {
+      const GURL source_url(entry.source);
+      const bool plugin_blocked =
+          !allow_file_pages &&
+          (entry.plugin_restricted ||
+           (entry.frame_url.is_valid() &&
+            (entry.frame_url.SchemeIsFile() ||
+             CliPluginRefusedUrl(entry.frame_url))) ||
+           (source_url.is_valid() &&
+            (source_url.SchemeIsFile() || CliPluginRefusedUrl(source_url))));
+      const bool now_withheld =
+          entry.withheld || plugin_blocked ||
+          (profile && entry.frame_url.is_valid() &&
+           !IsInspectionAllowed(profile, entry.frame_url));
+      if (now_withheld) {
         ++withheld;
         continue;
       }
@@ -269,16 +317,31 @@ void WatchConsoleOf(content::WebContents* contents) {
 
 bool ContentsInspectable(content::WebContents* contents) {
   return contents && !contents->IsBeingDestroyed() &&
-         FrameInspectable(contents->GetPrimaryMainFrame());
+         !CliFrameRefused(contents->GetPrimaryMainFrame());
+}
+
+ConsoleRingCursor CurrentConsoleCursor(content::WebContents* contents) {
+  ConsoleRingCursor cursor;
+  if (CliReadRefusal(contents, true).has_value()) {
+    return cursor;
+  }
+  WatchConsoleOf(contents);
+  if (const ConsoleRing* ring = ConsoleRing::FromWebContents(contents)) {
+    cursor.seq = ring->last_seq();
+    cursor.generation = static_cast<double>(ring->generation());
+  }
+  return cursor;
 }
 
 base::expected<base::DictValue, std::string> ConsoleDelta(
     content::WebContents* contents,
     uint64_t after,
     std::optional<double> generation,
-    size_t limit) {
-  if (!ContentsInspectable(contents)) {
-    return base::unexpected("ardia: DevTools can't inspect this tab");
+    size_t limit,
+    bool allow_file_pages) {
+  if (std::optional<std::string> refused =
+          CliReadRefusal(contents, allow_file_pages)) {
+    return base::unexpected("ardia: " + *refused);
   }
   ++Counts().reads;
   WatchConsoleOf(contents);
@@ -286,8 +349,14 @@ base::expected<base::DictValue, std::string> ConsoleDelta(
   if (!ring) {
     return base::unexpected("ardia: this tab keeps no console ring");
   }
-  return ring->Delta(after, generation,
-                     std::clamp<size_t>(limit, 1, kConsoleDeltaMax));
+  Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
+  base::DictValue out = ring->Delta(
+      after, generation, std::clamp<size_t>(limit, 1, kConsoleDeltaMax),
+      profile, allow_file_pages);
+  if (!allow_file_pages) {
+    out.Set("allowFilePages", false);
+  }
+  return out;
 }
 
 base::DictValue ConsoleRingTotals() {
@@ -299,4 +368,35 @@ base::DictValue ConsoleRingTotals() {
       .Set("rings", Clamped(counts.rings));
 }
 
+}
+
+AC_ARGS_CALL(ac_cli_console_delta) {
+  ardia::Reply out = call.TakeReply();
+  std::optional<int> tab = call.args().FindInt("tab");
+  content::WebContents* contents = tab ? ardia::TabWithId(*tab) : nullptr;
+  if (!contents) {
+    return out.Error("no such tab");
+  }
+  constexpr double kMaxWatermark = 9007199254740991.0;
+  const auto whole = [&](std::optional<double> value) {
+    return !value || (*value >= 0 && *value <= kMaxWatermark &&
+                      *value == static_cast<double>(
+                                    static_cast<uint64_t>(*value)));
+  };
+  const std::optional<double> after = call.args().FindDouble("after");
+  const std::optional<double> generation =
+      call.args().FindDouble("generation");
+  const std::optional<int> limit = call.args().FindInt("limit");
+  if (!whole(after) || !whole(generation) ||
+      (limit && (*limit < 1 ||
+                 *limit > static_cast<int>(ardia::kConsoleDeltaMax)))) {
+    return out.Error("bad watermark, generation or limit");
+  }
+  base::expected<base::DictValue, std::string> delta = ardia::ConsoleDelta(
+      contents, after ? static_cast<uint64_t>(*after) : 0, generation,
+      limit ? static_cast<size_t>(*limit) : ardia::kConsoleDeltaMax);
+  if (!delta.has_value()) {
+    return out.Error(delta.error());
+  }
+  out.Send(std::move(delta.value()));
 }

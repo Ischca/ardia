@@ -1,11 +1,10 @@
-#define Shell "webui"
-#define LaunchSwitch "--ardia-shell=webui"
-#define OpenSuffix " --ardia-shell=webui"
-#define ShellMarker "ardia-ui\index.html"
-#define RetiredShell "rnw"
-#define RetiredMarker "ArdiaApp.dll"
-#define LoginItemName "Ardia WebUI"
-#define RetiredLoginItemName "Ardia"
+#define Shell "gpui"
+#define ShellMarker "ArdiaApp.dll"
+#define LoginItemName "Ardia"
+#define RetiredLoginItemName "Ardia WebUI"
+#ifndef CompressionLevel
+#define CompressionLevel "lzma2/max"
+#endif
 
 [Setup]
 AppId={{47A92F18-32B0-4548-A1EF-72C217FE1836}
@@ -22,7 +21,8 @@ DisableReadyPage=yes
 PrivilegesRequired=lowest
 OutputDir={#Out}
 OutputBaseFilename=Ardia-Setup-{#Cpu}
-Compression=lzma2/max
+Compression={#CompressionLevel}
+LZMANumBlockThreads=4
 SolidCompression=yes
 LZMAUseSeparateProcess=yes
 ArchitecturesAllowed={#Allowed}
@@ -39,16 +39,16 @@ ChangesAssociations=yes
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Files]
-Source: "{#Source}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
-Source: "{#Icon}"; DestDir: "{app}"; DestName: "Ardia.ico"; Flags: ignoreversion
-#ifdef ShellManifest
-Source: "{#ShellManifest}"; DestDir: "{app}"; DestName: "ardia-{#Shell}-files.txt"; Flags: ignoreversion
-#endif
 #ifdef RetiredList
 Source: "{#RetiredList}"; DestName: "retired-shell.txt"; Flags: dontcopy
 #endif
 #ifdef KeptList
 Source: "{#KeptList}"; DestName: "kept-files.txt"; Flags: dontcopy
+#endif
+Source: "{#Source}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "{#Icon}"; DestDir: "{app}"; DestName: "Ardia.ico"; Flags: ignoreversion
+#ifdef ShellManifest
+Source: "{#ShellManifest}"; DestDir: "{app}"; DestName: "ardia-{#Shell}-files.txt"; Flags: ignoreversion
 #endif
 
 [UninstallDelete]
@@ -64,7 +64,7 @@ Root: HKCU; Subkey: "Software\Classes\ArdiaHTM\Application"; ValueType: string; 
 Root: HKCU; Subkey: "Software\Classes\ArdiaHTM\Application"; ValueType: string; ValueName: "ApplicationCompany"; ValueData: "Ardia"
 Root: HKCU; Subkey: "Software\Classes\ArdiaHTM\Application"; ValueType: string; ValueName: "AppUserModelId"; ValueData: "Ardia.Browser"
 Root: HKCU; Subkey: "Software\Classes\ArdiaHTM\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\Ardia.exe,0"
-Root: HKCU; Subkey: "Software\Classes\ArdiaHTM\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Ardia.exe""{#OpenSuffix} --single-argument %1"
+Root: HKCU; Subkey: "Software\Classes\ArdiaHTM\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Ardia.exe"" --single-argument %1"
 Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ardia"; ValueType: string; ValueName: ""; ValueData: "Ardia"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ardia\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Ardia"
 Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ardia\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\Ardia.exe,0"
@@ -80,7 +80,7 @@ Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ardia\Capabilities\Start
 Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ardia\Capabilities\URLAssociations"; ValueType: string; ValueName: "http"; ValueData: "ArdiaHTM"
 Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ardia\Capabilities\URLAssociations"; ValueType: string; ValueName: "https"; ValueData: "ArdiaHTM"
 Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ardia\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\Ardia.exe,0"
-Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ardia\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Ardia.exe""{#OpenSuffix}"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ardia\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Ardia.exe"""
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Ardia"; ValueData: "Software\Clients\StartMenuInternet\Ardia\Capabilities"; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "Software\Classes\.htm\OpenWithProgids"; ValueType: string; ValueName: "ArdiaHTM"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "Software\Classes\.html\OpenWithProgids"; ValueType: string; ValueName: "ArdiaHTM"; ValueData: ""; Flags: uninsdeletevalue
@@ -91,24 +91,18 @@ Root: HKCU; Subkey: "Software\Classes\.xht\OpenWithProgids"; ValueType: string; 
 Root: HKCU; Subkey: "Software\Classes\.xhtml\OpenWithProgids"; ValueType: string; ValueName: "ArdiaHTM"; ValueData: ""; Flags: uninsdeletevalue
 
 [Icons]
-Name: "{autoprograms}\Ardia"; Filename: "{app}\Ardia.exe"; Parameters: "{#LaunchSwitch}"; IconFilename: "{app}\Ardia.ico"; AppUserModelID: "Ardia.Browser"
-Name: "{autodesktop}\Ardia"; Filename: "{app}\Ardia.exe"; Parameters: "{#LaunchSwitch}"; IconFilename: "{app}\Ardia.ico"; AppUserModelID: "Ardia.Browser"; Tasks: desktopicon
+Name: "{autoprograms}\Ardia"; Filename: "{app}\Ardia.exe"; IconFilename: "{app}\Ardia.ico"; AppUserModelID: "Ardia.Browser"
+Name: "{autodesktop}\Ardia"; Filename: "{app}\Ardia.exe"; IconFilename: "{app}\Ardia.ico"; AppUserModelID: "Ardia.Browser"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\ardia-webui-migrate.exe"; Parameters: "--from-rnw --chromium-profiles"; StatusMsg: "Bringing over your history, logins and extensions..."; Flags: runhidden waituntilterminated runasoriginaluser; Check: MigratorBundled
-Filename: "{app}\Ardia.exe"; Parameters: "{#LaunchSwitch}"; Description: "Open Ardia"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\Ardia.exe"; Parameters: "{#LaunchSwitch}"; Flags: nowait skipifnotsilent; Check: RelaunchAsked
+Filename: "{app}\Ardia.exe"; Description: "Open Ardia"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Ardia.exe"; Flags: nowait skipifnotsilent; Check: RelaunchAsked
 
 [Code]
 function CreateFile(Name: String; Access, Share, Security, Disposition, Flags, Template: Cardinal): Cardinal;
   external 'CreateFileW@kernel32.dll stdcall';
 function CloseHandle(Handle: Cardinal): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
-
-function MigratorBundled: Boolean;
-begin
-  Result := FileExists(ExpandConstant('{app}\ardia-webui-migrate.exe'));
-end;
 
 function RelaunchAsked: Boolean;
 begin
@@ -145,11 +139,23 @@ begin
     Sleep(250);
     Waited := Waited + 250;
   end;
+  if AppInUse then
+  begin
+    Log('Ardia was still running after 30 s, so the update stops without changing it');
+    Result := 'Ardia is still running, so this update was not installed. Quit Ardia and update again.';
+  end;
 end;
 
 const
   LoginItemsKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   LoginApprovalsKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run';
+  PendingOwnParentKey = 'Software\Ardia';
+  PendingOwnKey = 'Software\Ardia\PendingOwnFiles';
+
+function PendingOwnValue: String;
+begin
+  Result := Lowercase(ExpandConstant('{app}'));
+end;
 
 function LaunchesThisArdia(Command: String): Boolean;
 var
@@ -181,7 +187,7 @@ function WriteLoginItem(Name: String): Boolean;
 var
   Command, Wanted: String;
 begin
-  Wanted := '"' + ExpandConstant('{app}\Ardia.exe') + '"{#OpenSuffix}';
+  Wanted := '"' + ExpandConstant('{app}\Ardia.exe') + '"';
   Result := RegQueryStringValue(HKCU, LoginItemsKey, Name, Command) and (Command = Wanted);
   if Result then Exit;
   Result := RegWriteStringValue(HKCU, LoginItemsKey, Name, Wanted);
@@ -209,6 +215,12 @@ begin
     Log('Login item {#LoginItemName}: its approval could not be carried over, so {#RetiredLoginItemName} stays');
 end;
 
+procedure ForgetLoginItem(Name: String);
+begin
+  RegDeleteValue(HKCU, LoginItemsKey, Name);
+  RegDeleteValue(HKCU, LoginApprovalsKey, Name);
+end;
+
 procedure MoveLoginItem(DestExisted: Boolean);
 begin
   if not CarryLoginItemApproval(DestExisted) then
@@ -218,6 +230,7 @@ begin
   end;
   if not WriteLoginItem('{#LoginItemName}') then
   begin
+    if not DestExisted then ForgetLoginItem('{#LoginItemName}');
     WriteLoginItem('{#RetiredLoginItemName}');
     Exit;
   end;
@@ -225,6 +238,11 @@ begin
   begin
     RegDeleteValue(HKCU, LoginApprovalsKey, '{#RetiredLoginItemName}');
     Log('Login item {#RetiredLoginItemName}: moved to {#LoginItemName}');
+  end
+  else if not DestExisted then
+  begin
+    ForgetLoginItem('{#LoginItemName}');
+    Log('Login item {#RetiredLoginItemName}: could not be removed, so {#LoginItemName} was taken back and {#RetiredLoginItemName} stays');
   end;
 end;
 
@@ -251,7 +269,6 @@ const
   DirectoryAttribute = $10;
 
 var
-  RetiredShellFound: Boolean;
   PreviousOwnFound: Boolean;
   PreviousOwn: TArrayOfString;
 
@@ -299,90 +316,145 @@ end;
 function InList(List: TStringList; Entry: String): Boolean;
 var
   I: Integer;
+  Item: String;
 begin
   Result := False;
   for I := 0 to List.Count - 1 do
-    if CompareText(List[I], Entry) = 0 then
+  begin
+    Item := List[I];
+    if (Copy(Item, Length(Item), 1) = '\') and (CompareText(Copy(Entry, 1, Length(Item)), Item) = 0) then
     begin
       Result := True;
       Exit;
     end;
-end;
-
-procedure RemoveOwnedFile(Folder, Relative: String; Removed, Failed: TStringList);
-var
-  Path: String;
-begin
-  Path := Folder + '\' + Relative;
-  if not PathWithoutLinks(Folder, Relative) then
-  begin
-    Log('Owned files: ' + Path + ' is behind a link, so it stays');
-    Failed.Add(Relative);
-    Exit;
-  end;
-  if not FileExists(Path) then Exit;
-  if DeleteFile(Path) then
-    Removed.Add(Path)
-  else
-  begin
-    Log('Owned files: could not remove ' + Path);
-    Failed.Add(Relative);
-  end;
-end;
-
-procedure RemoveEmptyFolders(Folder: String; Removed: TStringList);
-var
-  Dir, Relative: String;
-  I: Integer;
-begin
-  for I := 0 to Removed.Count - 1 do
-  begin
-    Dir := ExtractFileDir(Removed[I]);
-    while (Length(Dir) > Length(Folder)) and (CompareText(Copy(Dir, 1, Length(Folder) + 1), Folder + '\') = 0) do
+    if CompareText(Item, Entry) = 0 then
     begin
-      Relative := Copy(Dir, Length(Folder) + 2, Length(Dir) - Length(Folder) - 1);
-      if not PathWithoutLinks(Folder, Relative) then Break;
-      if not RemoveDir(Dir) then Break;
-      Dir := ExtractFileDir(Dir);
+      Result := True;
+      Exit;
     end;
   end;
 end;
 
-procedure RemoveInEachFolder(Folder, Name: String; Removed, Failed: TStringList);
+function ReadManifest(Folder, Name: String; var Entries: TArrayOfString): Boolean;
+var
+  Path: String;
+begin
+  Result := False;
+  Path := Folder + '\' + Name;
+  if not FileExists(Path) then Exit;
+  if not PathWithoutLinks(Folder, Name) then Exit;
+  Result := LoadStringsFromFile(Path, Entries);
+end;
+
+procedure RemoveOwnedFile(Folder, Relative: String; Removed, Failed: TStringList);
+var
+  Full: String;
+begin
+  Full := Folder + '\' + Relative;
+  if not FileExists(Full) then Exit;
+  if not PathWithoutLinks(Folder, Relative) then
+  begin
+    Log('Owned files: skipped ' + Relative + ' because a link sits in its path');
+    Exit;
+  end;
+  if DeleteFile(Full) then
+    Removed.Add(Relative)
+  else
+  begin
+    Failed.Add(Relative);
+    Log('Owned files: could not remove ' + Relative);
+  end;
+end;
+
+procedure RemoveInEachFolder(Folder, FileName: String; Kept, Removed, Failed: TStringList);
 var
   Found: TFindRec;
 begin
-  if not ExactEntryValid(Name) or (Pos('\', Name) > 0) then Exit;
   if not FindFirst(Folder + '\*', Found) then Exit;
   try
     repeat
-      if ((Found.Attributes and DirectoryAttribute) <> 0) and (Found.Name <> '.') and (Found.Name <> '..') then
-        RemoveOwnedFile(Folder, Found.Name + '\' + Name, Removed, Failed);
+      if ((Found.Attributes and DirectoryAttribute) <> 0) and (Found.Name <> '.') and (Found.Name <> '..') and ((Found.Attributes and ReparsePointAttribute) = 0) then
+        if InList(Kept, Found.Name + '\' + FileName) then
+          Log('Retired shell: ' + Found.Name + '\' + FileName + ' is kept, so it stays')
+        else
+          RemoveOwnedFile(Folder, Found.Name + '\' + FileName, Removed, Failed);
     until not FindNext(Found);
   finally
     FindClose(Found);
   end;
 end;
 
-function ReadManifest(Folder, Name: String; var Entries: TArrayOfString): Boolean;
-begin
-  Result := False;
-  if not FileExists(Folder + '\' + Name) then Exit;
-  if not PathWithoutLinks(Folder, Name) then
-  begin
-    Log('Owned files: ' + Name + ' is behind a link, so it is not read');
-    Exit;
-  end;
-  Result := LoadStringsFromFile(Folder + '\' + Name, Entries);
-end;
-
-procedure KeepOwnership(Path: String; Failed: TStringList);
+procedure RemoveEmptyFolders(Folder: String; Removed: TStringList);
 var
   I: Integer;
+  Parent, Current: String;
 begin
+  for I := 0 to Removed.Count - 1 do
+  begin
+    Parent := ExtractFileDir(Removed[I]);
+    while (Parent <> '') and (Parent <> '.') do
+    begin
+      Current := Folder + '\' + Parent;
+      if not PathWithoutLinks(Folder, Parent) then Break;
+      if not RemoveDir(Current) then Break;
+      Parent := ExtractFileDir(Parent);
+    end;
+  end;
+end;
+
+function KeepOwnership(Path: String; Failed: TStringList): Boolean;
+var
+  I: Integer;
+  Lines: TArrayOfString;
+  Pending, Earlier: String;
+begin
+  Result := True;
+  if Failed.Count = 0 then Exit;
+  SetArrayLength(Lines, Failed.Count);
   for I := 0 to Failed.Count - 1 do
-    if not SaveStringToFile(Path, Failed[I] + #13#10, True) then
-      Log('Owned files: could not keep ' + Failed[I] + ' in ' + Path);
+    Lines[I] := Failed[I];
+  if SaveStringsToUTF8FileWithoutBOM(Path, Lines, True) then Exit;
+  Result := False;
+  Pending := Failed[0];
+  for I := 1 to Failed.Count - 1 do
+    Pending := Pending + #0 + Failed[I];
+  if RegQueryMultiStringValue(HKCU, PendingOwnKey, PendingOwnValue, Earlier) and (Earlier <> '') then
+    Pending := Earlier + #0 + Pending;
+  Result := RegWriteMultiStringValue(HKCU, PendingOwnKey, PendingOwnValue, Pending);
+  if Result then
+    Log('Own files: ' + Path + ' could not record the files left behind, so the next install retries them from ' + PendingOwnKey)
+  else
+    Log('Own files: neither ' + Path + ' nor ' + PendingOwnKey + ' could record the files left behind');
+end;
+
+procedure AddPendingOwnFiles;
+var
+  Pending, Entry: String;
+  Split, Count: Integer;
+begin
+  if not RegQueryMultiStringValue(HKCU, PendingOwnKey, PendingOwnValue, Pending) then Exit;
+  Count := GetArrayLength(PreviousOwn);
+  while Pending <> '' do
+  begin
+    Split := Pos(#0, Pending);
+    if Split = 0 then
+    begin
+      Entry := Pending;
+      Pending := '';
+    end
+    else
+    begin
+      Entry := Copy(Pending, 1, Split - 1);
+      Pending := Copy(Pending, Split + 1, Length(Pending));
+    end;
+    if Trim(Entry) <> '' then
+    begin
+      SetArrayLength(PreviousOwn, Count + 1);
+      PreviousOwn[Count] := Trim(Entry);
+      Count := Count + 1;
+      PreviousOwnFound := True;
+    end;
+  end;
 end;
 
 procedure ReadKeptFiles(Kept: TStringList);
@@ -395,7 +467,7 @@ begin
     ExtractTemporaryFile('kept-files.txt');
   if not LoadStringsFromFile(ExpandConstant('{tmp}\kept-files.txt'), Entries) then
   begin
-    Log('Retired shell: the list of files both shells keep could not be read');
+    Log('Retired shell: the list of kept files could not be read');
     Exit;
   end;
   for I := 0 to GetArrayLength(Entries) - 1 do
@@ -404,78 +476,68 @@ begin
 #endif
 end;
 
-procedure RemoveRetiredShell(Folder: String);
+function RemoveRetiredShell(Folder: String; Failed: TStringList): Boolean;
 var
-  Manifest, Entry: String;
-  Entries: TArrayOfString;
-  Removed, Failed, Kept: TStringList;
-  FromManifest: Boolean;
+  Entry: String;
+  Entries, WebUiOwned: TArrayOfString;
+  WebUiListed, WebUiUnread: Boolean;
+  Removed, Kept: TStringList;
   I: Integer;
 begin
-  if not RetiredShellFound then Exit;
-  Manifest := 'ardia-{#RetiredShell}-files.txt';
-  FromManifest := FileExists(Folder + '\' + Manifest);
-  if FromManifest then
+  Result := False;
+  WebUiListed := ReadManifest(Folder, 'ardia-webui-files.txt', WebUiOwned);
+  WebUiUnread := FileExists(Folder + '\ardia-webui-files.txt') and not WebUiListed;
+  if WebUiUnread then
+    Log('Retired shell: ardia-webui-files.txt could not be read, so it stays for the next install');
+  ExtractTemporaryFile('retired-shell.txt');
+  if not LoadStringsFromFile(ExpandConstant('{tmp}\retired-shell.txt'), Entries) then
   begin
-    if not ReadManifest(Folder, Manifest, Entries) then
-    begin
-      Log('Retired shell: ' + Manifest + ' could not be read safely, so the other shell''s files stay');
-      Exit;
-    end;
-  end
-  else
-  begin
-    ExtractTemporaryFile('retired-shell.txt');
-    if not LoadStringsFromFile(ExpandConstant('{tmp}\retired-shell.txt'), Entries) then
-    begin
-      Log('Retired shell: the list of the other shell''s files could not be read');
-      Exit;
-    end;
+    Log('Retired shell: the retired file list could not be read');
+    Exit;
   end;
   Removed := TStringList.Create;
-  Failed := TStringList.Create;
   Kept := TStringList.Create;
   try
     ReadKeptFiles(Kept);
     for I := 0 to GetArrayLength(Entries) - 1 do
     begin
       Entry := Trim(Entries[I]);
-      if InList(Kept, Entry) then
-        Log('Retired shell: ' + Entry + ' is kept by both shells, so it stays')
+      if CompareText(Entry, 'ardia-webui-files.txt') = 0 then
+        Log('Retired shell: ardia-webui-files.txt goes once the files it lists are removed or recorded')
+      else if InList(Kept, Entry) then
+        Log('Retired shell: ' + Entry + ' is kept, so it stays')
       else if ExactEntryValid(Entry) then
         RemoveOwnedFile(Folder, Entry, Removed, Failed)
-      else if not FromManifest and OwnedEntryValid(Entry) and (Copy(Entry, 1, 2) = '*\') then
-        RemoveInEachFolder(Folder, Copy(Entry, 3, Length(Entry) - 2), Removed, Failed)
+      else if OwnedEntryValid(Entry) and (Copy(Entry, 1, 2) = '*\') then
+        RemoveInEachFolder(Folder, Copy(Entry, 3, Length(Entry) - 2), Kept, Removed, Failed)
       else if Entry <> '' then
         Log('Retired shell: ignored the entry ' + Entry);
     end;
-    RemoveEmptyFolders(Folder, Removed);
-    if FromManifest and PathWithoutLinks(Folder, Manifest) then
-    begin
-      if Failed.Count = 0 then
+    if WebUiListed then
+      for I := 0 to GetArrayLength(WebUiOwned) - 1 do
       begin
-        if not DeleteFile(Folder + '\' + Manifest) then
-          Log('Retired shell: could not remove ' + Manifest);
-      end
-      else if not SaveStringToFile(Folder + '\' + Manifest, '', False) then
-        Log('Retired shell: could not rewrite ' + Manifest)
-      else
-        KeepOwnership(Folder + '\' + Manifest, Failed);
-    end;
+        Entry := Trim(WebUiOwned[I]);
+        if (CompareText(Copy(Entry, 1, 9), 'ardia-ui\') = 0) and ExactEntryValid(Entry) and not InList(Kept, Entry) then
+          RemoveOwnedFile(Folder, Entry, Removed, Failed);
+      end;
+    RemoveEmptyFolders(Folder, Removed);
+    Result := not WebUiUnread;
   finally
     Removed.Free;
-    Failed.Free;
     Kept.Free;
   end;
+  if DirExists(Folder + '\ardia-ui') and not IsReparsePoint(Folder + '\ardia-ui') and not RemoveDir(Folder + '\ardia-ui') then
+    Log('Retired shell: ardia-ui still holds files no earlier install recorded, so it stays');
 end;
 
-procedure RemoveStaleOwnFiles(Folder: String);
+function RemoveStaleOwnFiles(Folder: String; Failed: TStringList): Boolean;
 var
   Manifest, Entry: String;
   Current: TArrayOfString;
-  Kept, Removed, Failed: TStringList;
+  Kept, Removed: TStringList;
   I: Integer;
 begin
+  Result := False;
   if not PreviousOwnFound then Exit;
   Manifest := 'ardia-{#Shell}-files.txt';
   if not ReadManifest(Folder, Manifest, Current) then
@@ -485,11 +547,9 @@ begin
   end;
   Kept := TStringList.Create;
   Removed := TStringList.Create;
-  Failed := TStringList.Create;
   try
     for I := 0 to GetArrayLength(Current) - 1 do
       Kept.Add(Trim(Current[I]));
-    ReadKeptFiles(Kept);
     for I := 0 to GetArrayLength(PreviousOwn) - 1 do
     begin
       Entry := Trim(PreviousOwn[I]);
@@ -497,11 +557,10 @@ begin
         RemoveOwnedFile(Folder, Entry, Removed, Failed);
     end;
     RemoveEmptyFolders(Folder, Removed);
-    KeepOwnership(Folder + '\' + Manifest, Failed);
+    Result := True;
   finally
     Kept.Free;
     Removed.Free;
-    Failed.Free;
   end;
 end;
 
@@ -510,13 +569,16 @@ var
   Folder: String;
 begin
   Folder := ExpandConstant('{app}');
-  RetiredShellFound := FileExists(Folder + '\{#RetiredMarker}') or FileExists(Folder + '\ardia-{#RetiredShell}-files.txt');
   PreviousOwnFound := ReadManifest(Folder, 'ardia-{#Shell}-files.txt', PreviousOwn);
+  if not PreviousOwnFound then SetArrayLength(PreviousOwn, 0);
+  AddPendingOwnFiles;
 end;
 
 procedure RemoveFilesNoLongerShipped;
 var
   Folder: String;
+  Failed: TStringList;
+  StaleChecked, RetiredChecked: Boolean;
 begin
   Folder := ExpandConstant('{app}');
   if not FileExists(Folder + '\{#ShellMarker}') then
@@ -529,8 +591,20 @@ begin
     Log('Owned files: ' + Folder + ' is a link, so no file is removed');
     Exit;
   end;
-  RemoveStaleOwnFiles(Folder);
-  RemoveRetiredShell(Folder);
+  Failed := TStringList.Create;
+  try
+    StaleChecked := RemoveStaleOwnFiles(Folder, Failed);
+    RetiredChecked := RemoveRetiredShell(Folder, Failed);
+    if StaleChecked then
+      RegDeleteValue(HKCU, PendingOwnKey, PendingOwnValue);
+    if not KeepOwnership(Folder + '\ardia-{#Shell}-files.txt', Failed) then
+      Log('Retired shell: the files left behind went unrecorded, so ardia-webui-files.txt stays to name them next time')
+    else if RetiredChecked and FileExists(Folder + '\ardia-webui-files.txt') and PathWithoutLinks(Folder, 'ardia-webui-files.txt') then
+      if not DeleteFile(Folder + '\ardia-webui-files.txt') then
+        Log('Retired shell: could not remove ardia-webui-files.txt');
+  finally
+    Failed.Free;
+  end;
 end;
 
 #endif
@@ -545,4 +619,18 @@ begin
 #endif
   if CurStep = ssPostInstall then
     UpdateLoginItems;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    if LoginItemLaunchesThisArdia('{#LoginItemName}') then
+      ForgetLoginItem('{#LoginItemName}');
+    if LoginItemLaunchesThisArdia('{#RetiredLoginItemName}') then
+      ForgetLoginItem('{#RetiredLoginItemName}');
+    RegDeleteValue(HKCU, PendingOwnKey, PendingOwnValue);
+    RegDeleteKeyIfEmpty(HKCU, PendingOwnKey);
+    RegDeleteKeyIfEmpty(HKCU, PendingOwnParentKey);
+  end;
 end;

@@ -6,7 +6,7 @@ F=$V/node_modules/@fontsource-variable
 mkdir -p "$V/public/fonts" "$V/public/brand"
 cp "$F/archivo/files/archivo-latin-wdth-normal.woff2" "$F/martian-mono/files/martian-mono-latin-wdth-normal.woff2" \
   "$F/newsreader/files/newsreader-latin-opsz-normal.woff2" "$F/newsreader/files/newsreader-latin-opsz-italic.woff2" "$V/public/fonts/"
-python3 - "$R/apps/browser/macos/Ardia-macOS/Assets.xcassets/AppIcon.appiconset/icon_512x512_2x.png" "$R/apps/site/src/assets/ardia-mark.png" "$V/public/brand" <<'PY'
+python3 - "$R/crates/ardia-app/resources/AppIcon.appiconset/icon_512x512_2x.png" "$R/apps/site/src/assets/ardia-mark.png" "$V/public/brand" <<'PY'
 import sys
 import numpy as np
 from PIL import Image
@@ -28,5 +28,5 @@ for name, keep in (("sun", disc), ("hills", ~disc)):
     Image.fromarray(layer).save(f"{out}/{name}.png")
 print(f"sun centre {cx / im.width:.4f} {cy / im.height:.4f} radius {radius / im.width:.4f} (fractions of the mark)")
 PY
-swift "$V/scripts/capture/cursor.swift" "$V/public/brand" > /dev/null
+swift "$V/scripts/cursor.swift" "$V/public/brand" > /dev/null
 echo "fonts and brand → $V/public"

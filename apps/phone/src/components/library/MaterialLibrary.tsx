@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { BackHandler, FlatList, Keyboard, SectionList, StyleSheet, Text, TextInput, View } from "react-native";
-import { Pressable, type PressableEvent } from "react-native-gesture-handler";
+import type { PressableEvent } from "react-native-gesture-handler";
+import { GesturePressable as Pressable } from "../ui/GesturePressable";
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { predictiveBack } from "@ardia/phone-native";
@@ -186,8 +187,8 @@ function MaterialLibraryView({ open, onGone }: { open: boolean; onGone: () => vo
   const enter = useAnimatedStyle(() => ({
     opacity: shown.value,
     transform: [{ translateY: (1 - shown.value) * ENTER_RISE + back.value * 24 }, { scale: 1 - 0.1 * back.value }],
-    borderRadius: back.value * materialShape.extraLarge,
   }));
+  const enterCorners = useAnimatedStyle(() => ({ borderRadius: back.value * materialShape.extraLarge }));
   const showMenu = useCallback<ShowMenu>((items, event, atEnd = false) => {
     if (!items.length) return;
     menuOpenedHaptic();
@@ -209,7 +210,7 @@ function MaterialLibraryView({ open, onGone }: { open: boolean; onGone: () => vo
       accessibilityElementsHidden={!open}
       importantForAccessibility={open ? "auto" : "no-hide-descendants"}
       pointerEvents={open ? "auto" : "none"}
-      style={[StyleSheet.absoluteFill, styles.surface, { backgroundColor: scheme.surface, paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }, enter]}
+      style={[StyleSheet.absoluteFill, styles.surface, { backgroundColor: scheme.surface, paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }, enter, enterCorners]}
     >
       {searching ? (
         <LibrarySearchBar prompt={LIBRARY_SEARCH_PROMPTS[section] ?? ""} query={query} onQuery={setQuery} onEnd={endSearch} />

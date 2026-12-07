@@ -4,7 +4,7 @@ import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, { runOnJS, useAnimatedReaction, useAnimatedStyle, useDerivedValue } from "react-native-reanimated";
 import { DECK, DECK_REDESIGN } from "../../lib/deckGeometry";
 import { pullBarGhosts, pullBarGlyphs, pullBarShift, pullClearsBar, pullPagePose, pullRise } from "../../lib/deckPull";
-import { deckPull, hurryDeckPull, PULL_STAGE, pullFades, reportDeckOwnsBar } from "../../state/browse/deckPull";
+import { deckLivePreview, deckLivePreviewShrink, deckPull, hurryDeckPull, liveDeckPreview, PULL_STAGE, pullFades, reportDeckOwnsBar } from "../../state/browse/deckPull";
 import { deckLive } from "../../state/browse/deckTurn";
 import { deckPullSettled, noteDeckTapWhileLanding } from "../../state/browse/store";
 import { tabsInk, usesGlass, useTheme } from "../ui";
@@ -23,13 +23,15 @@ export function PagePull({ tabId, barTop, children }: { tabId: string; barTop: n
     () => {
       const target = deckPull.target.value;
       const stage = deckPull.stage.value;
-      if (stage === PULL_STAGE.idle || target === null || deckPull.id.value !== tabId) return -1;
+      if (stage !== PULL_STAGE.idle && deckPull.id.value !== tabId) return null;
+      if (stage === PULL_STAGE.idle || target === null) return -1;
       if (stage === PULL_STAGE.growing) return deckPull.pageLive.value ? -1 : FADE_RISE;
       if (barStays) return -1;
       if (stage === PULL_STAGE.fading) return 0;
       return pullFades(stage) ? FADE_RISE : pullRise(target, deckPull.shrink.value);
     },
     (rise) => {
+      if (rise === null) return;
       const clears = rise >= 0 && pullClearsBar(rise, barTop, barHanded.value);
       if (clears === barHanded.value) return;
       barHanded.value = clears;
@@ -37,6 +39,11 @@ export function PagePull({ tabId, barTop, children }: { tabId: string; barTop: n
     },
   );
   const pose = useDerivedValue(() => {
+    const preview = liveDeckPreview(deckLivePreview.value, deckLive.value);
+    if (preview?.id === tabId) {
+      const page = pullPagePose(preview, deckLivePreviewShrink.value);
+      return { dx: page.x - preview.screenWidth / 2, dy: page.y - preview.screenHeight / 2, scale: page.scale, corner: page.corner / page.scale, shadow: 1, seen: 1 };
+    }
     const target = deckPull.target.value;
     const stage = deckPull.stage.value;
     if (deckPull.awayId.value === tabId) return OTHER_PAGE_POSE;
@@ -49,9 +56,10 @@ export function PagePull({ tabId, barTop, children }: { tabId: string; barTop: n
   });
   const page = useAnimatedStyle(() => {
     const p = pose.value;
-    if (!p) return { opacity: deckPull.primed.value ? PRIMED : 1, borderRadius: 0, transform: [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }] };
-    return { opacity: p.seen, borderRadius: p.corner, transform: [{ translateX: p.dx }, { translateY: p.dy }, { scale: p.scale }] };
+    if (!p) return { opacity: deckPull.primed.value ? PRIMED : 1, transform: [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }] };
+    return { opacity: p.seen, transform: [{ translateX: p.dx }, { translateY: p.dy }, { scale: p.scale }] };
   });
+  const pageCorner = useAnimatedStyle(() => ({ borderRadius: pose.value?.corner ?? 0 }));
   const shadow = useAnimatedStyle(() => {
     const p = pose.value;
     if (!p) return { opacity: 0, transform: [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }] };
@@ -60,7 +68,7 @@ export function PagePull({ tabId, barTop, children }: { tabId: string; barTop: n
   return (
     <>
       <Animated.View testID="pagePullShadow" pointerEvents="none" style={[StyleSheet.absoluteFill, styles.shadow, { backgroundColor: theme.canvas }, shadow]} />
-      <Animated.View testID="pagePull" collapsable={false} style={[StyleSheet.absoluteFill, styles.page, page]}>
+      <Animated.View testID="pagePull" collapsable={false} style={[StyleSheet.absoluteFill, styles.page, pageCorner, page]}>
         {children}
       </Animated.View>
     </>

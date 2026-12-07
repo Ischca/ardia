@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
@@ -41,7 +42,11 @@ const HANDS_PLATFORM_TO_SCRIPTS = new Set(["components/dev/devHarness.ts"]);
 
 const RULES = ["layout", "imports", "native-calls", "tokens", "scale", "get-state", "set-state", "store-reads", "store-shape", "native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "expiring-skip"];
 const SIZE_CAP = { js: 400, native: 600 };
-const GENERATED = new Set(["packages/core/src/bangList.ts", "packages/demo/src/shims/web/symbols/data.ts", "apps/browser/src/lib/emojiData.ts", "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/ardia-core.js", "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/ardia-sync.js"]);
+const GENERATED = new Set([
+  "packages/core/src/bangList.ts",
+  "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/ardia-core.js",
+  "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/ardia-sync.js",
+]);
 const ONE_INJECTED_SCRIPT = new Set(["packages/ardiacore/ios/page_script.js"]);
 const FROZEN_SPECS = new Set(["packages/core/src/suggest.reference.ts"]);
 const LAUNCH_CONFIG = [/^packages\/ardiacore\/ios\/ArdiaLaunchConfig\.\w+$/, /^apps\/browser\/src\/platform\/launchConfig\.ts$/];
@@ -58,12 +63,27 @@ const ENGINE_ENV_READS = {
 const APP_SRC = "apps/browser/src/";
 const BASELINE_PATH = `${APP_SRC}conventions-baseline.json`;
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
-for (const entry of Object.values(JSON.parse(readFileSync(ROOT + "packages/ardiacore/src/engine/generated/manifest.json", "utf8")).modules ?? {})) {
-  for (const path of [entry.types, entry.swift]) if (typeof path === "string") GENERATED.add(path);
-}
+const ONLY_AT = process.argv.indexOf("--only");
+const ARGS = ONLY_AT >= 0 ? process.argv.slice(0, ONLY_AT) : process.argv;
+const ONLY = ONLY_AT >= 0 ? new Set(process.argv.slice(ONLY_AT + 1)) : null;
+const flagValue = (flag) => {
+  const at = ARGS.indexOf(flag);
+  if (at < 0) return null;
+  const value = ARGS[at + 1];
+  if (value === undefined || value.startsWith("--")) {
+    console.error(`${flag} needs a value`);
+    process.exit(2);
+  }
+  return value;
+};
+const REPO = flagValue("--repo") ? posix.join(flagValue("--repo"), "/") : ROOT;
+const FROM_COMMIT = flagValue("--commit");
+const METADATA_REV = FROM_COMMIT ?? (ARGS.includes("--from-head") ? "HEAD" : null);
+const repoFile = (path) => (METADATA_REV ? git(["show", `${METADATA_REV}:${path}`]).toString() : readFileSync(REPO + path, "utf8"));
 
 const SOURCE_FILE = /\.(?:tsx?|mjs|js|swift|h|m|mm|cc|mojom)$/;
 const SCOPE_FILE = /^(?:apps\/browser\/src\/|packages\/[^/]+\/(?:src|ios)\/|engine\/(?:ardiacore|chromium)\/src\/)/;
+const ANDROID_SOURCE = /^packages\/[^/]+\/android\/.*\.(?:kt|java)$/;
 const TEST_FILE = /\.test\.[cm]?[jt]sx?$|(?:^|\/)(?:test-native|fixtures|tests|Tests)\/|(?:^|\/)test-(?:loader|hooks)\.mjs$/;
 
 const TOOL_DIRECTIVE =
@@ -561,6 +581,7 @@ function helpPrintersOf(files) {
   return printers;
 }
 
+const lineCount = (src) => (src.length ? src.split("\n").length - (src.endsWith("\n") ? 1 : 0) : 0);
 const isGenerated = (path, src) => !inStructuralScope(path) && GENERATED_MARK.test(src.slice(0, 300));
 
 function checkFile(path, src, add, markers, helpPrinters = new Set()) {
@@ -580,6 +601,7 @@ function checkFile(path, src, add, markers, helpPrinters = new Set()) {
   const { strings, stray, codeAndStrings, code, parts } = scanFile(src, lang, { codeInStrings: structural, helpPrinters: sourced, path });
   add("comments", path, stray.length);
   houseRules(path, src, lang, parts, add, markers);
+  if (ANDROID_SOURCE.test(path) && !HOUSE_TEST_FILE.test(path) && lineCount(src) > SIZE_CAP.native) add("size", path, 1);
   if (!structural) return;
 
   if (isTest || isDeclaration) {
@@ -587,7 +609,7 @@ function checkFile(path, src, add, markers, helpPrinters = new Set()) {
     return;
   }
 
-  const lines = src.length ? src.split("\n").length - (src.endsWith("\n") ? 1 : 0) : 0;
+  const lines = lineCount(src);
   const isJs = /\.tsx?$/.test(path) && (inApp || /^packages\/[^/]+\/src\//.test(path)) && !FROZEN_SPECS.has(path);
   const isNative = /\.(?:swift|h|m|mm|cc|mojom|js)$/.test(path) && !ONE_INJECTED_SCRIPT.has(path);
   if ((isJs && lines > SIZE_CAP.js) || (isNative && lines > SIZE_CAP.native)) add("size", path, 1);
@@ -640,7 +662,7 @@ function checkFile(path, src, add, markers, helpPrinters = new Set()) {
 }
 
 function git(args, input) {
-  const result = spawnSync("git", args, { cwd: ROOT, input, maxBuffer: 1 << 30 });
+  const result = spawnSync("git", args, { cwd: REPO, input, maxBuffer: 1 << 30 });
   if (result.status !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
   return result.stdout;
 }
@@ -650,7 +672,6 @@ const CHECKER_FILES = new Set([CONVENTIONS_TEST, "apps/browser/scripts/conventio
 const NOT_OURS = [
   /(?:^|\/)node_modules\//,
   /(?:^|\/)(?:pnpm-lock\.yaml|[\w-]+\.lock|gradlew(?:\.bat)?)$/,
-  /^packages\/ardiacore\/src\/engine\/generated\//,
   /(?:^|\/)fixtures\//,
 ];
 
@@ -670,24 +691,27 @@ function scannedPaths(paths) {
 function workingTreeFiles() {
   const paths = git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).toString().split("\0").filter(Boolean);
   return scannedPaths([...new Set(paths)])
-    .filter((path) => existsSync(ROOT + path) && lstatSync(ROOT + path).isFile())
-    .map((path) => [path, readFileSync(ROOT + path, "utf8")]);
+    .filter((path) => existsSync(REPO + path) && lstatSync(REPO + path).isFile())
+    .map((path) => [path, readFileSync(REPO + path, "utf8")]);
 }
 
-function committedFiles(fromHead) {
-  const listing = fromHead ? ["ls-tree", "-r", "-z", "HEAD"] : ["ls-files", "-s", "-z"];
+function committedFiles(rev, keep = () => true) {
+  const fromHead = rev !== null;
+  const listing = fromHead ? ["ls-tree", "-r", "-z", rev] : ["ls-files", "-s", "-z"];
   const entries = git(listing)
     .toString()
     .split("\0")
     .filter(Boolean)
     .map((line) => {
-      const [meta, path] = line.split("\t");
+      const tab = line.indexOf("\t");
+      const meta = line.slice(0, tab);
+      const path = line.slice(tab + 1);
       const fields = meta.split(" ");
       return [path, fields[fromHead ? 2 : 1], fields[0]];
     })
     .filter(([, , mode]) => mode !== "120000")
   const wanted = new Set(scannedPaths(entries.map(([path]) => path)));
-  const picked = entries.filter(([path]) => wanted.has(path));
+  const picked = entries.filter(([path]) => wanted.has(path) && keep(path));
   const batch = git(["cat-file", "--batch"], picked.map(([, sha]) => sha).join("\n") + "\n");
   const files = [];
   let at = 0;
@@ -700,13 +724,13 @@ function committedFiles(fromHead) {
   return files;
 }
 
-function findViolations(files, markers = null) {
+function findViolations(files, markers = null, only = null) {
   const found = Object.fromEntries(RULES.map((rule) => [rule, {}]));
   const add = (rule, path, n) => {
     if (n > 0) found[rule][path] = (found[rule][path] ?? 0) + n;
   };
   const helpPrinters = helpPrintersOf(files);
-  for (const [path, src] of files) checkFile(path, src, add, markers, helpPrinters);
+  for (const [path, src] of files) if (!only || only.has(path)) checkFile(path, src, add, markers, helpPrinters);
   return found;
 }
 
@@ -742,11 +766,11 @@ const sorted = (found) =>
   Object.fromEntries(RULES.map((rule) => [rule, Object.fromEntries(Object.entries(found[rule] ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)))]));
 const total = (entries = {}) => Object.values(entries).reduce((sum, n) => sum + n, 0);
 
-function compare(baseline, found) {
+function compare(baseline, found, only = null) {
   const problems = [];
   for (const rule of RULES) {
     const lines = [];
-    const paths = new Set([...Object.keys(baseline[rule] ?? {}), ...Object.keys(found[rule])]);
+    const paths = new Set([...Object.keys(baseline[rule] ?? {}), ...Object.keys(found[rule])].filter((path) => !only || only.has(path)));
     for (const path of [...paths].sort()) {
       const was = baseline[rule]?.[path] ?? 0;
       const now = found[rule][path] ?? 0;
@@ -770,7 +794,7 @@ function report(found) {
 }
 
 function writeBaseline(fromHead, force) {
-  const found = sorted(findViolations(committedFiles(fromHead)));
+  const found = sorted(findViolations(committedFiles(fromHead ? "HEAD" : null)));
   let previous = null;
   try {
     previous = JSON.parse(git(["show", `HEAD:${BASELINE_PATH}`]).toString());
@@ -788,12 +812,12 @@ function writeBaseline(fromHead, force) {
       process.exit(1);
     }
   } else report(found);
-  writeFileSync(ROOT + BASELINE_PATH, JSON.stringify(found, null, 2) + "\n");
+  writeFileSync(REPO + BASELINE_PATH, JSON.stringify(found, null, 2) + "\n");
   console.log(`Wrote ${BASELINE_PATH} from ${fromHead ? "HEAD" : "the git index"}: ${scoreboard(found)}`);
 }
 
-const fromHead = process.argv.includes("--from-head");
-if (process.argv.includes("--expired")) {
+const fromHead = ARGS.includes("--from-head");
+if (ARGS.includes("--expired")) {
   const markers = [];
   findViolations(workingTreeFiles().filter(([path, src]) => ACCEPTED_RISK_LISTS.includes(path) || SKIP_HINT.test(src)), markers);
   const failing = breaches(markers);
@@ -801,15 +825,15 @@ if (process.argv.includes("--expired")) {
   for (const warning of warnings) console.log(annotation(warning));
   if (failing.length) console.log(`Failing, .only or a date that isn't one:\n${failing.join("\n")}`);
   if (!failing.length && !warnings.length) console.log(`No skip, todo, quarantine or accepted risk is past its date (${markers.length} dated).`);
-  const summaryAt = process.argv.indexOf("--summary");
-  if (summaryAt >= 0 && process.argv[summaryAt + 1]) appendFileSync(process.argv[summaryAt + 1], expirySummary(failing, warnings));
+  const summary = flagValue("--summary");
+  if (summary) appendFileSync(summary, expirySummary(failing, warnings));
   process.exitCode = failing.length ? 1 : 0;
-} else if (process.argv.includes("--write-baseline")) {
-  writeBaseline(fromHead, process.argv.includes("--force"));
-} else if (process.argv.includes("--show")) {
+} else if (ARGS.includes("--write-baseline")) {
+  writeBaseline(fromHead, ARGS.includes("--force"));
+} else if (ARGS.includes("--show")) {
   const helpPrinters = helpPrintersOf(workingTreeFiles());
-  for (const path of process.argv.slice(process.argv.indexOf("--show") + 1)) {
-    const src = readFileSync(ROOT + path, "utf8");
+  for (const path of ARGS.slice(ARGS.indexOf("--show") + 1)) {
+    const src = readFileSync(REPO + path, "utf8");
     const lang = languageOf(path, src);
     if (!lang || isGenerated(path, src)) continue;
     const sourced = new Set([...src.matchAll(SOURCES_HELP)].map((match) => match[1]).filter((name) => helpPrinters.has(name)));
@@ -818,10 +842,12 @@ if (process.argv.includes("--expired")) {
       console.log(`${path}:${line}: ${src.slice(start, end).split("\n")[0].slice(0, 160)}`);
     }
   }
-} else if (process.argv.includes("--report")) {
-  const found = sorted(findViolations(fromHead ? committedFiles(true) : workingTreeFiles()));
+} else if (ARGS.includes("--report")) {
+  const rev = FROM_COMMIT ?? (fromHead ? "HEAD" : null);
+  const files = rev ? committedFiles(rev, (path) => !ONLY || ONLY.has(path) || /\.sh$/.test(path)) : workingTreeFiles();
+  const found = sorted(findViolations(files, null, ONLY));
   report(found);
-  const problems = compare(JSON.parse(readFileSync(ROOT + BASELINE_PATH, "utf8")), found);
+  const problems = compare(JSON.parse(repoFile(BASELINE_PATH)), found, ONLY);
   console.log(problems.length ? `\nAgainst the baseline:\n${problems.join("\n")}` : "\nMatches the baseline.");
   process.exitCode = problems.length ? 1 : 0;
 } else {
@@ -1052,6 +1078,15 @@ if (process.argv.includes("--expired")) {
     assert.equal(house("apps/hello/a.xml", "<!-- <![CDATA[ -->\n<a/>\n<!-- real -->\n").comments, 2);
     assert.equal(house("infra/hello/Dockerfile", "# syntax=docker/dockerfile:1\nFROM node\n# a note\nRUN echo a#b\n").comments, 1);
   });
+  test("a phone's Kotlin and Java source over the native size cap counts, its tests don't", () => {
+    const size = (path, lines) => violationsOf(path, "val a = 1\n".repeat(lines)).size ?? 0;
+    assert.equal(size("packages/hello/android/src/main/java/com/hello/Big.kt", 601), 1);
+    assert.equal(size("packages/hello/android/src/main/java/com/hello/Big.java", 601), 1);
+    assert.equal(size("packages/hello/android/src/main/java/com/hello/Fits.kt", 600), 0);
+    assert.equal(size("packages/hello/android/src/test/java/com/hello/BigTest.kt", 601), 0);
+    assert.equal(size("packages/hello/android/src/androidTest/java/com/hello/BigTest.kt", 601), 0);
+    assert.equal(size("apps/hello/Big.kt", 601), 0);
+  });
   test("Kotlin, Rust, CSS and markup comments count, raw strings and lifetimes don't hide them", () => {
     assert.equal(house("apps/hello/Main.kt", 'val s = """// not\n"""\n/* a /* nested */ b */\nval t = "x" // c\n').comments, 2);
     assert.equal(house("packages/hello/src/lib.rs", 'fn a<\'a>(s: &\'a str) { let r = r#"// not "quoted""#; let c = \'"\'; } // c\n/// doc\n#[allow(dead_code)]\n').comments, 2);
@@ -1224,17 +1259,110 @@ if (process.argv.includes("--expired")) {
       console.log(annotation(warning));
     }
     const failing = breaches(markers);
-    assert.equal(failing.length, 0, `.only, or an expiry that isn't a date (docs/conventions.md, expiring-skip):\n${failing.join("\n")}`);
+    assert.equal(failing.length, 0, `.only, or an expiry that isn't a date (.agents/guides/conventions.md, expiring-skip):\n${failing.join("\n")}`);
+  });
+  const scratchRepos = () => {
+    const base = mkdtempSync(posix.join(tmpdir(), "conventions-repo-"));
+    const tool = posix.join(base, "tool");
+    const repo = posix.join(base, "repo");
+    for (const path of [CONVENTIONS_TEST, "apps/browser/scripts/conventions"]) cpSync(ROOT + path, posix.join(tool, path), { recursive: true });
+    const put = (root, path, text) => {
+      mkdirSync(posix.dirname(posix.join(root, path)), { recursive: true });
+      writeFileSync(posix.join(root, path), text);
+    };
+    put(tool, BASELINE_PATH, "{}\n");
+    put(repo, BASELINE_PATH, `${JSON.stringify({ comments: { "apps/browser/src/state/hello/hello.ts": 1 } })}\n`);
+    put(repo, "apps/browser/src/state/hello/hello.ts", "export const a = 1;\n// a known note\n");
+    const gitIn = (dir, ...args) => {
+      const result = spawnSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", ...args], { encoding: "utf8" });
+      assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`);
+    };
+    gitIn(repo, "init", "-q");
+    gitIn(repo, "add", "-A");
+    gitIn(repo, "commit", "-q", "-m", "init");
+    const run = (...args) => spawnSync(process.execPath, [posix.join(tool, CONVENTIONS_TEST), ...args], { encoding: "utf8" });
+    return { base, tool, repo, run };
+  };
+  test("--repo reads the baseline and the manifest from that repository, for the working tree and for --from-head", () => {
+    const { base, repo, run } = scratchRepos();
+    try {
+      for (const args of [["--report", "--repo", repo], ["--report", "--from-head", "--repo", repo]]) {
+        const result = run(...args);
+        assert.equal(result.status, 0, `${args.join(" ")}: ${result.stdout.slice(-400)}${result.stderr.slice(-400)}`);
+        assert.match(result.stdout, /Matches the baseline\./);
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+  test("a path after --only is a path, never a mode", () => {
+    const { base, tool, repo, run } = scratchRepos();
+    try {
+      const head = spawnSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+      const toolBaseline = readFileSync(posix.join(tool, BASELINE_PATH), "utf8");
+      for (const mode of ["--write-baseline", "--expired", "--show"]) {
+        const result = run("--report", "--commit", head, "--repo", repo, "--only", mode, "apps/browser/src/state/hello/hello.ts");
+        assert.equal(result.status, 0, `${mode}: ${result.stdout.slice(-400)}${result.stderr.slice(-400)}`);
+        assert.match(result.stdout, /Matches the baseline\./, mode);
+        assert.equal(readFileSync(posix.join(tool, BASELINE_PATH), "utf8"), toolBaseline, mode);
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+  test("an option that takes a value refuses to run without one", () => {
+    const { base, repo, run } = scratchRepos();
+    try {
+      for (const args of [["--report", "--commit", "--only", "x"], ["--report", "--commit"], ["--report", "--repo", "--from-head"], ["--report", "--commit", "HEAD", "--repo"]]) {
+        const result = run(...args);
+        assert.equal(result.status, 2, `${args.join(" ")}: ${result.stdout.slice(-300)}`);
+        assert.match(result.stderr, /needs a value/, args.join(" "));
+      }
+      assert.equal(run("--report", "--commit", "HEAD", "--repo", repo).status, 0);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+  test("a committed file whose name holds a tab is scanned under its whole name", () => {
+    const { base, repo, run } = scratchRepos();
+    try {
+      const tabbed = "apps/browser/src/state/hello/a\tb.ts";
+      writeFileSync(posix.join(repo, tabbed), "export const a = 1;\n// a stray note\n");
+      const gitIn = (...args) => spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", ...args], { encoding: "utf8" });
+      assert.equal(gitIn("add", "-A").status, 0);
+      assert.equal(gitIn("commit", "-q", "-m", "tabbed").status, 0);
+      const result = run("--report", "--commit", "HEAD", "--repo", repo, "--only", tabbed);
+      assert.equal(result.status, 1, result.stdout.slice(-400));
+      assert.ok(result.stdout.includes(`new    ${tabbed}: 1`), result.stdout.slice(-400));
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+  test("fixture repositories commit even where the developer signs every commit", () => {
+    const config = posix.join(mkdtempSync(posix.join(tmpdir(), "conventions-gitconfig-")), "config");
+    writeFileSync(config, "[commit]\n\tgpgSign = true\n[tag]\n\tgpgSign = true\n[gpg]\n\tprogram = false\n");
+    const before = process.env.GIT_CONFIG_GLOBAL;
+    process.env.GIT_CONFIG_GLOBAL = config;
+    let scratch;
+    try {
+      scratch = scratchRepos();
+      assert.equal(spawnSync("git", ["-C", scratch.repo, "rev-parse", "--verify", "-q", "HEAD"]).status, 0);
+    } finally {
+      if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = before;
+      if (scratch) rmSync(scratch.base, { recursive: true, force: true });
+      rmSync(posix.dirname(config), { recursive: true, force: true });
+    }
   });
   test("conventions hold, except what the baseline lists", (t) => {
-    const baseline = JSON.parse(readFileSync(ROOT + BASELINE_PATH, "utf8"));
+    const baseline = JSON.parse(readFileSync(REPO + BASELINE_PATH, "utf8"));
     const { found } = scan();
     t.diagnostic(scoreboard(found));
     const problems = compare(baseline, found);
     assert.equal(
       problems.length,
       0,
-      `Conventions check (docs/conventions.md). New violations fail; fixed ones must leave the baseline (node apps/browser/src/conventions.test.mjs --write-baseline):\n${problems.join("\n")}`,
+      `Conventions check (.agents/guides/conventions.md). New violations fail; fixed ones must leave the baseline (node apps/browser/src/conventions.test.mjs --write-baseline):\n${problems.join("\n")}`,
     );
   });
 }

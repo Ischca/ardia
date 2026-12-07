@@ -1,11 +1,12 @@
 #!/usr/bin/env node
+import { existsSync, realpathSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-import { launchArdia } from "../../apps/desktop/scripts/acceptance/lib/ardia.mjs";
-import { connectCdp, evaluate } from "../../apps/desktop/scripts/acceptance/lib/cdp.mjs";
-import { until } from "../../apps/desktop/scripts/acceptance/lib/util.mjs";
+import { fileURLToPath } from "node:url";
+import { launchArdia } from "./lib/ardia.mjs";
+import { connectCdp, evaluate } from "./lib/cdp.mjs";
+import { until } from "./lib/util.mjs";
 
 const USAGE = `usage: node scripts/linux/ubo-seed.mjs --chrome FILE --ui DIR --blocker DIR [--timeout-ms N]
 
@@ -18,7 +19,7 @@ seed into an empty profile when the profile's languages select no list the seed
 lacks. Run it on the staged copy package.py makes, never on the vendor copy.
 
   --chrome FILE     the engine's chrome executable
-  --ui DIR          the shell UI bundle (apps/desktop/dist/linux)
+  --ui DIR          the shell UI bundle
   --blocker DIR     the staged uBlock Origin directory to seed
   --timeout-ms N    deadline for uBlock Origin to save its engine (default 240000)`;
 
@@ -178,7 +179,7 @@ function parse(argv) {
   return options;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   let options;
   try {
     options = parse(process.argv.slice(2));

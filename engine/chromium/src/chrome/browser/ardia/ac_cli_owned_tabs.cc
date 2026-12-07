@@ -12,9 +12,16 @@
 #include "base/location.h"
 #include "base/no_destructor.h"
 #include "base/task/sequenced_task_runner.h"
+#include "build/build_config.h"
+#include "chrome/browser/ardia/ac_cli_tab_interceptors.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+
+#if !BUILDFLAG(IS_WIN)
+#include "ardia/core/ac_host_visibility.h"
+#include "chrome/browser/ardia/ac_engine.h"
+#endif
 
 namespace ardia {
 namespace {
@@ -50,6 +57,7 @@ void NoteCliOwnedTarget(const std::string& target_id) {
     return;
   }
   OwnedTabs()[target_id] = std::make_unique<OwnedTab>(target_id, contents);
+  EnsureOwnedTabInterceptors(contents);
 }
 
 void ForgetCliOwnedTarget(const std::string& target_id) {
@@ -69,3 +77,15 @@ bool IsCliOwnedTab(content::WebContents* contents) {
 }
 
 }
+
+#if !BUILDFLAG(IS_WIN)
+AC_ARGS_CALL(ac_cli_owns_tab) {
+  ardia::Reply out = call.TakeReply();
+  std::optional<int> tab = call.args().FindInt("tab");
+  content::WebContents* contents = tab ? ardia::TabWithId(*tab) : nullptr;
+  out.Send(base::DictValue()
+               .Set("owned", ardia::IsCliOwnedTab(contents))
+               .Set("shown",
+                    contents && ardiacore::TabWasInShownSlot(contents)));
+}
+#endif

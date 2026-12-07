@@ -6,7 +6,7 @@ import { shownTone } from "../../lib/pageTone";
 import { snapshotPageTop } from "../../lib/shownSnapshots";
 import { isUnseenReceived } from "../../lib/tabFace";
 import { countRender } from "../../state/app/interactionPerf";
-import { useHeldPageTone } from "../../state/browse/deckHold";
+import { useHeldDeckPicture, useHeldPageTone } from "../../state/browse/deckHold";
 import { display } from "../../state/search/omnibox";
 import { useIncognito } from "../../state/tabs/hooks";
 import type { BrowserTab } from "../../state/tabs/tabModels";
@@ -18,7 +18,7 @@ import { DeckCardMenu, deckCardStyles, ReceivedBadge, sameCard, useCardPlacement
 import { MATERIAL_DECK, materialOnScreen, useDeckScheme } from "./MaterialDeckLayout";
 import { pageWords } from "../../lib/sharedWords";
 
-export const MaterialDeckCard = memo(function MaterialDeckCard({ tab, index, geometry: g, motion, onOpen, onClose, onCloseNow }: DeckCardProps) {
+export const MaterialDeckCard = memo(function MaterialDeckCard({ tab, selected = false, index, geometry: g, motion, onOpen, onClose, onCloseNow }: DeckCardProps) {
   countRender("DeckCard");
   const theme = useTheme();
   const reduceMotion = useReduceMotion();
@@ -36,8 +36,9 @@ export const MaterialDeckCard = memo(function MaterialDeckCard({ tab, index, geo
   const headerStyle = useAnimatedStyle(() => {
     const { pose: p, top } = placed.value;
     const left = p.x - (g.cardWidth * p.scale) / 2;
-    return { zIndex: placed.value.z + 1, opacity: p.header, transform: [{ translateX: left + shownWidth.value - g.cardWidth }, { translateY: top }] };
+    return { opacity: p.header, transform: [{ translateX: left + shownWidth.value - g.cardWidth }, { translateY: top }] };
   });
+  const headerLayer = useAnimatedStyle(() => ({ zIndex: placed.value.z + 1 }));
   const rowStyle = useAnimatedStyle(() => {
     const room = shownWidth.value - materialSize.touchTarget;
     return { opacity: deckHeaderIconReveal(room, tabsLayout.faviconSize), transform: [{ translateX: g.cardWidth - shownWidth.value + MATERIAL_DECK.headerInset }] };
@@ -45,7 +46,8 @@ export const MaterialDeckCard = memo(function MaterialDeckCard({ tab, index, geo
   const titleStyle = useAnimatedStyle(() => ({ opacity: titleReveal(shownWidth.value - materialSize.touchTarget) }));
   const closeStyle = useAnimatedStyle(() => ({ opacity: Math.min(Math.max((shownWidth.value - MATERIAL_DECK.closeShownFrom) / DECK_HEADER.iconFade + 1, 0), 1) }));
   const underBars = usePageUnderBars();
-  const pageTop = (tab.snapshotFileName ? snapshotPageTop(tab.snapshotFileName) : null) ?? (underBars ? 0 : g.safeTop);
+  const picture = useHeldDeckPicture(tab, selected);
+  const pageTop = (picture ? snapshotPageTop(picture) : null) ?? (underBars ? 0 : g.safeTop);
   const faceStyle = useAnimatedStyle(() => ({ transform: [{ translateY: placed.value.expanded ? deckStatusStrip(g, scaleProgress.value, pageTop) : 0 }] }), [g, pageTop]);
   const bar = deckBarBand(g, barHeight(g.safeBottom, "material"), 1);
   const bandStyle = useAnimatedStyle(() => ({ transform: [{ scaleY: placed.value.expanded && !underBars ? deckBarBand(g, 0, scaleProgress.value).grown : 0 }] }), [g, underBars]);
@@ -55,10 +57,10 @@ export const MaterialDeckCard = memo(function MaterialDeckCard({ tab, index, geo
   const cardContents = (
     <>
       <Animated.View testID="deckCardFace" style={[StyleSheet.absoluteFill, faceStyle]}>
-        <TabFace tab={tab} title={title} host={host} tone={tone.top} roles={roles} paintedAs={`deck:${tab.id}`} />
+        <TabFace tab={tab} title={title} host={host} tone={tone.top} roles={roles} paintedAs={`deck:${tab.id}`} picture={picture} />
       </Animated.View>
       <Animated.View testID="deckCardBarBand" pointerEvents="none" style={[deckCardStyles.band, { height: bar.height, backgroundColor: tone.bottom ?? theme.canvas }, bandStyle]} />
-      {isUnseenReceived(tab) ? <ReceivedBadge /> : null}
+      {isUnseenReceived(tab) ? <ReceivedBadge cardCorner={materialShape.large} /> : null}
     </>
   );
   const shadowStyle = useAnimatedStyle(() => ({ elevation: placed.value.growing ? 0 : MATERIAL_DECK.cardElevation }));
@@ -92,7 +94,7 @@ export const MaterialDeckCard = memo(function MaterialDeckCard({ tab, index, geo
         pointerEvents="none"
         style={[deckCardStyles.reach, { width: g.cardWidth, height: g.cardHeight }, reachStyle]}
       />
-      <Animated.View style={[styles.header, { width: g.cardWidth }, headerStyle]} pointerEvents="box-none">
+      <Animated.View style={[styles.header, { width: g.cardWidth }, headerLayer, headerStyle]} pointerEvents="box-none">
         <FadeView testID="deckHeaderFade" trailing={{ length: DECK_HEADER.trailingFade }} pointerEvents="none" style={[styles.titleArea, { right: materialSize.touchTarget }]}>
           <Animated.View style={[styles.headerRow, rowStyle]}>
             <MaterialCardIcon tab={tab} />

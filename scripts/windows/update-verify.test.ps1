@@ -25,7 +25,7 @@ try {
 
   Push-Location $caller
   try {
-    $relativeOut = "ArdiaWebUI\update-verify"
+    $relativeOut = "ArdiaGPUI\update-verify"
     $copied = & (Join-Path $PSScriptRoot "update-verify.ps1") -Cpu x64 -Out $relativeOut -CoreDir $fakeCore
     $expected = Join-Path $caller "$relativeOut\ardia-update-verify.exe"
     $wrong = Join-Path $fakeCore "$relativeOut\ardia-update-verify.exe"

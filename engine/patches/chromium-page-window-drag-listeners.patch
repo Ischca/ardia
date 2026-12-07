@@ -1,0 +1,143 @@
+diff --git a/third_party/blink/renderer/core/exported/web_node.cc b/third_party/blink/renderer/core/exported/web_node.cc
+--- a/third_party/blink/renderer/core/exported/web_node.cc
++++ b/third_party/blink/renderer/core/exported/web_node.cc
+@@ -30,6 +30,8 @@
+
+ #include "third_party/blink/public/web/web_node.h"
+
++#include <cmath>
++
+ #include <ostream>
+
+ #include "base/functional/callback_helpers.h"
+@@ -40,6 +42,7 @@
+ #include "third_party/blink/public/web/web_element.h"
+ #include "third_party/blink/public/web/web_element_collection.h"
+ #include "third_party/blink/renderer/bindings/core/v8/to_v8_traits.h"
++#include "third_party/blink/renderer/bindings/core/v8/js_event_listener.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_node.h"
+ #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
+@@ -54,6 +57,7 @@
+ #include "third_party/blink/renderer/core/dom/node_list.h"
+ #include "third_party/blink/renderer/core/dom/static_node_list.h"
+ #include "third_party/blink/renderer/core/dom/tag_collection.h"
++#include "third_party/blink/renderer/core/dom/tree_scope.h"
+ #include "third_party/blink/renderer/core/editing/editing_utilities.h"
+ #include "third_party/blink/renderer/core/editing/serializers/serialization.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+@@ -61,11 +65,14 @@
+ #include "third_party/blink/renderer/core/html/html_collection.h"
+ #include "third_party/blink/renderer/core/html/html_element.h"
+ #include "third_party/blink/renderer/core/layout/layout_box.h"
++#include "third_party/blink/renderer/core/layout/hit_test_request.h"
++#include "third_party/blink/renderer/core/layout/hit_test_result.h"
+ #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ #include "third_party/blink/renderer/platform/bindings/script_regexp.h"
+ #include "third_party/blink/renderer/platform/heap/persistent.h"
+ #include "third_party/blink/renderer/platform/wtf/wtf.h"
++#include "ui/gfx/geometry/rect_f.h"
+
+ namespace blink {
+
+@@ -103,6 +110,99 @@
+
+ }  // namespace
+
++namespace {
++
++bool HasPageDragListener(EventTarget& target,
++                         int app_script_id,
++                         bool releases_count) {
++  const AtomicString* types[] = {
++      &event_type_names::kClick,       &event_type_names::kDragstart,
++      &event_type_names::kMousedown,   &event_type_names::kMousemove,
++      &event_type_names::kMouseup,     &event_type_names::kPointerdown,
++      &event_type_names::kPointermove, &event_type_names::kPointerrawupdate,
++      &event_type_names::kPointerup,
++  };
++  for (const AtomicString* type : types) {
++    if (!releases_count && (*type == event_type_names::kClick ||
++                            *type == event_type_names::kMouseup ||
++                            *type == event_type_names::kPointerup)) {
++      continue;
++    }
++    auto* listeners = target.GetEventListeners(*type);
++    if (!listeners) {
++      continue;
++    }
++    for (const auto& registration : *listeners) {
++      auto* listener = DynamicTo<JSEventListener>(registration->Callback());
++      if (!listener || app_script_id < 0) {
++        return true;
++      }
++      auto callback = listener->GetListenerObject(target);
++      if (callback.IsEmpty() || !callback->IsFunction()) {
++        return true;
++      }
++      if (callback.As<v8::Function>()->ScriptId() != app_script_id) {
++        return true;
++      }
++    }
++  }
++  return false;
++}
++
++bool IsDocumentRoot(const Element& element) {
++  const Document& document = element.GetDocument();
++  return &element == document.documentElement() || &element == document.body();
++}
++
++bool DelegatesForWholePage(Element& ancestor) {
++  if (IsDocumentRoot(ancestor) ||
++      (!ancestor.GetLayoutObject() &&
++       ancestor.parentElement() == ancestor.GetDocument().body())) {
++    return true;
++  }
++  const float page_width =
++      ancestor.GetDocument().documentElement()->clientWidth();
++  const gfx::RectF box = ancestor.GetBoundingClientRectNoLifecycleUpdate();
++  return page_width > 0 && box.x() < 1 && box.right() > page_width - 1;
++}
++
++}
++
++BLINK_EXPORT bool ArdiaAllowsPageWindowDrag(const WebNode& hit,
++                                            int app_script_id,
++                                            double x,
++                                            double y) {
++  Node* node = hit;
++  if (!node || !node->isConnected() || node->IsInShadowTree() ||
++      !std::isfinite(x) || !std::isfinite(y)) {
++    return false;
++  }
++  Document& document = node->GetDocument();
++  if (HitTestInDocument(&document, x, y).GetScrollbar() ||
++      document.HitTestPoint(x, y,
++                            HitTestRequest::kReadOnly | HitTestRequest::kActive |
++                                HitTestRequest::kIgnorePointerEventsNone) != node) {
++    return false;
++  }
++  for (Node* ancestor = node; ancestor; ancestor = ancestor->parentNode()) {
++    auto* element = DynamicTo<Element>(ancestor);
++    if (!element) {
++      continue;
++    }
++    if (element->GetShadowRoot()) {
++      return false;
++    }
++    const bool root_hit = ancestor == node && IsDocumentRoot(*element);
++    if (!HasPageDragListener(*element, app_script_id, !root_hit)) {
++      continue;
++    }
++    if (ancestor == node || !DelegatesForWholePage(*element)) {
++      return false;
++    }
++  }
++  return true;
++}
++
+ WebNode::WebNode(cppgc::SourceLocation loc) : private_(loc) {}
+
+ WebNode::WebNode(const WebNode& n) {

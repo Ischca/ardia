@@ -54,6 +54,10 @@ class PageChannel : public content::WebContentsObserver,
   void ExecuteInFrame(const std::string& frame_id, const std::string& code);
   void Evaluate(const std::string& code,
                 base::OnceCallback<void(const std::optional<std::string>&)> callback);
+  bool PageWindowDragDocumentCurrent(base::TimeTicks press);
+  void PageWindowDragHit(const std::string& hit_test,
+                         base::TimeTicks press,
+                         base::OnceCallback<void(bool)> reply);
   bool HasFrame(const std::string& frame_id);
   void GrantUserActivation(const std::string& frame_id);
   PictureInPictureRoute EnterPictureInPictureForClick(
@@ -66,6 +70,8 @@ class PageChannel : public content::WebContentsObserver,
   const std::string& page_color() const { return page_color_; }
 
   void Post(const std::string& kind, const std::string& json) override;
+  void NotePageScript(const blink::DocumentToken& document,
+                      int32_t script_id) override;
 
   void DeliverHeld();
 

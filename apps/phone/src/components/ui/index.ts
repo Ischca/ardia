@@ -1,3 +1,12 @@
+import {
+  reachesTarget as reachesTargetBase,
+  slopToReach as slopToReachBase,
+  slotAround as slotAroundBase,
+  slotSide as slotSideBase,
+  type SlotBox,
+  type SlotInsets,
+} from "./hitTarget";
+import { controlSize } from "./tokens";
 export { isDarkColor } from "../../lib/color";
 export { AppIcon } from "./AppIcon";
 export { useWarningInk } from "./warningInk";
@@ -5,7 +14,12 @@ export { PrimaryButton } from "./PrimaryButton";
 export { ActionButton, actionInk, type ActionButtonProps, type ActionInk, type ActionTone, type ActionVariant } from "./ActionButton";
 export { pressedLook, Tappable, usePressStyle, type PressKind, type TappableRole } from "./pressFeedback";
 export { FieldAccessory, ToggleIconButton, type SlotLayout, type ToggleIconRole } from "./FieldControls";
-export { reachesTarget, slopToReach, slotAround, slotSide, type SlotInsets } from "./hitTarget";
+export type { SlotBox, SlotInsets };
+export const slotSide = (visual: number, minimum: number = controlSize.hitTarget) => slotSideBase(visual, minimum);
+export const slotAround = (width: number, height: number = width, minimum: number = controlSize.hitTarget) => slotAroundBase(width, height, minimum);
+export const slopToReach = (width: number, height: number = width, minimum: number = controlSize.hitTarget) => slopToReachBase(width, height, minimum);
+export const reachesTarget = (width: number, height: number, slop: SlotInsets = { top: 0, bottom: 0, left: 0, right: 0 }, minimum: number = controlSize.hitTarget) =>
+  reachesTargetBase(width, height, slop, minimum);
 export { closingGate, ModalOverlay, useModalOverlay, type OverlayTouch } from "./ModalOverlay";
 export { EmptyState, LoadingState, NoResultsState } from "./ListStates";
 export { iconRoles, type IconRole } from "./iconRoles";
@@ -40,10 +54,10 @@ export { SystemGlyph, systemGlyphsAvailable, type SystemGlyphWeight } from "./Sy
 export { placeholderTint, TabFace, tabFill } from "./TabFace";
 export { isSymbolName, type SymbolName } from "./symbolPaths";
 export { DEFAULT_PROFILE_COLOR, PROFILE_PRESETS, ProfileLookContext, rolesFor, spaceAccentFor, useProfileLook, usePageTheme, useTheme, type SpaceAccent, type StartBackdrop, type Theme } from "./theme";
-export { accentGlowCss, actionLayout, barGlyphLayout, controlSize, elevation, emptyStateLayout, faviconLayout, glyphSlot, nativeShadowRadius, overlayInk, press, shadowCss, stroke, type ActionSize, type ElevationLevel, appIconLayout, browseLayout, capsule, concentricRadius, controlRadius, shape, smoothCorners, font, ink, radius, space, dialogLayout, actionSheetLook, menuLayout, menuLook, floatingSheetLayout, pageInk, pageMenuInk, pageMenuLayout, readerInk, readerLayout, settingsLayout, settingsTint, themeEditorInk, themeEditorLayout, PROFILE_COLORS, scanInk, scanLayout, shadowRadius, spacesLayout, expoSpacesLayout, syncInk, tabsInk, voiceInk, voiceLayout, failureLayout, archiveCardLayout, onboardingArt, syncSketch, chromeInk, chromeLayout, floatingBarLayout, floatingPanelLayout, deckChromeInk, deckChromeLayout, startInk, startLayout, tabsLayout, toastLayout, trayShadow, type ColorRoles, type ProfileColor } from "./tokens";
+export { accentGlowCss, actionLayout, appIconPickerLayout, barGlyphLayout, controlSize, elevation, emptyStateLayout, faviconLayout, glyphSlot, nativeShadowRadius, overlayInk, press, shadowCss, stroke, type ActionSize, type ElevationLevel, appIconLayout, browseLayout, capsule, concentricRadius, controlRadius, shape, smoothCorners, font, ink, radius, space, dialogLayout, actionSheetLook, menuLayout, menuLook, floatingSheetLayout, pageInk, pageMenuInk, pageMenuLayout, readerInk, readerLayout, settingsBarInk, settingsLayout, settingsTint, themeEditorInk, themeEditorLayout, PROFILE_COLORS, scanInk, scanLayout, shadowRadius, spacesLayout, expoSpacesLayout, syncInk, tabsInk, voiceInk, voiceLayout, failureLayout, archiveCardLayout, onboardingArt, syncSketch, chromeInk, chromeLayout, floatingBarLayout, floatingPanelLayout, deckChromeInk, deckChromeLayout, startInk, startLayout, tabsLayout, toastLayout, trayShadow, type ColorRoles, type ProfileColor } from "./tokens";
 export { focusForScreenReader, useCoverFocus } from "./coverFocus";
 export { useFocusReturn } from "./focusReturn";
-export { FullSheet, SheetBackground, useSheetFrame } from "./FullSheet";
+export { FullSheet, SheetBackground, SheetHiddenContext, useSheetFrame } from "./FullSheet";
 export { SwipeToDelete } from "./SwipeToDelete";
 export { useIncreasedContrast, useReduceMotion, useReduceTransparency } from "./contrast";
 export { FadingBackdrop } from "./FadingBackdrop";
@@ -51,4 +65,4 @@ export { ChromeSurface, overlayInkFor, overlayPlateFill, CustomLookBackdrop, Dec
 export { appDesign, currentDesign, DesignProvider, designWith, followDesign, materialYouOffered, useDesign, usePageUnderBars } from "./design";
 export { FadeView, fadeIsNative, FrostSource, motionReportsNearEnd, pageObscuresInsets, pageReportsDrawn, PasteButton, pasteButtonIsNative, ScrollActions } from "@ardia/phone-native";
 export { MotionView, type MotionCurve, type MotionTarget } from "@ardia/phone-native";
-export { AppIconPreview, bouncesWhenLong, neverBounces, BrowseForMeSettings, CheckmarkLabel, chromeSurface, ColorSwatch, contentMargins, FilterTextEditor, FullScreenCover, GlassCircleButton, legibleInk, minListRowHeight, modifierList, navigationBarBackButtonHidden, PinnedTiles, pressableStyle, profileLook, settingsChrome, SettingsHeroContent, SettingsIconTile, settingsPage, SettingsRowLabel, SettingsShortcuts, settingsSwitchStyle, settingsUIAvailable, SetupStepRow, spaceBackdrop, spaceColor, spaceMenuSymbol, SpacePageDots, spaceSymbol, SpaceTitle, type ProfilePresetName, type SettingsTintName, type SetupProgress } from "./settingsPieces";
+export { AppIconChoice, AppIconPreview, bouncesWhenLong, neverBounces, BrowseForMeSettings, CheckmarkLabel, chromeSurface, ColorSwatch, contentMargins, FilterTextEditor, FullScreenCover, GlassCircleButton, legibleInk, minListRowHeight, modifierList, navigationBarBackButtonHidden, PinnedTiles, pressableStyle, profileLook, settingsChrome, SettingsHeroContent, SettingsIconTile, settingsPage, SettingsRowLabel, SettingsShortcuts, settingsSwitchStyle, settingsUIAvailable, SetupStepRow, spaceBackdrop, spaceColor, spaceMenuSymbol, SpacePageDots, spaceSymbol, SpaceTitle, type ProfilePresetName, type SettingsTintName, type SetupProgress } from "./settingsPieces";

@@ -6,7 +6,6 @@ import UIKit
 @MainActor
 final class BrowseForMeHost {
   static let shared = BrowseForMeHost()
-  static let writerKey = "ArdiaResearchWriter"
 
   let chatGPT = ChatGPTAccount()
   var sink: EventSink?
@@ -29,8 +28,7 @@ final class BrowseForMeHost {
       current.cancel()
     }
     presented?.dismiss(animated: false)
-    let forcesExcerpts = PhoneTestBuild.isOn && UserDefaults.standard.string(forKey: Self.writerKey) == "excerpts"
-    let made = ResearchSession(query: trimmed, forcesExcerpts: forcesExcerpts, chatGPT: chatGPT, blocker: PhonePages.shared.engine.blocker)
+    let made = ResearchSession(query: trimmed, chatGPT: chatGPT, blocker: PhonePages.shared.engine.blocker)
     made.onSettled = { [weak self] settled in self?.report(settled) }
     session = made
     made.start()
@@ -77,15 +75,19 @@ final class BrowseForMeHost {
 
   private func report(_ settled: ResearchSession) {
     guard settled === session else { return }
-    send(["name": "settled", "outcome": Self.outcome(of: settled), "chatGPTFellBack": settled.chatGPTFellBack])
+    send(["name": "settled", "outcome": Self.outcome(of: settled), "chatGPTFellBack": settled.chatGPTFellBack, "refusedPrivateAddress": settled.refusedPrivateAddress])
   }
 
   static func outcome(of session: ResearchSession) -> String {
-    if case .failed = session.phase { return "failed" }
+    if session.stoppedEarly { return "stopped" }
+    switch session.phase {
+    case .needsChatGPT: return "needs_chatgpt"
+    case .failed: return "failed"
+    default: break
+    }
     switch session.writer {
     case .chatGPT: return "chatgpt"
     case .onDevice: return "on_device"
-    case .excerpts: return "excerpts"
     case nil: return "failed"
     }
   }

@@ -16,6 +16,7 @@ ROOTS = ('engine', 'apps/browser/assets/offline-game', 'apps/browser/assets/offl
 TOOLING_PREFIXES = ('engine/engine-key.', 'engine/patches/build/tests/')
 TOOLING_PATHSPECS = (':(exclude,glob)engine/engine-key.*', ':(exclude)engine/patches/build/tests')
 SERIES = 'engine/patches/series'
+TEST_PATHS = 'engine/engine-key.test-paths'
 PATCH_DIR = 'engine/patches'
 COPIES = 'copies.tsv'
 UNITS = ('.c', '.cc', '.cpp', '.m', '.mm')
@@ -23,8 +24,6 @@ PLATFORMS = {'mac': 'mac', 'macos': 'mac', 'linux': 'linux', 'win': 'win', 'wind
 ENGINES = frozenset(('mac', 'linux', 'win'))
 NO_ENGINE = frozenset()
 OTHERS = {'mac': ('linux', 'win'), 'linux': ('mac', 'win')}
-PARSER_SELECTORS = ('all', 'mac', 'linux')
-LEAVES_OUT = {'mac': 'linux', 'linux': 'mac', 'win': 'mac'}
 GN_PLATFORMS = {'is_mac': 'mac', 'is_linux': 'linux', 'is_win': 'win'}
 GN_TOKEN = r'\s*(\|\||&&|==|!=|<=|>=|[!()<>,\[\]]|"(?:[^"\\]|\\.)*"|[A-Za-z_][A-Za-z0-9_.]*|-?[0-9]+)'
 GN_COMPARISONS = ('==', '!=', '<', '>', '<=', '>=')
@@ -54,6 +53,28 @@ def under(path, prefix):
 
 def in_roots(path):
     return any(under(path, root) for root in ROOTS)
+
+
+def glob_matches(pattern, path):
+    parts, names = pattern.split('/'), path.split('/')
+    if parts[-1] == '**':
+        return len(names) > len(parts) - 1 and all(fnmatch.fnmatchcase(name, part) for part, name in zip(parts[:-1], names))
+    return len(parts) == len(names) and all(fnmatch.fnmatchcase(name, part) for part, name in zip(parts, names))
+
+
+def test_paths(tree):
+    text = tree.read(TEST_PATHS)
+    if text is None:
+        return ()
+    patterns = tuple(line.strip() for line in text.decode('utf-8', 'replace').splitlines() if line.strip())
+    bad = [pattern for pattern in patterns if not safe_relative(pattern) or '**' in pattern.split('/')[:-1]]
+    if bad:
+        raise Problem(f'{TEST_PATHS}: {", ".join(bad)} is not a relative path pattern with ** only at its end')
+    return patterns
+
+
+def test_only(patterns, path):
+    return any(glob_matches(pattern, path) for pattern in patterns)
 
 
 def git(*args, check=True):
@@ -129,23 +150,11 @@ def selector_engines(selector):
     return frozenset(names) if len(set(names)) == len(names) and set(names) <= ENGINES else None
 
 
-def series_for(text, platform):
-    lines = text.split(b'\n')
-    for number, raw in enumerate(lines):
-        fields = raw.split(b'#', 1)[0].split()
-        if len(fields) != 3 or fields[2].decode('utf-8', 'surrogateescape') in PARSER_SELECTORS:
-            continue
-        engines = selector_engines(fields[2].decode('utf-8', 'surrogateescape'))
-        if engines is not None:
-            lines[number] = b' '.join((*fields[:2], b'all' if platform in engines else LEAVES_OUT[platform].encode()))
-    return b'\n'.join(lines)
-
-
 def read_series(tree, text, platform, module):
     with tempfile.TemporaryDirectory(prefix='engine-key-') as scratch:
         patches = pathlib.Path(scratch, PATCH_DIR)
         patches.mkdir(parents=True)
-        (patches / 'series').write_bytes(series_for(text, platform))
+        (patches / 'series').write_bytes(text)
         for path in tree.files():
             if path.startswith(PATCH_DIR + '/') and path.endswith('.patch') and '/' not in path[len(PATCH_DIR) + 1:]:
                 (patches / path[len(PATCH_DIR) + 1:]).write_bytes(b'')
@@ -411,8 +420,11 @@ class Plan:
             raise Problem(f'a layer copies {", ".join(sorted(set(missing)))}, which is not there')
         self.foreign_units = foreign_units(tree, platform)
         self.lent = set(self.borrowed)
+        self.test_paths = test_paths(tree)
 
     def counts(self, path):
+        if test_only(self.test_paths, path):
+            return False
         if path in self.lent:
             return True
         if not in_roots(path) or path.startswith(TOOLING_PREFIXES) or path == SERIES:
@@ -464,11 +476,16 @@ def normalized_declarations(raw, origin):
     return data
 
 
-def chromium_names(text, origin, tags, takes=()):
+def chromium_names(text, origin, tags, takes=(), strict=False):
     names = []
     for number, raw in enumerate((text or '').split('\n'), 1):
         fields = raw.split('#', 1)[0].split()
-        if not fields or fields[0] not in ('chromium', 'layer'):
+        if not fields:
+            continue
+        if fields[0] not in ('chromium', 'layer'):
+            if strict:
+                raise Problem(f'{origin}:{number}: expected a `chromium` or `layer` line; a platform set in '
+                              f'{SERIES} selects what Windows applies: {raw.strip()}')
             continue
         if len(fields) not in (2, 3):
             raise Problem(f'{origin}:{number}: expected `{fields[0]} <name> [all|<platform>[,<platform>…]]`, platforms '
@@ -532,6 +549,7 @@ class WinPlan:
             raise Problem(f'{rev} has no {WIN_ROOT}')
         data, origin, first = win_declarations(tree, rev)
         self.trees = tuple(data['trees'])
+        self.test_paths = test_paths(tree)
         self.series = (data['series'], data['series_win'])
         tree.load(sorted({*data['trees'], *data['files'], *data['resource_lists'], *self.series, data['win_patches']}))
         modes = tree.entries if isinstance(tree.entries, dict) else {}
@@ -544,11 +562,13 @@ class WinPlan:
         if stray:
             raise Problem(f'{origin}: excluded must name paths inside a declared tree, not {", ".join(stray)}')
         series_win = text_of(tree, data['series_win'])
-        skips = skip_names(series_win)
-        takes = take_names(series_win)
-        shared = [name for name in chromium_names(text_of(tree, data['series']), f'{rev}:{data["series"]}', data['series_tags'], takes)
+        legacy = 'mac' in data['series_tags']
+        skips = skip_names(series_win) if legacy else set()
+        takes = take_names(series_win) if legacy else set()
+        shared = [name for name in chromium_names(text_of(tree, data['series']), f'{rev}:{data["series"]}', data['series_tags'], takes,
+                                                  strict=not legacy)
                   if name not in skips]
-        own = chromium_names(series_win, f'{rev}:{data["series_win"]}', data['series_tags'])
+        own = chromium_names(series_win, f'{rev}:{data["series_win"]}', data['series_tags'], strict=not legacy)
         self.patches = [f'{posixpath.dirname(data["series"])}/{name}' for name in shared] + [f'{data["win_patches"]}/{name}' for name in own]
         resources = []
         for listing in data['resource_lists']:
@@ -582,11 +602,14 @@ class WinPlan:
             return False
         if path in self.listed:
             return True
+        if test_only(self.test_paths, path):
+            return False
         return any(under(path, tree) for tree in self.trees) and not any(under(path, out) for out in self.excluded)
 
     def pathspecs(self):
         specs = list(self.trees) + list(self.series)
         specs += sorted(path for path in self.listed if not any(under(path, tree) for tree in self.trees))
+        specs += [f':(exclude,glob){pattern}' for pattern in self.test_paths]
         return specs + [f':(exclude){path}' for path in self.excluded]
 
 
@@ -629,6 +652,7 @@ def paths(platform):
     for layer in sorted(plan.skipped_layers):
         specs += [f':(exclude){path}' for path in layer_excludes(tree, layer, plan.lent)]
     specs += [f':(exclude){path}' for path in sorted(plan.foreign_units - plan.lent)]
+    specs += [f':(exclude,glob){pattern}' for pattern in plan.test_paths]
     return specs
 
 

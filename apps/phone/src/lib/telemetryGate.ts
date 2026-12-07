@@ -3,6 +3,7 @@ import {
   buildRecord,
   counted,
   parseDaily,
+  passwordsUsageProps,
   recordProblems,
   resourceFor,
   rollOver,
@@ -10,6 +11,7 @@ import {
   utcDay,
   type Counted,
   type DailyCounts,
+  type DailyFacts,
   type DeviceFacts,
   type EventProps,
   type PhoneEvent,
@@ -34,6 +36,7 @@ export type GateDeps = {
   canPost: () => boolean;
   newId: () => string;
   device: () => DeviceFacts;
+  dailyFacts?: () => DailyFacts;
   now: () => number;
   setTimer: (run: () => void, ms: number) => unknown;
   clearTimer: (timer: unknown) => void;
@@ -83,7 +86,7 @@ export function createGate(deps: GateDeps) {
   }
 
   function emitDue(due: DailyCounts | null) {
-    if (due) capture("usage_counts", usageProps(due));
+    if (due) capture("usage_counts", { ...usageProps(due, deps.device().platform), ...passwordsUsageProps(due), ...deps.dailyFacts?.() });
   }
 
   function count(field: Counted) {
@@ -97,6 +100,13 @@ export function createGate(deps: GateDeps) {
     const opened = isSharing() ? generation : null;
     return (field) => {
       if (opened !== null && opened === generation) count(field);
+    };
+  }
+
+  function capturingWindow(): <E extends PhoneEvent>(event: E, props: EventProps<E>) => void {
+    const opened = isSharing() ? generation : null;
+    return (event, props) => {
+      if (opened !== null && opened === generation) capture(event, props);
     };
   }
 
@@ -171,7 +181,7 @@ export function createGate(deps: GateDeps) {
 
   const pending = () => queue.length;
 
-  return { load, isSharing, decided, capture, count, countingWindow, rollDaily, setSharing, flushNow, pending };
+  return { load, isSharing, decided, capture, capturingWindow, count, countingWindow, rollDaily, setSharing, flushNow, pending };
 }
 
 export type TelemetryGate = ReturnType<typeof createGate>;
