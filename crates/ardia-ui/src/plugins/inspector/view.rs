@@ -236,6 +236,7 @@ fn slot_row(
         .flex_row()
         .items_center()
         .gap(px(8.0))
+        .mx(px(-4.0))
         .px(px(4.0))
         .rounded(px(4.0))
         .when_hovered(hovered, p.divider)

@@ -130,7 +130,7 @@ fn slot_row(info: &ContributionInfo) -> SlotRow {
     }
 }
 
-fn panel_row(panel: &PanelInfo) -> SlotRow {
+fn panel_row(panel: &PanelInfo, latched: bool) -> SlotRow {
     SlotRow {
         contribution: panel.id,
         place: SharedString::from(format!(
@@ -141,7 +141,7 @@ fn panel_row(panel: &PanelInfo) -> SlotRow {
         mode: "dock",
         priority: 0,
         muted: panel.silenced,
-        shadowed: false,
+        shadowed: latched && !panel.silenced,
     }
 }
 
@@ -164,7 +164,7 @@ pub fn assemble(
                 panels
                     .iter()
                     .filter(|panel| panel.owner.as_ref() == report.owner)
-                    .map(panel_row),
+                    .map(|panel| panel_row(panel, latched)),
             );
             slots.sort_by(|a, b| {
                 a.place
@@ -339,9 +339,31 @@ mod tests {
             "a muted row is not also shadowed"
         );
         assert_eq!(a.slots[1].mode, "dock");
+        assert!(!a.slots[1].shadowed);
         assert_eq!(a.slots[2].mode, "replace");
         assert_eq!(snapshot.plugin("b").unwrap().slots.len(), 1);
         assert_eq!(snapshot.slot_count(), 4, "foreign owners are left out");
+
+        let safe = assemble(
+            AppReport {
+                safe_mode: Some("Safe Mode".into()),
+                plugins: vec![report("a", false)],
+            },
+            &contributions,
+            &panels,
+            true,
+        );
+        let dock = safe
+            .plugin("a")
+            .unwrap()
+            .slots
+            .iter()
+            .find(|row| row.mode == "dock")
+            .unwrap();
+        assert!(
+            dock.shadowed,
+            "dock rows are shadowed while Safe Mode is latched"
+        );
     }
 
     #[test]
