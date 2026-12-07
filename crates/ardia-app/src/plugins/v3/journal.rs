@@ -261,20 +261,29 @@ impl Journal {
             .find(|known| known.same_slot(slot))
             .cloned()
         {
-            if !existing.landed
-                && existing
-                    .expected_id
-                    .as_deref()
-                    .is_none_or(|expected| expected == id)
+            if existing
+                .expected_id
+                .as_deref()
+                .is_none_or(|expected| expected == id)
             {
-                let confirmed = Pending {
-                    expected_id: existing.expected_id.clone().or_else(|| Some(id.to_owned())),
-                    landed: true,
-                    ..existing.clone()
-                };
-                return self.swap_pending(&existing, confirmed);
+                if !existing.landed {
+                    let confirmed = Pending {
+                        expected_id: existing.expected_id.clone().or_else(|| Some(id.to_owned())),
+                        landed: true,
+                        ..existing.clone()
+                    };
+                    return self.swap_pending(&existing, confirmed);
+                }
+                return Ok(());
             }
-            return Ok(());
+            let cleanup = Pending {
+                expected_id: Some(id.to_owned()),
+                discard: true,
+                landed: true,
+                since_ms: now_ms,
+                ..slot.clone()
+            };
+            return self.begin(cleanup);
         }
         if slot.crx {
             let confirmed = Pending {

@@ -499,3 +499,44 @@ fn an_older_timed_out_reply_cannot_erase_a_newer_retry_record() {
     assert!(pending[0].landed);
     assert_eq!(pending[0].expected_id.as_deref(), Some(id.as_str()));
 }
+
+#[test]
+fn an_older_crx_that_lands_after_a_new_package_queues_discard_without_replacing_the_new_request() {
+    let mut journal = super::journal::Journal::in_memory();
+    let old_id = "a".repeat(32);
+    let new_id = "b".repeat(32);
+    let now = super::extensions_round::now_ms();
+    let older = super::journal::Pending {
+        plugin: "p".into(),
+        name: "tool".into(),
+        profile: "Default".into(),
+        expected_id: Some(old_id.clone()),
+        path: "/tmp/tool.crx".into(),
+        crx: true,
+        discard: false,
+        landed: false,
+        since_ms: now,
+    };
+    journal.begin(older.clone()).unwrap();
+    let older_tag = journal.slot_tag(&older);
+    let newer = super::journal::Pending {
+        expected_id: Some(new_id.clone()),
+        ..older.clone()
+    };
+    journal.begin(newer).unwrap();
+    let newer_tag = journal.slot_tag(&older);
+    journal.land_late(&older, older_tag, &old_id, now).unwrap();
+    assert_eq!(journal.slot_tag(&older), newer_tag);
+    let pending = journal.pending();
+    assert_eq!(pending.len(), 2);
+    assert!(
+        pending
+            .iter()
+            .any(|p| !p.discard && !p.landed && p.expected_id.as_deref() == Some(new_id.as_str()))
+    );
+    assert!(
+        pending
+            .iter()
+            .any(|p| p.discard && p.landed && p.expected_id.as_deref() == Some(old_id.as_str()))
+    );
+}
