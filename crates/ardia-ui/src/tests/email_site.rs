@@ -79,7 +79,8 @@ fn the_second_row_and_verbatim_search_look_up_the_email(cx: &mut TestAppContext)
 
     let other = browser.new_tab(cx, "https://example.org/");
     paste_into_the_bar(&browser, cx, EMAIL);
-    browser.keys(cx, "shift-cmd-enter");
+    cx.simulate_keystrokes(browser.handle.into(), "shift-cmd-enter");
+    cx.run_until_parked();
     let verbatim = navigated_to(&browser, &other);
     assert!(
         verbatim

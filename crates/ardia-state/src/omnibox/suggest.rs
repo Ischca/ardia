@@ -1882,6 +1882,47 @@ mod tests {
     }
 
     #[test]
+    fn an_idn_email_finds_its_punycode_tab_and_history() {
+        let visited = vec![PageRow {
+            url: "https://xn--mnchen-3ya.de/",
+            title: "München",
+            favicon: Some("https://xn--mnchen-3ya.de/favicon.ico"),
+            visits: 2,
+            last_visit: NOW - 1000,
+        }];
+        let result = email_rows("haroon@münchen.de", visited, &[], true, true);
+        assert!(
+            matches!(&result.items[0], Suggestion::Page { url, title, visited: true, tab_id: None, .. }
+                if url == "https://xn--mnchen-3ya.de/" && title == "München"),
+            "{:?}",
+            result.items
+        );
+        assert!(searches_for(&result.items[1], "haroon@münchen.de"));
+
+        let tab = TabId::new("tab-munchen");
+        let tabs = [OpenTabRow {
+            id: &tab,
+            url: "https://xn--mnchen-3ya.de/",
+            title: "München",
+            custom_title: None,
+            favicon: None,
+        }];
+        let switched = email_rows("haroon@MÜNCHEN.de", history(), &tabs, true, true);
+        assert!(
+            matches!(&switched.items[0], Suggestion::Page { tab_id: Some(id), .. } if id == &tab),
+            "{:?}",
+            switched.items
+        );
+        assert_eq!(
+            switched.via_of(&switched.items[0]),
+            Some(SuggestionVia::OpenTab)
+        );
+
+        let fullwidth = email_rows("haroon@ｇｍａｉｌ.com", history(), &[], true, true);
+        assert!(searches_for(&fullwidth.items[0], "haroon@ｇｍａｉｌ.com"));
+    }
+
+    #[test]
     fn webmail_and_malformed_emails_lead_with_search() {
         for text in [
             "haroon@gmail.com",
