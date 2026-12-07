@@ -193,7 +193,7 @@ mod mac {
     struct Item {
         uuid: String,
         download: Option<Retained<AnyObject>>,
-        progress: Option<Retained<AnyObject>>,
+        progress: Option<ProgressWatch>,
         web: Option<Weak<WKWebView>>,
         url: String,
         referrer: Option<String>,
@@ -232,6 +232,40 @@ mod mac {
             })
         }
     }
+
+    struct ProgressWatch {
+        progress: Retained<AnyObject>,
+        observer: Retained<DownloadDelegate>,
+    }
+
+    impl ProgressWatch {
+        fn start(progress: Retained<AnyObject>, observer: Retained<DownloadDelegate>) -> Self {
+            unsafe {
+                let _: () = msg_send![
+                    &*progress,
+                    addObserver: &*observer,
+                    forKeyPath: &*NSString::from_str(PROGRESS_KEY_PATH),
+                    options: 1usize,
+                    context: std::ptr::null_mut::<c_void>()
+                ];
+            }
+            Self { progress, observer }
+        }
+    }
+
+    impl Drop for ProgressWatch {
+        fn drop(&mut self) {
+            unsafe {
+                let _: () = msg_send![
+                    &*self.progress,
+                    removeObserver: &*self.observer,
+                    forKeyPath: &*NSString::from_str(PROGRESS_KEY_PATH)
+                ];
+            }
+        }
+    }
+
+    const PROGRESS_KEY_PATH: &str = "completedUnitCount";
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct FileIdentity {
@@ -394,7 +428,7 @@ mod mac {
                 _change: Option<&AnyObject>,
                 _context: *mut c_void,
             ) {
-                if TICK_QUEUED.with(|q| q.replace(true)) {
+                if TICK_QUEUED.try_with(|q| q.replace(true)).unwrap_or(true) {
                     return;
                 }
                 unsafe {
@@ -487,37 +521,16 @@ mod mac {
             let _: () = msg_send![download, setDelegate: &*delegate];
         }
         let progress: Option<Retained<AnyObject>> = unsafe { msg_send![download, progress] };
-        if let Some(progress) = &progress {
-            unsafe {
-                let _: () = msg_send![
-                    &**progress,
-                    addObserver: &*delegate,
-                    forKeyPath: &*NSString::from_str("completedUnitCount"),
-                    options: 1usize,
-                    context: std::ptr::null_mut::<c_void>()
-                ];
-            }
-        }
+        let watch = progress.map(|progress| ProgressWatch::start(progress, delegate));
         with_item(key, |item| {
             item.download = Some(download.retain());
-            item.progress = progress;
+            item.progress = watch;
         });
     }
 
     fn detach(key: &str) {
-        let Some(delegate) = delegate() else {
-            return;
-        };
         with_item(key, |item| {
-            if let Some(progress) = item.progress.take() {
-                unsafe {
-                    let _: () = msg_send![
-                        &*progress,
-                        removeObserver: &*delegate,
-                        forKeyPath: &*NSString::from_str("completedUnitCount")
-                    ];
-                }
-            }
+            item.progress = None;
             item.download = None;
         });
     }
@@ -573,7 +586,7 @@ mod mac {
                 if item.phase != Phase::Running {
                     return false;
                 }
-                let Some(progress) = &item.progress else {
+                let Some(ProgressWatch { progress, .. }) = &item.progress else {
                     return false;
                 };
                 let done: i64 = unsafe { msg_send![&**progress, completedUnitCount] };
