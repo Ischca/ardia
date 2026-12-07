@@ -597,9 +597,6 @@ impl WindowsWindow {
         let this = context.inner.take().transpose()?;
         let hwnd = creation_result?;
         let this = this.unwrap();
-        if let Some(icon) = params.icon.as_deref() {
-            this.state.window_icon.show(hwnd, Some(icon));
-        }
 
         register_drag_drop(&this)?;
         set_non_rude_hwnd(hwnd, true);
@@ -619,6 +616,9 @@ impl WindowsWindow {
                 placement,
                 state: WindowOpenState::Windowed,
             }));
+        }
+        if params.icon.is_some() {
+            this.state.window_icon.show(hwnd, params.icon);
         }
 
         Ok(Self(this))
@@ -1002,7 +1002,7 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn set_icon(&mut self, icon: Option<Arc<image::RgbaImage>>) -> bool {
-        self.state.window_icon.show(self.0.hwnd, icon.as_deref())
+        self.state.window_icon.show(self.0.hwnd, icon)
     }
 
     fn set_title(&mut self, title: &str) {

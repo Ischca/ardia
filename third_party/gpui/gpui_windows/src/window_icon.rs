@@ -1,4 +1,5 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 
 use image::{RgbaImage, imageops::FilterType};
 use windows::Win32::{
@@ -16,23 +17,40 @@ const FALLBACK_SMALL_ICON_SIDE: u32 = 16;
 
 #[derive(Default)]
 pub(crate) struct WindowIcon {
+    source: RefCell<Option<Arc<RgbaImage>>>,
     big: Cell<Option<HICON>>,
     small: Cell<Option<HICON>>,
 }
 
 impl WindowIcon {
-    pub(crate) fn show(&self, hwnd: HWND, image: Option<&RgbaImage>) -> bool {
-        let (big, small) = match image {
-            Some(image) => match icons_for(hwnd, image) {
-                Some((big, small)) => (Some(big), Some(small)),
-                None => return false,
-            },
+    pub(crate) fn show(&self, hwnd: HWND, image: Option<Arc<RgbaImage>>) -> bool {
+        let (big, small) = match image.as_deref() {
+            Some(image) => {
+                let dpi = unsafe { GetDpiForWindow(hwnd) };
+                match icons_for(image, dpi) {
+                    Some((big, small)) => (Some(big), Some(small)),
+                    None => return false,
+                }
+            }
             None => (None, None),
         };
         send(hwnd, ICON_BIG, big);
         send(hwnd, ICON_SMALL, small);
         destroy(self.big.replace(big));
         destroy(self.small.replace(small));
+        self.source.replace(image);
+        true
+    }
+
+    pub(crate) fn rescale(&self, hwnd: HWND, dpi: u32) -> bool {
+        let Some(source) = self.source.borrow().clone() else {
+            return false;
+        };
+        let Some(small) = small_icon_for(&source, dpi) else {
+            return false;
+        };
+        send(hwnd, ICON_SMALL, Some(small));
+        destroy(self.small.replace(Some(small)));
         true
     }
 }
@@ -44,20 +62,9 @@ impl Drop for WindowIcon {
     }
 }
 
-fn icons_for(hwnd: HWND, image: &RgbaImage) -> Option<(HICON, HICON)> {
+fn icons_for(image: &RgbaImage, dpi: u32) -> Option<(HICON, HICON)> {
     let big = create_icon(image)?;
-    let side = small_icon_side(hwnd);
-    let small = if image.width() == side && image.height() == side {
-        create_icon(image)
-    } else {
-        create_icon(&image::imageops::resize(
-            image,
-            side,
-            side,
-            FilterType::Triangle,
-        ))
-    };
-    match small {
+    match small_icon_for(image, dpi) {
         Some(small) => Some((big, small)),
         None => {
             destroy(Some(big));
@@ -66,12 +73,43 @@ fn icons_for(hwnd: HWND, image: &RgbaImage) -> Option<(HICON, HICON)> {
     }
 }
 
-fn small_icon_side(hwnd: HWND) -> u32 {
-    let side = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(hwnd)) };
+fn small_icon_for(image: &RgbaImage, dpi: u32) -> Option<HICON> {
+    let side = small_icon_side(dpi);
+    if image.width() == side && image.height() == side {
+        create_icon(image)
+    } else {
+        create_icon(&resized(image, side))
+    }
+}
+
+fn small_icon_side(dpi: u32) -> u32 {
+    let side = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, dpi) };
     u32::try_from(side)
         .ok()
         .filter(|side| *side > 0)
         .unwrap_or(FALLBACK_SMALL_ICON_SIDE)
+}
+
+pub(crate) fn resized(image: &RgbaImage, side: u32) -> RgbaImage {
+    let mut premultiplied = image.clone();
+    for pixel in premultiplied.pixels_mut() {
+        let alpha = u32::from(pixel[3]);
+        for channel in &mut pixel.0[..3] {
+            *channel = ((u32::from(*channel) * alpha + 127) / 255) as u8;
+        }
+    }
+    let mut scaled = image::imageops::resize(&premultiplied, side, side, FilterType::Triangle);
+    for pixel in scaled.pixels_mut() {
+        let alpha = u32::from(pixel[3]);
+        if alpha == 0 {
+            pixel.0 = [0; 4];
+            continue;
+        }
+        for channel in &mut pixel.0[..3] {
+            *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+        }
+    }
+    scaled
 }
 
 pub(crate) fn icon_bits(image: &RgbaImage) -> (Vec<u8>, Vec<u8>) {
@@ -123,19 +161,57 @@ fn destroy(icon: Option<HICON>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETICON,
+    use std::sync::OnceLock;
+    use windows::Win32::{
+        Foundation::LRESULT,
+        Graphics::Gdi::{
+            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
+            ReleaseDC,
+        },
+        UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, GCLP_HICON, GetClassLongPtrW,
+            GetIconInfo, ICONINFO, RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETICON,
+            WNDCLASSW,
+        },
     };
     use windows::core::w;
+
+    const FIXTURE_CLASS: windows::core::PCWSTR = w!("gpui_window_icon_fixture");
+
+    unsafe extern "system" fn fixture_proc(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+    }
+
+    fn class_icon() -> isize {
+        static CLASS_ICON: OnceLock<isize> = OnceLock::new();
+        *CLASS_ICON.get_or_init(|| {
+            let icon =
+                create_icon(&RgbaImage::from_pixel(32, 32, image::Rgba([1, 2, 3, 255]))).unwrap();
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(fixture_proc),
+                hIcon: icon,
+                lpszClassName: FIXTURE_CLASS,
+                ..Default::default()
+            };
+            assert_ne!(unsafe { RegisterClassW(&class) }, 0);
+            icon.0 as isize
+        })
+    }
 
     struct TestHwnd(HWND);
 
     impl TestHwnd {
         fn new() -> Self {
+            class_icon();
             let hwnd = unsafe {
                 CreateWindowExW(
                     WINDOW_EX_STYLE(0),
-                    w!("STATIC"),
+                    FIXTURE_CLASS,
                     w!("gpui_window_icon_test"),
                     WINDOW_STYLE(0),
                     0,
@@ -163,6 +239,10 @@ mod tests {
             }
             .0
         }
+
+        fn class_icon(&self) -> isize {
+            unsafe { GetClassLongPtrW(self.0, GCLP_HICON) as isize }
+        }
     }
 
     impl Drop for TestHwnd {
@@ -173,6 +253,55 @@ mod tests {
         }
     }
 
+    fn icon_is_alive(icon: isize) -> bool {
+        let mut info = ICONINFO::default();
+        let alive = unsafe { GetIconInfo(HICON(icon as _), &mut info) }.is_ok();
+        if alive {
+            unsafe {
+                let _ = DeleteObject(info.hbmColor.into());
+                let _ = DeleteObject(info.hbmMask.into());
+            }
+        }
+        alive
+    }
+
+    fn icon_pixels(icon: isize, side: u32) -> Vec<[u8; 4]> {
+        let mut info = ICONINFO::default();
+        unsafe { GetIconInfo(HICON(icon as _), &mut info) }.unwrap();
+        let mut header = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: side as i32,
+                biHeight: -(side as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = vec![0u8; (side * side * 4) as usize];
+        let screen = unsafe { GetDC(None) };
+        let lines = unsafe {
+            GetDIBits(
+                screen,
+                info.hbmColor,
+                0,
+                side,
+                Some(bits.as_mut_ptr().cast()),
+                &mut header,
+                DIB_RGB_COLORS,
+            )
+        };
+        unsafe {
+            ReleaseDC(None, screen);
+            let _ = DeleteObject(info.hbmColor.into());
+            let _ = DeleteObject(info.hbmMask.into());
+        }
+        assert_eq!(lines, side as i32);
+        bits.as_chunks::<4>().0.to_vec()
+    }
+
     fn artwork(side: u32) -> RgbaImage {
         RgbaImage::from_fn(side, side, |x, y| {
             if x == 0 && y == 0 {
@@ -180,6 +309,15 @@ mod tests {
             } else {
                 image::Rgba([10, 20, 30, 255])
             }
+        })
+    }
+
+    fn corners(side: u32) -> RgbaImage {
+        RgbaImage::from_fn(side, side, |x, y| match (x, y) {
+            (0, 0) => image::Rgba([255, 0, 0, 255]),
+            (x, 0) if x == side - 1 => image::Rgba([0, 255, 0, 128]),
+            (0, y) if y == side - 1 => image::Rgba([0, 0, 255, 255]),
+            _ => image::Rgba([0, 0, 0, 0]),
         })
     }
 
@@ -195,29 +333,83 @@ mod tests {
     }
 
     #[test]
-    fn a_picked_icon_reaches_the_window_and_clearing_it_restores_the_class_icon() {
+    fn shrinking_keeps_the_colour_of_edges_that_fade_into_transparency() {
+        let half_red = RgbaImage::from_fn(8, 8, |x, _| {
+            if x < 4 {
+                image::Rgba([255, 0, 0, 255])
+            } else {
+                image::Rgba([0, 0, 0, 0])
+            }
+        });
+        let small = resized(&half_red, 3);
+        assert!(
+            small.pixels().any(|pixel| pixel[3] > 0 && pixel[3] < 255),
+            "the shrunk edge blends"
+        );
+        for pixel in small.pixels() {
+            match pixel[3] {
+                0 => assert_eq!(pixel.0, [0, 0, 0, 0]),
+                _ => assert_eq!((pixel[0] >= 250, pixel[1], pixel[2]), (true, 0, 0)),
+            }
+        }
+    }
+
+    #[test]
+    fn the_icon_reaches_the_window_top_down_in_bgra_with_its_alpha() {
         let window = TestHwnd::new();
         let icon = WindowIcon::default();
-        assert!(icon.show(window.0, Some(&artwork(128))));
+        assert!(icon.show(window.0, Some(Arc::new(corners(32)))));
+        let pixels = icon_pixels(window.icon(ICON_BIG), 32);
+        assert_eq!(pixels[0], [0, 0, 255, 255]);
+        assert_eq!(pixels[31], [0, 255, 0, 128]);
+        assert_eq!(pixels[31 * 32], [255, 0, 0, 255]);
+        assert_eq!(pixels[31 * 32 + 31], [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_picked_icon_reaches_the_window_and_clearing_it_keeps_the_class_icon() {
+        let window = TestHwnd::new();
+        let class = window.class_icon();
+        assert_eq!(class, class_icon());
+        let icon = WindowIcon::default();
+        assert!(icon.show(window.0, Some(Arc::new(artwork(128)))));
         assert_ne!(window.icon(ICON_BIG), 0);
         assert_ne!(window.icon(ICON_SMALL), 0);
 
-        assert!(icon.show(window.0, Some(&artwork(64))));
+        assert!(icon.show(window.0, Some(Arc::new(artwork(64)))));
         assert_ne!(window.icon(ICON_BIG), 0);
         assert_ne!(window.icon(ICON_SMALL), 0);
 
         assert!(icon.show(window.0, None));
         assert_eq!(window.icon(ICON_BIG), 0);
         assert_eq!(window.icon(ICON_SMALL), 0);
+        assert_eq!(window.class_icon(), class);
+        assert!(icon_is_alive(class));
+        assert!(!icon.rescale(window.0, 192));
+    }
+
+    #[test]
+    fn a_dpi_change_rebuilds_only_the_small_icon_at_the_new_size() {
+        let window = TestHwnd::new();
+        let icon = WindowIcon::default();
+        assert!(icon.show(window.0, Some(Arc::new(artwork(128)))));
+        let big = window.icon(ICON_BIG);
+        assert!(icon.rescale(window.0, 192));
+        let side = small_icon_side(192);
+        assert!(side > small_icon_side(96));
+        let small = window.icon(ICON_SMALL);
+        assert_ne!(small, 0);
+        assert_eq!(icon_pixels(small, side).len(), (side * side) as usize);
+        assert_eq!(window.icon(ICON_BIG), big);
     }
 
     #[test]
     fn an_empty_image_is_refused_and_keeps_the_current_icon() {
         let window = TestHwnd::new();
         let icon = WindowIcon::default();
-        assert!(icon.show(window.0, Some(&artwork(32))));
+        assert!(icon.show(window.0, Some(Arc::new(artwork(32)))));
         let shown = window.icon(ICON_BIG);
-        assert!(!icon.show(window.0, Some(&RgbaImage::new(0, 0))));
+        assert!(!icon.show(window.0, Some(Arc::new(RgbaImage::new(0, 0)))));
         assert_eq!(window.icon(ICON_BIG), shown);
     }
 }
