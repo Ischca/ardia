@@ -195,6 +195,9 @@ impl KeyStore for SecretServiceKeyStore {
 }
 
 #[cfg(any(windows, test))]
+static SEALED_KEY_FILES: Mutex<()> = Mutex::new(());
+
+#[cfg(any(windows, test))]
 pub struct SealedKeyStore {
     folder: crate::os_secrets::sealed_folder::SealedFolder,
 }
@@ -227,20 +230,21 @@ impl KeyStore for SealedKeyStore {
     }
 
     fn save(&self, secret: &[u8], account: &str) -> bool {
-        plain_account(account)
-            && self
-                .folder
-                .save(account, secret)
-                .inspect_err(|problem| {
-                    log::warn!("[sync] the sync key couldn't be saved: {problem}")
-                })
-                .is_ok()
+        if !plain_account(account) {
+            return false;
+        }
+        let _serialized = SEALED_KEY_FILES.lock();
+        self.folder
+            .save(account, secret)
+            .inspect_err(|problem| log::warn!("[sync] the sync key couldn't be saved: {problem}"))
+            .is_ok()
     }
 
     fn delete(&self, account: &str) {
         if !plain_account(account) {
             return;
         }
+        let _serialized = SEALED_KEY_FILES.lock();
         for removed in [
             self.folder.delete(account),
             self.folder.delete_earlier(account),
@@ -279,6 +283,7 @@ impl SecureKeyStore for SealedKeyStore {
         if !plain_account(account) {
             return Err("invalid sync key account".into());
         }
+        let _serialized = SEALED_KEY_FILES.lock();
         if let Some(found) = self.folder.load(account)? {
             return Ok(Some(found));
         }
@@ -449,6 +454,7 @@ impl KeyState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::os_secrets::sealed_folder::{MixingSealer, Sealer};
 
     #[test]
     fn test_instances_keep_the_key_in_a_private_file() {
@@ -600,7 +606,6 @@ mod tests {
     }
 
     fn earlier_app_key(dir: &Path, account: &str, secret: &[u8], test_instance: bool) -> PathBuf {
-        use crate::os_secrets::sealed_folder::{MixingSealer, Sealer};
         let purpose = format!(
             "ardia-sync-key/v1{}/{account}",
             if test_instance { "/test-instance" } else { "" }
@@ -704,6 +709,56 @@ mod tests {
         assert!(store.save(&[6u8; 32], "DEVICE"));
         store.delete("x444556494345");
         assert_eq!(store.load("DEVICE").unwrap().as_slice(), &[6u8; 32]);
+    }
+
+    struct HeldSealer {
+        sealing: std::sync::mpsc::Sender<()>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl Sealer for HeldSealer {
+        fn seal(&self, plain: &[u8], entropy: &str) -> Result<Vec<u8>, String> {
+            self.sealing.send(()).unwrap();
+            self.release.lock().recv().unwrap();
+            MixingSealer.seal(plain, entropy)
+        }
+
+        fn open(&self, sealed: &[u8], entropy: &str) -> Option<Zeroizing<Vec<u8>>> {
+            MixingSealer.open(sealed, entropy)
+        }
+    }
+
+    #[test]
+    fn forgetting_the_key_while_the_earlier_one_moves_leaves_no_key_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        earlier_app_key(dir.path(), "DEVICE", &[3u8; 32], false);
+        let (sealing, sealing_seen) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let moving = SealedKeyStore::new(
+            dir.path(),
+            false,
+            Box::new(HeldSealer {
+                sealing,
+                release: Mutex::new(released),
+            }),
+        );
+        let forgetting = sealed_store(dir.path(), false);
+        let (forgotten_sender, forgotten) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let mover = scope.spawn(|| moving.load("DEVICE"));
+            sealing_seen.recv().unwrap();
+            let forgetter = scope.spawn(|| {
+                forgetting.delete("DEVICE");
+                forgotten_sender.send(()).unwrap();
+            });
+            let _ = forgotten.recv_timeout(std::time::Duration::from_millis(300));
+            release.send(()).unwrap();
+            assert_eq!(mover.join().unwrap().unwrap().as_slice(), &[3u8; 32]);
+            forgetter.join().unwrap();
+        });
+        assert!(!dir.path().join(NEW_NAME).exists());
+        assert!(!dir.path().join(EARLIER_NAME).exists());
+        assert!(forgetting.load("DEVICE").is_none());
     }
 
     #[cfg(windows)]
