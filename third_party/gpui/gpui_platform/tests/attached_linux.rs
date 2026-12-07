@@ -1125,17 +1125,40 @@ mod linux_host {
             || is_viewable(engine, outgoing),
             "the outgoing page to show",
         );
-        let host_depth = engine
-            .get_geometry(parent_of(engine, outgoing))
-            .unwrap()
-            .reply()
-            .unwrap()
-            .depth;
-        assert_eq!(host_depth, 24, "a page's host has no alpha of its own");
         assert_eq!(
             alpha_at(engine, xid, center.0, center.1),
             0xFF,
             "a page that has not drawn yet never lets the desktop through the window"
+        );
+        let holder = parent_of(engine, outgoing);
+        let holder_depth = engine.get_geometry(holder).unwrap().reply().unwrap().depth;
+        assert_eq!(holder_depth, 24, "a page's host has no alpha of its own");
+
+        let hole_width = width / 4;
+        let in_hole = ((left + hole_width / 2) as i16, center.1);
+        shape_page(
+            engine,
+            outgoing,
+            &[[hole_width, 0, width - hole_width, height]],
+        );
+        host.pump_until(
+            || child_at(engine, xid, in_hole.0, in_hole.1) == x11rb::NONE,
+            "a hole a translucent page cuts to reach through its opaque host",
+        );
+        assert_eq!(
+            child_at(engine, xid, center.0, center.1),
+            holder,
+            "the rest of the translucent page stays in its host"
+        );
+        assert_eq!(
+            alpha_at(engine, xid, center.0, center.1),
+            0xFF,
+            "beside its hole the translucent page stays opaque"
+        );
+        unshape_page(engine, outgoing);
+        host.pump_until(
+            || child_at(engine, xid, in_hole.0, in_hole.1) == holder,
+            "the translucent page to cover its slot again once its hole closes",
         );
 
         window.draw(&scene_with_page(incoming_id, scale));

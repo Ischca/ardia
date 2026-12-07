@@ -6,7 +6,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use gpui::{Bounds, NativeViewId, PaintNativeView, Pixels, Point, ScaledPixels, Scene};
+use gpui::{Bounds, Hsla, NativeViewId, PaintNativeView, Pixels, Point, Rgba, ScaledPixels, Scene};
 use gpui_util::ResultExt as _;
 use x11rb::{
     connection::{Connection as _, RequestConnection as _},
@@ -79,12 +79,25 @@ struct AttachedView {
     placement: Option<NativeViewPlacement>,
     view_shaped: bool,
     container_shaped: bool,
+    opaque_host: bool,
+    host_pixel: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct OpaqueVisual {
     pub(crate) depth: u8,
     pub(crate) visual: xproto::Visualid,
+}
+
+pub(crate) const OPAQUE_HOST_UNSET_PIXEL: u32 = 0;
+
+pub(crate) fn opaque_host_pixel(background: Hsla) -> Option<u32> {
+    let Rgba { r, g, b, a } = Rgba::from(background);
+    if a <= 0. {
+        return None;
+    }
+    let channel = |value: f32| (value.clamp(0., 1.) * 255.).round() as u32;
+    Some((channel(r) << 16) | (channel(g) << 8) | channel(b))
 }
 
 pub(crate) fn opaque_host_visual(
@@ -217,8 +230,8 @@ impl X11NativeViews {
                 return None;
             }
         };
-        let container = match self.create_container() {
-            Ok(container) => container,
+        let (container, opaque_host) = match self.create_container() {
+            Ok(created) => created,
             Err(error) => {
                 log::error!("creating a native view host window: {error:#}");
                 return None;
@@ -290,6 +303,8 @@ impl X11NativeViews {
             placement: None,
             view_shaped,
             container_shaped: false,
+            opaque_host,
+            host_pixel: OPAQUE_HOST_UNSET_PIXEL,
         });
         Some(Box::new(X11NativeViewAttachment {
             views: Rc::downgrade(self),
@@ -352,29 +367,59 @@ impl X11NativeViews {
         }
     }
 
-    fn create_container(&self) -> anyhow::Result<xproto::Window> {
+    fn create_container(&self) -> anyhow::Result<(xproto::Window, bool)> {
         if let Some(host) = self.host_visual() {
             match self.create_container_with(
                 host.depth,
                 host.visual,
                 &xproto::CreateWindowAux::new()
+                    .background_pixel(OPAQUE_HOST_UNSET_PIXEL)
                     .border_pixel(0)
                     .colormap(host.colormap),
             ) {
-                Ok(container) => return Ok(container),
+                Ok(container) => return Ok((container, true)),
                 Err(error) => {
                     log::warn!(
                         "an opaque native view host failed, so it takes its window's visual: {error:#}"
                     );
-                    self.host_visual.set(Some(None));
+                    self.forget_host_visual();
                 }
             }
         }
-        self.create_container_with(
+        let container = self.create_container_with(
             x11rb::COPY_DEPTH_FROM_PARENT,
             x11rb::COPY_FROM_PARENT,
             &xproto::CreateWindowAux::new(),
-        )
+        )?;
+        Ok((container, false))
+    }
+
+    fn forget_host_visual(&self) {
+        if let Some(Some(host)) = self.host_visual.replace(Some(None))
+            && host.owns_colormap
+        {
+            self.xcb.free_colormap(host.colormap).log_err();
+        }
+    }
+
+    fn paint_host_background(&self, attached: &mut AttachedView, background: Hsla) -> bool {
+        let Some(pixel) = opaque_host_pixel(background).filter(|_| attached.opaque_host) else {
+            return false;
+        };
+        if attached.host_pixel == pixel {
+            return false;
+        }
+        attached.host_pixel = pixel;
+        self.xcb
+            .change_window_attributes(
+                attached.container,
+                &xproto::ChangeWindowAttributesAux::new().background_pixel(pixel),
+            )
+            .log_err();
+        self.xcb
+            .clear_area(false, attached.container, 0, 0, 0, 0)
+            .log_err();
+        true
     }
 
     fn create_container_with(
@@ -593,18 +638,22 @@ impl X11NativeViews {
             }
             if let Some(placement) = NativeViewPlacement::new(native_view) {
                 shown_order.push(native_view.id);
-                placements.push((native_view.id, placement));
+                placements.push((native_view.id, placement, native_view.background));
             }
         }
         let mut changed = false;
+        let mut repainted = false;
         {
             let mut views = self.views.borrow_mut();
             for attached in views.iter_mut() {
-                let placement = placements
+                let shown = placements
                     .iter()
-                    .find(|(id, _)| *id == attached.id)
-                    .map(|(_, placement)| *placement)
+                    .find(|(id, _, _)| *id == attached.id)
                     .filter(|_| attached.view_alive);
+                let placement = shown.map(|(_, placement, _)| *placement);
+                if let Some((_, _, background)) = shown {
+                    repainted |= self.paint_host_background(attached, *background);
+                }
                 if attached.placement != placement {
                     attached.placement = placement;
                     self.apply_placement(attached);
@@ -637,6 +686,8 @@ impl X11NativeViews {
                     self.focus_view(focused);
                 }
             }
+        }
+        if changed || repainted {
             self.xcb.flush().log_err();
         }
     }
@@ -819,6 +870,21 @@ mod tests {
                 visual: 0x21,
             })
         );
+    }
+
+    #[test]
+    fn a_host_paints_the_views_background_opaquely_and_keeps_its_own_for_none() {
+        assert_eq!(
+            opaque_host_pixel(Hsla::from(Rgba {
+                r: 1.,
+                g: 0.6,
+                b: 0.2,
+                a: 0.4,
+            })),
+            Some(0xFF9933)
+        );
+        assert_eq!(opaque_host_pixel(gpui::white()), Some(0xFFFFFF));
+        assert_eq!(opaque_host_pixel(Hsla::transparent_black()), None);
     }
 
     #[test]
