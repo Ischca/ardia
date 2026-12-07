@@ -23,6 +23,7 @@ pub const PANE_INSET: f32 = 4.0;
 pub const PANE_GAP: f32 = 4.0;
 pub const SCROLL_EDGE: f32 = 28.0;
 pub const PINNED_END_HOLD: f32 = 4.0;
+pub const LEVEL_HOLD: f32 = 2.0;
 
 pub fn edge_scroll_speed(y: f32, top: f32, height: f32, edge: f32) -> f32 {
     if y < top + edge {
@@ -294,7 +295,7 @@ fn aim_among(
         } else {
             split
         };
-        return (y < reach).then(|| level_at(spots, mid(last), split, y));
+        return (y < reach).then(|| level_at(spots, mid(last), split, y, gap));
     };
     let below = among[at];
     if at > 0 {
@@ -312,7 +313,7 @@ fn aim_among(
             } else {
                 mid(below)
             };
-            return Some(level_at(spots, from, to, y));
+            return Some(level_at(spots, from, to, y, gap));
         }
     }
     Some(DropSpot::BeforeRow(below.tab.clone()))
@@ -337,11 +338,23 @@ fn levels_after(frames: &[RowFrame], row: &RowFrame, outer: Option<&GroupId>) ->
     spots
 }
 
-fn level_at(spots: Vec<DropSpot>, from: f32, to: f32, y: f32) -> DropSpot {
+fn level_at(spots: Vec<DropSpot>, from: f32, to: f32, y: f32, gap: Option<&DropSpot>) -> DropSpot {
     let last = spots.len().saturating_sub(1);
-    let share = (y - from) / (to - from).max(f32::EPSILON);
-    let at = (share * spots.len() as f32).floor().clamp(0.0, last as f32) as usize;
-    spots.into_iter().nth(at).unwrap_or(DropSpot::RowsEnd)
+    let band = (to - from).max(f32::EPSILON) / spots.len().max(1) as f32;
+    let place = (y - from) / band;
+    let at = place.floor().clamp(0.0, last as f32) as usize;
+    let hold = LEVEL_HOLD / band;
+    let kept = gap
+        .and_then(|g| spots.iter().position(|s| s == g))
+        .filter(|&held| {
+            let reaches_up = held == 0 || place > held as f32 - hold;
+            let reaches_down = held == last || place < (held + 1) as f32 + hold;
+            reaches_up && reaches_down
+        });
+    spots
+        .into_iter()
+        .nth(kept.unwrap_or(at))
+        .unwrap_or(DropSpot::RowsEnd)
 }
 
 pub fn pins_a_row(frames: &[RowFrame], spot: Option<&DropSpot>) -> bool {
@@ -1079,6 +1092,76 @@ mod tests {
                 group: Some(GroupId::new("g")),
             },
             ..frame(id, top, true)
+        }
+    }
+
+    fn collapsed_folder() -> (Vec<RowFrame>, RowFrame) {
+        let header = frame("~group:k", 180.0, true);
+        let hidden_first = RowFrame {
+            left: 21.0,
+            lane: Lane {
+                pinned: false,
+                group: Some(GroupId::new("k")),
+            },
+            ..frame("k-first", 214.5, true)
+        };
+        let next = frame("~group:n", 254.5, true);
+        (
+            vec![header, hidden_first, next],
+            frame("dragged", 420.0, false),
+        )
+    }
+
+    fn aim_from(
+        frames: &[RowFrame],
+        source: &RowFrame,
+        from: DropSpot,
+        ys: &[f32],
+    ) -> Vec<DropSpot> {
+        let mut gap = from;
+        ys.iter()
+            .map(|&y| {
+                gap = aim_section(frames, Some(source), Some(&gap), y, m(), true, None);
+                gap.clone()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_tremor_at_a_collapsed_folders_bottom_edge_keeps_the_drop_spot() {
+        let (frames, source) = collapsed_folder();
+        let after = DropSpot::AfterRow(TabId::from("~group:k"));
+        let inside = DropSpot::BeforeRow(TabId::from("k-first"));
+        let edge = 214.25;
+        let tremor: Vec<f32> = (0..16)
+            .map(|i| edge + if i % 2 == 0 { 0.25 } else { -0.25 })
+            .collect();
+        for start in [after.clone(), inside.clone()] {
+            let spots = aim_from(&frames, &source, start.clone(), &tremor);
+            assert!(
+                spots.iter().all(|spot| *spot == start),
+                "a ±0.25 pt tremor from {start:?} flips to {spots:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_deliberate_move_across_a_collapsed_folders_bottom_edge_still_switches() {
+        let (frames, source) = collapsed_folder();
+        let after = DropSpot::AfterRow(TabId::from("~group:k"));
+        let inside = DropSpot::BeforeRow(TabId::from("k-first"));
+        let down: Vec<f32> = (0..=16).map(|i| 210.0 + i as f32 * 0.5).collect();
+        let spots = aim_from(&frames, &source, after.clone(), &down);
+        let switched = spots.iter().position(|s| *s == inside).map(|i| down[i]);
+        assert_eq!(switched, Some(216.5), "{spots:?}");
+        assert!(spots[spots.len() - 1] == inside);
+        let up: Vec<f32> = down.iter().rev().copied().collect();
+        let spots = aim_from(&frames, &source, inside.clone(), &up);
+        let switched = spots.iter().position(|s| *s == after).map(|i| up[i]);
+        assert_eq!(switched, Some(212.0), "{spots:?}");
+        assert!(spots[spots.len() - 1] == after);
+        for (spot, next) in spots.iter().zip(spots.iter().skip(1)) {
+            assert!(!(*spot == after && *next == inside), "{spots:?}");
         }
     }
 

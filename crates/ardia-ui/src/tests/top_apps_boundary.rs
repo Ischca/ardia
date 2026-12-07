@@ -903,3 +903,65 @@ fn a_top_app_brought_back_onto_the_spare_slot_lands_there_not_in_the_folder_abov
         "the Top App lands in the spare slot at the end: {order:?}"
     );
 }
+
+fn tremble(scene: &Scene, lifted: &mut Lifted, y: f32) -> Vec<Aim> {
+    (0..16)
+        .map(|i| {
+            let at = y + if i % 2 == 0 { 0.25 } else { -0.25 };
+            move_to(&mut lifted.visual, point(lifted.x, px(at)));
+            seen(scene, &mut lifted.visual, at).aim
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn a_row_held_at_a_collapsed_folders_bottom_edge_keeps_inside_or_after(cx: &mut TestAppContext) {
+    let scene = scene(cx, 6, false);
+    let mut lifted = lift(&scene, cx);
+    let kyrra = lifted.kyrra;
+    let after = Aim::Row(format!(
+        "{:?}",
+        crate::sidebar::drag::DropSpot::AfterRow(crate::sidebar::drag_motion::group_row_key(
+            &scene.folders[0]
+        ))
+    ));
+    let state = scene.browser.state();
+    let kyrra_members: Vec<Aim> = state
+        .window(scene.browser.window.as_str())
+        .map(|w| w.tab_ids.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|id| state.group_of(id.as_str()).map(|g| &g.id) == Some(&scene.folders[0]))
+        .map(|id| {
+            Aim::Row(format!(
+                "{:?}",
+                crate::sidebar::drag::DropSpot::BeforeRow(id)
+            ))
+        })
+        .collect();
+    assert_eq!(kyrra_members.len(), 2);
+    let inside_of = |aim: &Aim| kyrra_members.contains(aim);
+    let edge = kyrra + 34.25;
+    walk(
+        &mut lifted.visual,
+        point(lifted.x, px(kyrra + 80.0)),
+        point(lifted.x, px(edge)),
+    );
+    let from_below = tremble(&scene, &mut lifted, edge);
+    move_to(&mut lifted.visual, point(lifted.x, px(kyrra + 31.0)));
+    let reached_after = seen(&scene, &mut lifted.visual, kyrra + 31.0).aim;
+    let from_above = tremble(&scene, &mut lifted, edge);
+    move_to(&mut lifted.visual, point(lifted.x, px(kyrra + 37.0)));
+    let reached_inside = seen(&scene, &mut lifted.visual, kyrra + 37.0).aim;
+    release_at_start(&mut lifted);
+    assert!(
+        inside_of(&from_below[0]) && from_below.iter().all(|a| *a == from_below[0]),
+        "held from below: {from_below:?}"
+    );
+    assert_eq!(reached_after, after);
+    assert!(
+        from_above.iter().all(|a| *a == after),
+        "held from above: {from_above:?}"
+    );
+    assert!(inside_of(&reached_inside), "{reached_inside:?}");
+}
