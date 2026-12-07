@@ -870,7 +870,6 @@ fn page_command_on(
         .iter()
         .filter(|source| {
             !handled_by_platform_on(platform, &source.id)
-                && !UNDO_HISTORY.contains(&source.id.as_str())
                 && (reach == PageKeyReach::Unhandled || is_reserved_on(platform, &source.id))
                 && bound_in_window(&source.id, little_ardia)
         })
@@ -1045,7 +1044,19 @@ mod tests {
             );
         }
         assert_eq!(command("ctrl-j", PageKeyReach::Reserved), None);
-        for keys in ["ctrl-c", "ctrl-v", "ctrl-a", "ctrl-z"] {
+        for (keys, id) in [("ctrl-z", "std:undo:"), ("ctrl-shift-z", "std:redo:")] {
+            assert_eq!(
+                command(keys, PageKeyReach::Unhandled).as_deref(),
+                Some(id),
+                "{keys} the page had nothing to undo with reaches tab history"
+            );
+            assert_eq!(
+                command(keys, PageKeyReach::Reserved),
+                None,
+                "{keys} reaches the page first"
+            );
+        }
+        for keys in ["ctrl-c", "ctrl-v", "ctrl-a"] {
             assert_eq!(
                 command(keys, PageKeyReach::Unhandled),
                 None,
@@ -1629,10 +1640,10 @@ mod tests {
                         &map,
                         &[keys.to_owned()],
                         false,
-                        PageKeyReach::Unhandled,
+                        PageKeyReach::Reserved,
                     ),
                     None,
-                    "{keys} a focused page leaves alone stays with the page on {platform:?}"
+                    "{keys} reaches a focused page first on {platform:?}"
                 );
             }
         }
