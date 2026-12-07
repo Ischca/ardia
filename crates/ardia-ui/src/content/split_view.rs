@@ -160,25 +160,116 @@ pub fn handle_rect(divider: &Divider) -> Rect {
     }
 }
 
-pub fn separator_rect(divider: &Divider) -> Rect {
-    let r = divider.rect;
-    let span = if divider.vertical { r.w } else { r.h };
-    let offset = ((span - SEPARATOR_THICKNESS) / 2.0).floor().max(0.0);
-    let thickness = SEPARATOR_THICKNESS.min(span.max(0.0));
-    if divider.vertical {
-        Rect::new(r.x + offset, r.y, thickness, r.h)
-    } else {
-        Rect::new(r.x, r.y + offset, r.w, thickness)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Raster {
+    pub interface: f32,
+    pub device: f32,
+}
+
+impl Raster {
+    pub fn of(c: &Chrome) -> Self {
+        Raster {
+            interface: crate::scale::current(),
+            device: f32::from_bits(c.ui.scale_bits),
+        }
+    }
+
+    pub fn dots_per_point(self) -> f32 {
+        let dots = self.interface * self.device;
+        if dots.is_finite() && dots > 0.0 {
+            dots
+        } else {
+            1.0
+        }
     }
 }
 
-pub fn separator_rects(dividers: &[Divider], framed: bool) -> Vec<(DividerKind, Rect)> {
+fn device_dots(points: f32, dots: f32) -> f32 {
+    crate::scale::snap_to_device(points, dots) * dots
+}
+
+pub fn separator_dots(raster: Raster) -> f32 {
+    let dots = raster.dots_per_point();
+    device_dots(SEPARATOR_THICKNESS, dots).round().max(1.0)
+}
+
+fn cross_span(divider: &Divider) -> (f32, f32) {
+    let r = divider.rect;
+    if divider.vertical {
+        (r.x, r.right())
+    } else {
+        (r.y, r.bottom())
+    }
+}
+
+fn along_span(divider: &Divider) -> (f32, f32) {
+    let r = divider.rect;
+    if divider.vertical {
+        (r.y, r.bottom())
+    } else {
+        (r.x, r.right())
+    }
+}
+
+pub fn separator_rects(
+    dividers: &[Divider],
+    framed: bool,
+    raster: Raster,
+) -> Vec<(DividerKind, Rect)> {
     if framed {
         return Vec::new();
     }
+    let dots = raster.dots_per_point();
+    let thickness = separator_dots(raster);
+    let snap = |points: f32| device_dots(points, dots).round();
+    let strokes: Vec<(f32, f32)> = dividers
+        .iter()
+        .map(|divider| {
+            let (near, far) = cross_span(divider);
+            let (near, far) = (snap(near), snap(far));
+            let origin = near + ((far - near - thickness) / 2.0).floor();
+            (origin, origin + thickness)
+        })
+        .collect();
     dividers
         .iter()
-        .map(|divider| (divider.kind, separator_rect(divider)))
+        .zip(&strokes)
+        .map(|(divider, &(near, far))| {
+            let (from, to) = along_span(divider);
+            let (cross_from, cross_to) = cross_span(divider);
+            let middle = (cross_from + cross_to) / 2.0;
+            let (mut start, mut end) = (snap(from), snap(to));
+            for (other, &(other_near, other_far)) in dividers.iter().zip(&strokes) {
+                let (reach_from, reach_to) = along_span(other);
+                if other.vertical == divider.vertical || middle < reach_from || middle > reach_to {
+                    continue;
+                }
+                let (gap_from, gap_to) = cross_span(other);
+                if (gap_to - from).abs() < 0.5 {
+                    start = other_far;
+                }
+                if (gap_from - to).abs() < 0.5 {
+                    end = other_near;
+                }
+            }
+            let points = |value: f32| value / dots;
+            let rect = if divider.vertical {
+                Rect::new(
+                    points(near),
+                    points(start),
+                    points(far - near),
+                    points(end - start),
+                )
+            } else {
+                Rect::new(
+                    points(start),
+                    points(near),
+                    points(end - start),
+                    points(far - near),
+                )
+            };
+            (divider.kind, rect)
+        })
         .collect()
 }
 
@@ -1479,7 +1570,7 @@ pub fn split_view(
                 .child(crate::content::toolbar::lower_pane(c, &tab, rect, content))
         }))
         .children(
-            separator_rects(&dividers, framed)
+            separator_rects(&dividers, framed, Raster::of(c))
                 .into_iter()
                 .map(|(kind, rect)| pane_separator(kind, rect, p.hairline)),
         )
@@ -1568,28 +1659,161 @@ mod tests {
         assert_eq!(handles, vec![(0, Rect::new(494.0, 0.0, 13.0, 600.0))]);
     }
 
-    #[test]
-    fn a_frameless_split_draws_a_one_point_hairline_inside_each_gap() {
-        let gap = ardia_theme::layout::PageFrame::default_window(0.0).split_gap;
-        let dividers = split_geometry(&two(), 1000.0, 600.0, gap).1;
-        let panes = pane_rects(&two(), 1000.0, 600.0, gap);
-        let lines = separator_rects(&dividers, false);
-        assert_eq!(lines.len(), 1);
-        let (kind, line) = lines[0];
-        assert_eq!(kind, DividerKind::Root(0));
-        assert_eq!(line.w, SEPARATOR_THICKNESS);
-        assert_eq!((line.y, line.h), (0.0, 600.0));
-        assert!(line.x >= panes[0].1.right() && line.right() <= panes[1].1.x);
-        assert!(separator_rects(&dividers, true).is_empty());
+    const RASTERS: [(f32, f32); 9] = [
+        (0.8, 1.0),
+        (1.0, 1.0),
+        (1.5, 1.0),
+        (0.8, 1.5),
+        (1.0, 1.5),
+        (1.5, 1.5),
+        (0.8, 2.0),
+        (1.0, 2.0),
+        (1.5, 2.0),
+    ];
 
-        let mut stacked = two();
-        stacked.orientation = Orientation::Vertical;
-        let dividers = split_geometry(&stacked, 1000.0, 600.0, gap).1;
-        let panes = pane_rects(&stacked, 1000.0, 600.0, gap);
-        let (_, line) = separator_rects(&dividers, false)[0];
-        assert_eq!(line.h, SEPARATOR_THICKNESS);
-        assert_eq!((line.x, line.w), (0.0, 1000.0));
-        assert!(line.y >= panes[0].1.bottom() && line.bottom() <= panes[1].1.y);
+    fn raster((interface, device): (f32, f32)) -> Raster {
+        Raster { interface, device }
+    }
+
+    fn laid_out(points: f32, raster: Raster) -> f32 {
+        let dots = points * raster.interface * raster.device;
+        (dots.abs() - 0.5).ceil().copysign(dots)
+    }
+
+    fn dots_of(rect: Rect, raster: Raster) -> [f32; 4] {
+        let (x, y) = (laid_out(rect.x, raster), laid_out(rect.y, raster));
+        [
+            x,
+            y,
+            x + laid_out(rect.w, raster),
+            y + laid_out(rect.h, raster),
+        ]
+    }
+
+    fn shared(shares: &[f64], orientation: Orientation) -> SplitView {
+        let names = ["a", "b", "c"];
+        SplitView::new(
+            SplitId::new("s"),
+            WindowId::new("w"),
+            orientation,
+            shares
+                .iter()
+                .zip(names)
+                .map(|(size, name)| SplitSlot::Pane {
+                    size: *size,
+                    tab_id: TabId::new(name),
+                })
+                .collect(),
+        )
+    }
+
+    fn stacked(stack_first: bool, orientation: Orientation) -> SplitView {
+        let pane = SplitSlot::Pane {
+            size: 0.5,
+            tab_id: TabId::new("a"),
+        };
+        let stack = SplitSlot::Stack {
+            size: 0.5,
+            stack: [TabId::new("b"), TabId::new("c")],
+            stack_sizes: [0.5, 0.5],
+        };
+        let slots = if stack_first {
+            vec![stack, pane]
+        } else {
+            vec![pane, stack]
+        };
+        SplitView::new(SplitId::new("s"), WindowId::new("w"), orientation, slots)
+    }
+
+    fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+        a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+    }
+
+    #[test]
+    fn a_frameless_split_centres_a_steady_device_pixel_hairline_in_every_gap() {
+        let gap = ardia_theme::layout::PageFrame::default_window(0.0).split_gap;
+        for scales in RASTERS {
+            let raster = raster(scales);
+            let thickness = separator_dots(raster);
+            assert!(thickness >= 1.0, "{scales:?}");
+            for orientation in [Orientation::Horizontal, Orientation::Vertical] {
+                let horizontal = orientation == Orientation::Horizontal;
+                for step in 0..=40 {
+                    let share = 0.3 + 0.01 * f64::from(step);
+                    let split = shared(&[share, 1.0 - share], orientation);
+                    let (panes, dividers) = split_geometry(&split, 1003.0, 607.0, gap);
+                    let lines = separator_rects(&dividers, false, raster);
+                    assert_eq!(lines.len(), 1);
+                    let case = format!("{scales:?} {orientation:?} share {share:.2}");
+                    let line = dots_of(lines[0].1, raster);
+                    let (first, second) =
+                        (dots_of(panes[0].1, raster), dots_of(panes[1].1, raster));
+                    let (near, far, lo, hi) = if horizontal {
+                        (line[0], line[2], first[2], second[0])
+                    } else {
+                        (line[1], line[3], first[3], second[1])
+                    };
+                    assert_eq!(far - near, thickness, "steady thickness {case}");
+                    assert!(near >= lo && far <= hi, "inside the gap {case}");
+                    assert!(
+                        ((near - lo) - (hi - far)).abs() <= 1.0,
+                        "centred in the gap {case}"
+                    );
+                    let (along_from, along_to) = if horizontal {
+                        (line[1], line[3])
+                    } else {
+                        (line[0], line[2])
+                    };
+                    let length = laid_out(if horizontal { 607.0 } else { 1003.0 }, raster);
+                    assert_eq!((along_from, along_to), (0.0, length), "full length {case}");
+                }
+            }
+            let dividers = split_geometry(&two(), 1000.0, 600.0, gap).1;
+            assert!(separator_rects(&dividers, true, raster).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_stacked_hairline_meets_the_root_hairline_at_either_side_of_a_t_junction() {
+        let gap = ardia_theme::layout::PageFrame::default_window(0.0).split_gap;
+        for scales in RASTERS {
+            let raster = raster(scales);
+            for orientation in [Orientation::Horizontal, Orientation::Vertical] {
+                let horizontal = orientation == Orientation::Horizontal;
+                for stack_first in [false, true] {
+                    let case = format!("{scales:?} {orientation:?} stack first {stack_first}");
+                    let split = stacked(stack_first, orientation);
+                    let (panes, dividers) = split_geometry(&split, 1000.0, 640.0, gap);
+                    let lines = separator_rects(&dividers, false, raster);
+                    let root = lines
+                        .iter()
+                        .find(|(kind, _)| *kind == DividerKind::Root(0))
+                        .map(|(_, rect)| dots_of(*rect, raster))
+                        .expect("a root hairline");
+                    let stack = lines
+                        .iter()
+                        .find(|(kind, _)| *kind == DividerKind::Stack)
+                        .map(|(_, rect)| dots_of(*rect, raster))
+                        .expect("a stack hairline");
+                    let (root_near, root_far, stack_from, stack_to) = if horizontal {
+                        (root[0], root[2], stack[0], stack[2])
+                    } else {
+                        (root[1], root[3], stack[1], stack[3])
+                    };
+                    if stack_first {
+                        assert_eq!(stack_to, root_near, "meets the root line {case}");
+                    } else {
+                        assert_eq!(stack_from, root_far, "meets the root line {case}");
+                    }
+                    for (tab, pane) in &panes {
+                        let pane = dots_of(*pane, raster);
+                        assert!(!overlap(root, pane), "root clear of {tab} {case}");
+                        assert!(!overlap(stack, pane), "stack clear of {tab} {case}");
+                    }
+                    assert!(!overlap(root, stack), "no doubled ink {case}");
+                }
+            }
+        }
     }
 
     #[test]
