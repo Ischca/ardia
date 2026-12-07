@@ -1,6 +1,7 @@
 #pragma once
 #include <compare>
 #include <cstdint>
+#include <limits>
 namespace base {
 class TimeDelta {
  public:
@@ -16,11 +17,13 @@ class TimeDelta {
   double ms_ = 0;
 };
 constexpr double kMillisecondsPerDay = 24.0 * 60 * 60 * 1000;
+constexpr TimeDelta Hours(int hours) { return TimeDelta::FromMilliseconds(hours * 60.0 * 60 * 1000); }
 constexpr TimeDelta Days(int days) { return TimeDelta::FromMilliseconds(days * kMillisecondsPerDay); }
 class Time {
  public:
   static inline double now_ms = 2'000'000'000'000.0;
   static Time Now() { return FromMillisecondsSinceUnixEpoch(now_ms); }
+  static Time Max() { return FromMillisecondsSinceUnixEpoch(std::numeric_limits<double>::max()); }
   static Time FromMillisecondsSinceUnixEpoch(double ms) {
     Time time;
     time.ms_ = ms;
@@ -30,6 +33,7 @@ class Time {
   bool is_null() const { return ms_ == 0; }
   Time operator+(TimeDelta delta) const { return FromMillisecondsSinceUnixEpoch(ms_ + delta.InMillisecondsF()); }
   Time operator-(TimeDelta delta) const { return FromMillisecondsSinceUnixEpoch(ms_ - delta.InMillisecondsF()); }
+  TimeDelta operator-(Time other) const { return TimeDelta::FromMilliseconds(ms_ - other.ms_); }
   auto operator<=>(const Time&) const = default;
 
  private:

@@ -40,7 +40,6 @@ namespace {
 
 constexpr size_t kMaxCookies = 1000;
 constexpr size_t kMaxArgsBytes = 4 * 1024 * 1024;
-constexpr base::TimeDelta kMaxCookieLifetime = base::Days(400);
 
 std::optional<base::Time> TimeArg(const base::DictValue& dict,
                                   std::string_view key) {
@@ -92,11 +91,19 @@ int PortArg(const base::DictValue& dict) {
 
 base::Time CreationKeepingExpiry(base::Time creation,
                                  std::optional<base::Time> expires,
+                                 net::CookieSourceScheme scheme,
                                  base::Time now) {
-  if (!expires || *expires - kMaxCookieLifetime <= creation) {
+  if (!expires) {
     return creation;
   }
-  return std::min(*expires - kMaxCookieLifetime, now);
+  const base::TimeDelta longest_lifetime =
+      net::CanonicalCookie::ValidateAndAdjustExpiryDate(base::Time::Max(), now,
+                                                        scheme) -
+      now;
+  if (*expires - longest_lifetime <= creation) {
+    return creation;
+  }
+  return std::min(*expires - longest_lifetime, now);
 }
 
 struct Imported {
@@ -148,8 +155,12 @@ std::optional<Imported> ToCookie(const base::Value& entry, base::Time now) {
     creation = now;
   }
   const std::optional<base::Time> expires = TimeArg(*dict, "expires");
-  const base::Time stored_creation =
-      CreationKeepingExpiry(creation, expires, now);
+  const base::Time stored_creation = CreationKeepingExpiry(
+      creation, expires,
+      secure || source_url.SchemeIsCryptographic()
+          ? net::CookieSourceScheme::kSecure
+          : net::CookieSourceScheme::kNonSecure,
+      now);
   base::Time last_access = TimeArg(*dict, "lastAccess").value_or(creation);
   if (last_access < stored_creation) {
     last_access = stored_creation;
@@ -350,6 +361,11 @@ void WriteNew(base::WeakPtr<Profile> profile,
   for (const net::CanonicalCookie& cookie : present) {
     by_domain[cookie.Domain()].push_back(&cookie);
   }
+  const base::Time now = base::Time::Now();
+  counts.rejected += static_cast<int>(
+      std::erase_if(cookies, [now](const Imported& imported) {
+        return imported.cookie->IsExpired(now);
+      }));
   std::vector<Write> writes;
   const StorageClears& clears = StateFor<StorageClears>(profile.get());
   for (Imported* newest : NewestOfEachCookie(cookies, counts)) {

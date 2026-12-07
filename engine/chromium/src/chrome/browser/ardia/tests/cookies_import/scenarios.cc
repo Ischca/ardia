@@ -367,17 +367,19 @@ base::DictValue Imported(std::string name,
                          std::string domain,
                          double created,
                          double expires,
-                         int source_port) {
+                         int source_port,
+                         std::string value = "signed-in",
+                         bool secure = true) {
   return base::DictValue()
       .Set("name", std::move(name))
-      .Set("value", std::string("signed-in"))
+      .Set("value", std::move(value))
       .Set("domain", std::move(domain))
       .Set("path", std::string("/"))
-      .Set("secure", true)
+      .Set("secure", secure)
       .Set("httpOnly", true)
       .Set("sameSite", std::string("lax"))
       .Set("priority", std::string("medium"))
-      .Set("sourceScheme", std::string("secure"))
+      .Set("sourceScheme", std::string(secure ? "secure" : "nonSecure"))
       .Set("sourcePort", source_port)
       .Set("created", created)
       .Set("lastAccess", base::Time::now_ms - 60'000)
@@ -423,6 +425,81 @@ void AnOldCarryWithALongExpiryDoesntBeatANewerCookie() {
   Expect(Count(carry, "existing") == 1, scenario, "it counts as existing");
 }
 
+void ACookieExpiringNowIsRejected() {
+  const std::string scenario = "a carried cookie whose expiry is exactly now";
+  const double now = base::Time::now_ms;
+  Carry carry = CarryBack({Chromium("sid", "c1", "example.com", CookieSameSite::LAX_MODE)},
+                          Entries(Imported("sid", "example.com", now - kDayMs, now, 443, "gone")));
+  ExpectCookie(carry, scenario, "sid", "c1", "example.com", CookieSameSite::LAX_MODE);
+  Expect(Count(carry, "rejected") == 1, scenario, "it is rejected");
+  Expect(carry.sets == 0, scenario, "nothing is written, wrote " + std::to_string(carry.sets));
+}
+
+void AnExpiredNewerCookieLeavesTheLiveOlderOne() {
+  const std::string scenario = "a newer carried cookie that already expired, against a live older one";
+  const double now = base::Time::now_ms;
+  Carry carry = CarryBack({Chromium("sid", "c1", "example.com", CookieSameSite::LAX_MODE)},
+                          Entries(Imported("sid", "example.com", now - 60'000, now - 1'000, 443, "gone")));
+  ExpectCookie(carry, scenario, "sid", "c1", "example.com", CookieSameSite::LAX_MODE);
+  Expect(Count(carry, "rejected") == 1, scenario, "it is rejected");
+  Expect(Count(carry, "replaced") == 0, scenario, "none replaced");
+}
+
+void ACookieThatExpiresBeforeTheWriteLeavesTheLiveOne() {
+  const std::string scenario = "a newer carried cookie that expires while Chromium's cookies are read";
+  const double start = base::Time::now_ms;
+  Profile profile;
+  network::mojom::CookieManager& manager = profile.partition.cookie_manager;
+  manager.cookies = {Chromium("sid", "c1", "example.com", CookieSameSite::LAX_MODE)};
+  manager.before_answer = [] { base::Time::now_ms += 120'000; };
+  Carry carry;
+  {
+    ardia::Call call(&profile,
+                     base::DictValue()
+                         .Set("cookies", Entries(Imported("sid", "example.com", start - 60'000, start + 60'000, 443,
+                                                          "expiring")))
+                         .Set("replaceOlder", true),
+                     &carry.outcome);
+    ac_cookies_import(call);
+  }
+  base::Time::now_ms = start;
+  carry.after = manager.cookies;
+  carry.sets = manager.sets;
+  ExpectCookie(carry, scenario, "sid", "c1", "example.com", CookieSameSite::LAX_MODE);
+  Expect(Count(carry, "rejected") == 1, scenario, "it is rejected, " + std::to_string(Count(carry, "rejected")));
+  Expect(carry.sets == 0, scenario, "nothing is written, wrote " + std::to_string(carry.sets));
+}
+
+void ANonSecureSignInKeepsItsExpiry(bool time_limited) {
+  const std::string scenario = std::string("a non-secure sign-in cookie two years old, time-limited insecure cookies ") +
+                               (time_limited ? "on" : "off");
+  const double now = base::Time::now_ms;
+  const double expires = now + 300 * kDayMs;
+  CanonicalCookie::time_limited_insecure_cookies = time_limited;
+  Carry carry = CarryBack({}, Entries(Imported("sid", "example.com", now - 730 * kDayMs, expires, 80, "signed-in",
+                                               false)),
+                          false);
+  CanonicalCookie::time_limited_insecure_cookies = false;
+  ExpectSignedIn(carry, scenario, "sid", time_limited ? now + 3 * 60 * 60 * 1000.0 : expires);
+  const CanonicalCookie* cookie = Find(carry, "sid");
+  Expect(cookie && !cookie->SecureAttribute(), scenario, "sid stays non-secure");
+}
+
+void TheNewerCopyWinsEvenWhenTheOlderOneExpiresLater(bool newer_last) {
+  const std::string scenario = std::string("two copies of a cookie, the older with the far later expiry, newer ") +
+                               (newer_last ? "last" : "first");
+  const double now = base::Time::now_ms;
+  base::DictValue older = Imported("sid", "example.com", now - 700 * kDayMs, now + 399 * kDayMs, 443, "older");
+  base::DictValue newer = Imported("sid", "example.com", now - 10 * kDayMs, now + 30 * kDayMs, 443, "newer");
+  Carry carry = CarryBack({},
+                          newer_last ? Entries(std::move(older), std::move(newer))
+                                     : Entries(std::move(newer), std::move(older)),
+                          false);
+  ExpectCookie(carry, scenario, "sid", "newer", "example.com", CookieSameSite::LAX_MODE);
+  Expect(Count(carry, "imported") == 1, scenario, "one imported");
+  Expect(Count(carry, "existing") == 1, scenario, "the older copy counts as existing");
+}
+
 }
 
 int main() {
@@ -449,6 +526,13 @@ int main() {
   AnArcSignInRefreshedForYearsStaysSignedIn();
   AZenSignInPastChromiumsCapStaysSignedIn();
   AnOldCarryWithALongExpiryDoesntBeatANewerCookie();
+  ACookieExpiringNowIsRejected();
+  AnExpiredNewerCookieLeavesTheLiveOlderOne();
+  ACookieThatExpiresBeforeTheWriteLeavesTheLiveOne();
+  ANonSecureSignInKeepsItsExpiry(false);
+  ANonSecureSignInKeepsItsExpiry(true);
+  TheNewerCopyWinsEvenWhenTheOlderOneExpiresLater(true);
+  TheNewerCopyWinsEvenWhenTheOlderOneExpiresLater(false);
   if (failures) {
     std::printf("%d failures\n", failures);
     return 1;

@@ -24,7 +24,7 @@ class CookieManager {
       result.status.include = false;
     } else {
       std::erase_if(cookies, [&](const net::CanonicalCookie& other) { return other.IsEquivalent(cookie); });
-      cookies.push_back(cookie);
+      if (!cookie.IsExpired(base::Time::Now())) cookies.push_back(cookie);
     }
     std::move(callback).Run(result);
   }
