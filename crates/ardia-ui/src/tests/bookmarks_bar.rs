@@ -568,6 +568,7 @@ fn bookmark_all_tabs_stays_at_the_window_corner_from_a_lower_split_pane(cx: &mut
     let case = "Bookmark All Tabs from the lower pane";
     let (browser, [_, lower]) =
         split_two(cx, ardia_state::model::Orientation::Vertical, TOOLBAR_STAR);
+    seed(&browser);
     let split = browser.bounds(cx, "split-view").expect("the split");
     browser.act(cx, Action::ActivateTab { tab: lower });
     browser.redraw(cx);
@@ -633,28 +634,51 @@ fn a_narrow_split_window_without_a_sidebar_keeps_the_dialog_on_screen(cx: &mut T
     }
 }
 
-#[gpui::test]
-fn minimalism_split_panes_share_the_field_anchor_on_screen(cx: &mut TestAppContext) {
-    let (browser, tabs) = split_two(
-        cx,
-        ardia_state::model::Orientation::Vertical,
-        &[("minimalismMode", "true")],
-    );
+fn bookmark_each_stacked_pane(
+    cx: &mut TestAppContext,
+    settings: &[(&str, &str)],
+    label: &str,
+) -> Vec<(gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>)> {
+    let (browser, tabs) = split_two(cx, ardia_state::model::Orientation::Vertical, settings);
     let mut placed = Vec::new();
-    for (tab, case) in tabs
-        .into_iter()
-        .zip(["minimalism top pane", "minimalism bottom pane"])
-    {
+    for (tab, pane) in tabs.into_iter().zip(["top pane", "bottom pane"]) {
+        let case = format!("{label}, {pane}");
         browser.act(cx, Action::ActivateTab { tab });
         browser.redraw(cx);
-        let dialog = run_layer_command(&browser, cx, "bookmarkPage", case);
-        assert_dialog_inside_window(&browser, cx, dialog, case);
+        let ring = browser
+            .bounds(cx, "split-focus-ring")
+            .unwrap_or_else(|| panic!("{case}: the active pane's focus ring"));
+        let dialog = run_layer_command(&browser, cx, "bookmarkPage", &case);
+        assert_dialog_inside_window(&browser, cx, dialog, &case);
         close_dialog(&browser, cx);
-        placed.push(dialog.origin);
+        placed.push((ring, dialog));
     }
+    placed
+}
+
+#[gpui::test]
+fn minimalism_split_panes_each_hang_the_dialog_from_their_own_bar(cx: &mut TestAppContext) {
+    let placed = bookmark_each_stacked_pane(cx, &[("minimalismMode", "true")], "minimalism");
+    for (ring, dialog) in &placed {
+        let drop = dialog.top() - ring.top();
+        assert!(
+            drop > gpui::px(0.) && drop < gpui::px(96.),
+            "minimalism: the dialog at {dialog:?} does not hang from its pane {ring:?}"
+        );
+    }
+    assert!(placed[1].1.top() > placed[0].1.top());
+}
+
+#[gpui::test]
+fn a_zero_toolbar_split_hangs_the_dialog_from_the_shared_sidebar_field(cx: &mut TestAppContext) {
+    let placed = bookmark_each_stacked_pane(
+        cx,
+        &[("addressBar", "sidebar")],
+        "address field in the sidebar",
+    );
     assert_eq!(
-        placed[0], placed[1],
-        "with no toolbar the dialog hangs from the shared address field for every pane"
+        placed[0].1.origin, placed[1].1.origin,
+        "with no toolbar every pane's dialog hangs from the one sidebar field"
     );
 }
 
