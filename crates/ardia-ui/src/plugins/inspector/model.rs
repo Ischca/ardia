@@ -339,31 +339,31 @@ mod tests {
             "a muted row is not also shadowed"
         );
         assert_eq!(a.slots[1].mode, "dock");
-        assert!(!a.slots[1].shadowed);
+        assert!(
+            a.slots[1].shadowed,
+            "dock rows are shadowed while Safe Mode is latched"
+        );
         assert_eq!(a.slots[2].mode, "replace");
         assert_eq!(snapshot.plugin("b").unwrap().slots.len(), 1);
         assert_eq!(snapshot.slot_count(), 4, "foreign owners are left out");
 
-        let safe = assemble(
+        let live = assemble(
             AppReport {
-                safe_mode: Some("Safe Mode".into()),
-                plugins: vec![report("a", false)],
+                safe_mode: None,
+                plugins: vec![report("a", true)],
             },
             &contributions,
             &panels,
-            true,
+            false,
         );
-        let dock = safe
+        let dock = live
             .plugin("a")
             .unwrap()
             .slots
             .iter()
             .find(|row| row.mode == "dock")
             .unwrap();
-        assert!(
-            dock.shadowed,
-            "dock rows are shadowed while Safe Mode is latched"
-        );
+        assert!(!dock.shadowed, "dock rows stay live outside Safe Mode");
     }
 
     #[test]
