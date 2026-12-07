@@ -440,6 +440,7 @@ pub struct DragState {
     pub preview: Option<Preview>,
     pub tiles: Option<Bounds<Pixels>>,
     pub tiles_floor: f32,
+    pub tiles_growth: f32,
     pub list_top: Option<f32>,
     pub pinned_tail: Option<f32>,
     pub pin_zone: bool,
@@ -1322,12 +1323,15 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
                 s.spot = Some(DropSpot::Tile(0));
             }
         } else {
-            if s.over_tiles {
+            let seam = if s.over_tiles {
                 s.over_tiles = false;
                 if matches!(s.spot, Some(DropSpot::Tile(_) | DropSpot::Folder(..))) {
                     s.spot = None;
                 }
-            }
+                hand_seam_room(s, pointer)
+            } else {
+                None
+            };
             let frames = s.frames.clone();
             let source = s.source.clone();
             let capsule = s.subject.pane().and_then(|pane| {
@@ -1450,8 +1454,9 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
                         && gap_beside(&frames, s.gap.as_ref(), w)
                 })
             {
-                let spot = match s.list_top {
-                    Some(list_top) => {
+                let spot = match (seam, s.list_top) {
+                    (Some(spot), _) => spot,
+                    (None, Some(list_top)) => {
                         let pinned = if s.kind == Some(DragKind::Group) {
                             y < list_top
                         } else {
@@ -1467,7 +1472,7 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
                             pinned.then_some(list_top - PIN_ZONE_HYSTERESIS),
                         )
                     }
-                    None => aim_rows(&frames, source.as_ref(), s.gap.as_ref(), y, m),
+                    (None, None) => aim_rows(&frames, source.as_ref(), s.gap.as_ref(), y, m),
                 };
                 s.gap = Some(spot.clone());
                 s.spot = Some(spot);
@@ -1514,6 +1519,25 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
         drag_motion::retarget_later(window, after, win, cx);
     }
     changed
+}
+
+fn hand_seam_room(s: &mut DragState, pointer: Point<Pixels>) -> Option<DropSpot> {
+    let grid = s.tiles.filter(|_| !s.pin_zone && s.tiles_growth > 0.0)?;
+    if pointer.y < grid.bottom() {
+        return None;
+    }
+    let seam = f32::from(grid.bottom()) - s.tiles_growth - s.scrolled();
+    let dragged = s.source.as_ref().map(|f| &f.tab);
+    let first = s
+        .frames
+        .iter()
+        .filter(|f| f.top >= seam && !s.moving.contains(&f.tab) && Some(&f.tab) != dragged)
+        .min_by(|a, b| a.top.total_cmp(&b.top))
+        .map(|f| f.tab.clone())?;
+    s.room.start(RoomKey::Above(first.clone()), s.tiles_growth);
+    let spot = DropSpot::BeforeRow(first);
+    s.gap = Some(spot.clone());
+    Some(spot)
 }
 
 fn two_stage_hold(rest: &mut SplitRest, now: Instant) -> (bool, Option<Duration>) {
@@ -3479,9 +3503,16 @@ impl GridTarget {
         let fit = fitted_grid(total, self.inner, self.balanced, self.scale);
         let width = fit.width;
         let floor = f32::from(px(self.floor));
+        let growth = if self.cells == 0 {
+            0.0
+        } else {
+            let resting = fitted_grid(self.cells, self.inner, self.balanced, self.scale);
+            f32::from(px(fit.span(total) - resting.span(self.cells))).max(0.0)
+        };
         with_drag(&self.window, |s| {
             s.tiles = Some(bounds);
             s.tiles_floor = floor;
+            s.tiles_growth = growth;
             s.pin_zone = false;
             s.tile_target = Some(width);
         });
@@ -4096,6 +4127,13 @@ pub fn ghost_face(
     };
     let labelled = !tile && panes.is_none();
     div()
+        .debug_selector(move || {
+            if tile {
+                "drag-ghost-tile-face".into()
+            } else {
+                "drag-ghost-row-face".into()
+            }
+        })
         .w(px(w))
         .h(px(h))
         .rounded(px(radius))
@@ -4364,7 +4402,7 @@ impl Render for GhostView {
         let look = self.look.get_or_insert_with(|| GhostLook::new(target));
         look.aim(target, now);
         let moving = look.moving(now);
-        let tile_shown = look.tile.value(now) > 0.5;
+        let tile_shown = !into && look.tile.value(now) > 0.5;
         let pane_shown = look.pane.value(now);
         let hidden = !dragging || !lifted;
         self.card
