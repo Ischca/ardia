@@ -118,7 +118,7 @@ fn active_pane(c: &Chrome) -> Option<PaneBar> {
 pub fn toolbar_anchor(layout: &ChromeLayout, bookmarks_bar: f32, pane: Option<PaneBar>) -> Anchor {
     let card = layout.card;
     let toolbar_bottom = card.y + layout.toolbar - bookmarks_bar;
-    let Some(PaneBar { rect, bar }) = pane else {
+    let Some(PaneBar { rect, bar }) = pane.filter(|_| !layout.page_full_screen) else {
         return Anchor::Right {
             top: toolbar_bottom - BELOW_TOOLBAR,
             right: (layout.width - (card.x + card.w)) + RIGHT_INSET,
@@ -1325,6 +1325,27 @@ mod tests {
         let (_, right_edge, top) = popup_box(&layout, place.anchor_for(Hang::Window));
         assert_near(right_edge, layout.card.right() - RIGHT_INSET);
         assert_near(top, layout.card.y + layout.toolbar - BELOW_TOOLBAR);
+    }
+
+    #[test]
+    fn a_full_screen_page_keeps_the_window_corner_for_every_split_pane() {
+        let windowed = laid_out(false, 0.0);
+        let panes = [
+            pane_bars(&windowed, ardia_state::model::Orientation::Horizontal),
+            pane_bars(&windowed, ardia_state::model::Orientation::Vertical),
+        ];
+        let mut layout = windowed;
+        layout.page_full_screen = true;
+        layout.card = Rect::new(0.0, 0.0, layout.width, layout.height);
+        layout.toolbar = 0.0;
+        let corner = toolbar_anchor(&layout, 0.0, None);
+        for pane in panes.into_iter().flatten() {
+            assert_eq!(
+                toolbar_anchor(&layout, 0.0, Some(pane)),
+                corner,
+                "a full-screen page hides the split, so {pane:?} must not move the dialog"
+            );
+        }
     }
 
     #[test]
