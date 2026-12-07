@@ -1059,6 +1059,24 @@ fn removal_handles_swapped_unreadable_unsavable_and_locked_state() {
 }
 
 #[test]
+fn removal_that_cannot_look_at_the_plugin_folder_says_so_instead_of_calling_it_gone() {
+    let h = Harness::minimal("shut");
+    let id = h.s.removal_identity("shut").unwrap();
+    let plugins = h.s.folders().user_root();
+    chmod(&plugins, 0o000);
+    let searchable_anyway = fs::symlink_metadata(h.user("shut")).is_ok();
+    let rem = (!searchable_anyway).then(|| h.s.remove_confirmed("shut", &id));
+    chmod(&plugins, 0o700);
+    if let Some(rem) = rem {
+        assert!(!rem.removed, "{rem:?}");
+        let looked = rem.reason.as_deref().unwrap_or_default();
+        assert!(looked.contains("couldn't be looked at"), "{rem:?}");
+        assert!(h.user("shut").join("plugin.json").is_file());
+        assert!(read_records(h.data()).contains_key("shut"));
+    }
+}
+
+#[test]
 fn sidecar_paths_and_official_entry_digests_reach_the_launcher() {
     let h = Harness::new();
     let tool = r#"{"manifest":2,"name":"tool","title":"Tool","icon":"hammer","sidecar":{"run":["bin/tool","--flag"]}}"#;

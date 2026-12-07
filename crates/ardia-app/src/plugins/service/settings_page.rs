@@ -257,7 +257,24 @@ impl PluginService {
 
     fn remove_user_folder(&self, name: &str, folder_id: &str) -> Result<Option<String>, String> {
         let entry = self.folders.user_root().join(name);
-        if std::fs::symlink_metadata(&entry).is_ok() {
+        let present = match std::fs::symlink_metadata(&entry) {
+            Ok(_) => true,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                false
+            }
+            Err(error) => {
+                log::warn!("[plugins] {name}'s folder couldn't be looked at: {error}");
+                return Err(format!(
+                    "Its folder couldn't be looked at, so nothing was deleted: {error}."
+                ));
+            }
+        };
+        if present {
             if super::super::folders::folder_id(&entry).as_deref() != Some(folder_id) {
                 log::warn!("[plugins] another folder took {name}'s place, so nothing was removed");
                 return Err("Another folder took its place while it was being removed, so nothing was deleted. Try again.".into());
@@ -346,7 +363,41 @@ impl PluginService {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Weak};
+
     use super::*;
+    use crate::plugins::{CoordinatorEnv, PluginFolders};
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_looked_at_is_not_reported_removed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let data = std::fs::canonicalize(dir.path()).unwrap();
+        let service = PluginService::new(
+            PluginFolders::new(data.clone(), data.join("config")),
+            Arc::new(CoordinatorEnv::new(Weak::new())),
+        );
+        let plugins = service.folders.user_root();
+        let shut = plugins.join("shut");
+        std::fs::create_dir_all(&shut).unwrap();
+        std::fs::write(shut.join("plugin.json"), "{}").unwrap();
+
+        assert_eq!(service.remove_user_folder("never-there", "id"), Ok(None));
+
+        std::fs::set_permissions(&plugins, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let blind = std::fs::symlink_metadata(&shut)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied);
+        let answer = blind.then(|| service.remove_user_folder("shut", "id"));
+        std::fs::set_permissions(&plugins, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        if let Some(answer) = answer {
+            let said = answer.expect_err("a folder nobody could look at is not a removed one");
+            assert!(said.contains("couldn't be looked at"), "{said}");
+            assert!(shut.join("plugin.json").is_file());
+        }
+    }
 
     #[test]
     fn process_lines_match_the_old_plugins_pane() {
