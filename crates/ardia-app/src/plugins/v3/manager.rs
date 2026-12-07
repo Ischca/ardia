@@ -183,6 +183,8 @@ impl Manager {
             .collect();
         self.pillar_shared.reconcile_orphans(keep);
         self.pillar_shared.set_safe(self.refuses_in_safe_mode());
+        self.reconcile_programs_at_start();
+        self.migrate_at_start();
         for id in self.ids() {
             if !self.refuses_in_safe_mode()
                 && self
@@ -362,6 +364,9 @@ impl Manager {
                 .map_err(|problems| problems.join("; "))?;
             (entry.found.dir.clone(), entry.found.source, manifest)
         };
+        if let Some(problem) = self.official_runtime_problem(id, &dir, manifest.official) {
+            return Err(problem);
+        }
         let effective = {
             let book = self.book.lock();
             let grants = book
