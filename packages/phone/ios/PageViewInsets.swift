@@ -142,7 +142,7 @@ extension PageView {
   }
 
   func applyFittedViewport() {
-    if refreshPageFit() { applyObscuredInsets() }
+    if refreshPageFit() { applyObscuredInsets(refreshFit: false) }
   }
 
   @discardableResult
@@ -161,9 +161,9 @@ extension PageView {
     return true
   }
 
-  func applyObscuredInsets() {
+  func applyObscuredInsets(refreshFit: Bool = true) {
     guard let hostedWebView, hostedWebView.superview === self else { return }
-    refreshPageFit()
+    if refreshFit { refreshPageFit() }
     let scrollView = hostedWebView.scrollView
     let isInteracting = Self.isScrollActive(hostedWebView)
     let isEditing = Self.isEditing(hostedWebView)
