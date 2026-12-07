@@ -143,3 +143,35 @@ fn native_async_handlers_and_controlled_inputs_round_trip(app: &mut TestAppConte
     emit(&emitter, &view, &mut cx, "change", "abcx", "ABC");
     emit(&emitter, &view, &mut cx, "submit", "ABC", "");
 }
+
+const QUEUED_APP: &str = r#"
+import { Probe } from "ardia/widgets";
+export default function App(_props: {}, cx: any) {
+  const [draft, setDraft] = cx.useState("ABC");
+  return (
+    <Probe
+      value={draft}
+      onChange={(next: string) => {
+        Promise.resolve().then(() => setDraft(next.toUpperCase().slice(0, 3)));
+      }}
+    />
+  );
+}
+"#;
+
+#[gpui::test]
+fn queued_equal_value_setter_answers_a_rejected_keystroke(app: &mut TestAppContext) {
+    let emitter = Arc::new(Mutex::new(None));
+    let mut widgets = NativeWidgetRegistry::new();
+    widgets
+        .register(
+            "Probe",
+            Arc::new(Probe {
+                emitter: emitter.clone(),
+            }),
+        )
+        .unwrap();
+    let runtime = spawn(config(&[("app.tsx", QUEUED_APP)]).widgets(Arc::new(widgets)));
+    let (view, mut cx) = open(app, &runtime, MountSpec::new("app.tsx"));
+    emit(&emitter, &view, &mut cx, "change", "abcx", "ABC");
+}

@@ -301,7 +301,6 @@ let current = null;
 const PromiseCtor = Promise;
 const promiseThen = Promise.prototype.then;
 const promiseResolve = Promise.resolve.bind(Promise);
-let dispatching = false;
 const isObjectLike = (value) => value !== null && (typeof value === "object" || typeof value === "function");
 const flat = (value) => String(value).trim().replace(/\s+/g, "_");
 const tokenish = /^[a-z][a-z0-9-]*(\/[0-9]+)?$/;
@@ -445,7 +444,7 @@ const makeCx = (view) => ({
     if (index >= view.hooks.length) view.hooks.push(typeof initial === "function" ? initial() : initial);
     const set = (next) => {
       const value = typeof next === "function" ? next(view.hooks[index]) : next;
-      if (Object.is(value, view.hooks[index]) && !dispatching) return;
+      if (Object.is(value, view.hooks[index]) && !view.pendingAnswer) return;
       view.hooks[index] = value;
       dirty.add(view.id);
     };
@@ -503,7 +502,7 @@ const ui = Object.freeze({
     if (typeof target !== "function") throw new TypeError("ardia/ui: " + spec + " has no view export named " + exportName);
     const props = jsonParse(propsJson);
     const gen = Number.isFinite(generationBase) && generationBase > 0 ? generationBase : 0;
-    const view = { id, hooks: [], hook: 0, handlers: [], gen, props, cx: null, render: null, hasAsyncError: false, asyncError: null, subs: new Set() };
+    const view = { id, hooks: [], hook: 0, handlers: [], gen, props, cx: null, render: null, hasAsyncError: false, asyncError: null, pendingAnswer: false, subs: new Set() };
     view.cx = makeCx(view);
     views.set(id, view);
     if (target.prototype && typeof target.prototype.render === "function") {
@@ -530,6 +529,7 @@ const ui = Object.freeze({
     if (view.hasAsyncError) { const error = view.asyncError; view.hasAsyncError = false; view.asyncError = null; throw error; }
     view.handlers = [];
     view.hook = 0;
+    view.pendingAnswer = false;
     view.gen++;
     const previous = current;
     current = view;
@@ -548,12 +548,11 @@ const ui = Object.freeze({
     if (!callback) return false;
     const previous = current;
     current = view;
-    dispatching = true;
+    view.pendingAnswer = true;
     let result;
     try {
       result = callback(jsonParse(payloadJson), view.cx);
     } finally {
-      dispatching = false;
       current = previous;
     }
     if (isObjectLike(result)) {
