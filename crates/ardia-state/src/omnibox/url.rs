@@ -69,6 +69,64 @@ const PASSTHROUGH: [&str; 7] = [
     "facetime:",
     "view-source:",
 ];
+const WEBMAIL_DOMAINS: [&str; 47] = [
+    "gmail.com",
+    "googlemail.com",
+    "icloud.com",
+    "me.com",
+    "mac.com",
+    "outlook.com",
+    "hotmail.com",
+    "hotmail.co.uk",
+    "live.com",
+    "msn.com",
+    "yahoo.com",
+    "yahoo.co.uk",
+    "yahoo.co.jp",
+    "ymail.com",
+    "rocketmail.com",
+    "proton.me",
+    "protonmail.com",
+    "protonmail.ch",
+    "pm.me",
+    "aol.com",
+    "fastmail.com",
+    "hey.com",
+    "zoho.com",
+    "zohomail.com",
+    "gmx.com",
+    "gmx.net",
+    "gmx.de",
+    "web.de",
+    "mail.com",
+    "yandex.com",
+    "yandex.ru",
+    "mail.ru",
+    "qq.com",
+    "163.com",
+    "126.com",
+    "naver.com",
+    "tutanota.com",
+    "tuta.com",
+    "tuta.io",
+    "duck.com",
+    "comcast.net",
+    "verizon.net",
+    "att.net",
+    "sbcglobal.net",
+    "btinternet.com",
+    "posteo.de",
+    "mailbox.org",
+];
+const EMAIL_LOCAL_SYMBOLS: &str = "!$%&'*+-=^_`{|}~.";
+const HIDDEN_CHARS: [(char, char); 6] = [
+    ('\u{ad}', '\u{ad}'),
+    ('\u{200b}', '\u{200f}'),
+    ('\u{202a}', '\u{202e}'),
+    ('\u{2060}', '\u{206f}'),
+    ('\u{feff}', '\u{feff}'),
+    ('\u{fff9}', '\u{fffb}'),
+];
 pub const APP_SCHEME: &str = "ardia";
 const APP_PAGES: [&str; 3] = ["history", "bookmarks", "downloads"];
 
@@ -426,6 +484,58 @@ pub fn search_url_for(template: &str, query: &str) -> String {
     }
 }
 
+fn is_hidden_char(c: char) -> bool {
+    c.is_control()
+        || c.is_whitespace()
+        || HIDDEN_CHARS
+            .iter()
+            .any(|(first, last)| (*first..=*last).contains(&c))
+}
+
+fn is_email_local_part(local: &str) -> bool {
+    !local.is_empty()
+        && local.len() <= 64
+        && !local.starts_with('.')
+        && !local.ends_with('.')
+        && !local.contains("..")
+        && local.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || EMAIL_LOCAL_SYMBOLS.contains(c)
+                || (c >= '\u{a1}' && !is_hidden_char(c))
+        })
+}
+
+fn is_webmail_domain(domain: &str) -> bool {
+    WEBMAIL_DOMAINS
+        .iter()
+        .any(|webmail| webmail.eq_ignore_ascii_case(domain))
+}
+
+pub fn email_domain_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let address = trimmed
+        .strip_prefix('<')
+        .and_then(|inner| inner.strip_suffix('>'))
+        .unwrap_or(trimmed);
+    let (local, domain) = address.split_once('@')?;
+    if domain.contains('@')
+        || domain.len() > 253
+        || domain.chars().any(is_hidden_char)
+        || !is_email_local_part(local)
+    {
+        return None;
+    }
+    let domain = domain.to_lowercase();
+    let (_, tld) = domain.rsplit_once('.')?;
+    let public_tld = tlds().contains(tld) || (starts_with_ci(tld, "xn--") && is_tld(tld));
+    (public_tld && is_host_name(&domain) && !is_local_host(&domain) && !is_webmail_domain(&domain))
+        .then(|| format!("https://{domain}"))
+}
+
+fn address_url(input: &str) -> Option<String> {
+    fixup_url(input).or_else(|| email_domain_url(input))
+}
+
 pub fn resolve_input(raw: &str, search_template: &str) -> String {
     let input = raw.trim();
     if input.is_empty() {
@@ -438,7 +548,7 @@ pub fn resolve_input(raw: &str, search_template: &str) -> String {
             search_url_for(search_template, query)
         };
     }
-    fixup_url(input).unwrap_or_else(|| search_url_for(search_template, input))
+    address_url(input).unwrap_or_else(|| search_url_for(search_template, input))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -452,7 +562,7 @@ pub fn classify(raw: &str) -> InputKind {
     match input.strip_prefix('?') {
         Some(query) => InputKind::Search(query.trim().to_owned()),
         None => {
-            fixup_url(input).map_or_else(|| InputKind::Search(input.to_owned()), InputKind::Url)
+            address_url(input).map_or_else(|| InputKind::Search(input.to_owned()), InputKind::Url)
         }
     }
 }
@@ -840,7 +950,11 @@ pub fn classify_paste(text: &str) -> Option<PasteAction> {
     }
     let spaced_ok = !trimmed.chars().any(char::is_whitespace)
         || spaced_address(trimmed).is_some_and(|s| s.certain);
-    let url = if spaced_ok { fixup_url(trimmed) } else { None };
+    let url = if spaced_ok {
+        address_url(trimmed)
+    } else {
+        None
+    };
     match url {
         Some(url) if !starts_with_ci(&url, "about:") && !starts_with_ci(&url, "data:") => {
             Some(PasteAction::Go(clean_url(&url)))
@@ -1213,7 +1327,149 @@ mod tests {
         );
     }
 
+    #[test]
+    fn custom_domain_emails_open_their_bare_domain() {
+        for (email, site) in [
+            ("haroon@jamil.no", "https://jamil.no"),
+            ("  Haroon@Jamil.NO  ", "https://jamil.no"),
+            ("ops@mail.acme.io", "https://mail.acme.io"),
+            ("first.last+tag@jamil.no", "https://jamil.no"),
+            ("<haroon@jamil.no>", "https://jamil.no"),
+            ("haroon@münchen.de", "https://münchen.de"),
+            ("haroon@MÜNCHEN.DE", "https://münchen.de"),
+            ("haroon@xn--mnchen-3ya.de", "https://xn--mnchen-3ya.de"),
+            ("ivan@пример.рф", "https://пример.рф"),
+            ("josé@jamil.no", "https://jamil.no"),
+            ("paypal.com@evil.com", "https://evil.com"),
+        ] {
+            assert_eq!(email_domain_url(email).as_deref(), Some(site), "{email}");
+            assert_eq!(fixup_url(email), None, "{email}");
+            assert_eq!(resolve_input(email, GOOGLE), site, "{email}");
+            assert_eq!(classify(email), InputKind::Url(site.into()), "{email}");
+            assert_eq!(
+                classify_paste(email),
+                Some(PasteAction::Go(site.into())),
+                "{email}"
+            );
+            assert!(!email_domain_url(email).unwrap().contains('@'));
+        }
+    }
+
+    #[test]
+    fn webmail_emails_stay_searches() {
+        for email in [
+            "haroon@gmail.com",
+            "Haroon@GMAIL.com",
+            "foo@icloud.com",
+            "a@proton.me",
+            "a@outlook.com",
+            "a@hotmail.com",
+            "a@yahoo.co.uk",
+            "a@pm.me",
+            "a@fastmail.com",
+            "a@hey.com",
+            "a@qq.com",
+            "a@mailbox.org",
+        ] {
+            assert_eq!(email_domain_url(email), None, "{email}");
+            assert_eq!(
+                resolve_input(email, GOOGLE),
+                search_url_for(GOOGLE, email),
+                "{email}"
+            );
+            assert_eq!(classify(email), InputKind::Search(email.into()), "{email}");
+            assert_eq!(
+                classify_paste(email),
+                Some(PasteAction::Search(email.into())),
+                "{email}"
+            );
+        }
+        assert_eq!(
+            email_domain_url("a@mail.gmail.com").as_deref(),
+            Some("https://mail.gmail.com")
+        );
+    }
+
+    #[test]
+    fn malformed_or_dangerous_email_shapes_never_become_email_sites() {
+        for input in [
+            "https://paypal.com@evil.com",
+            "http://user@host.com",
+            "https://user@host.com",
+            "mailto:haroon@jamil.no",
+            "javascript:haroon@jamil.no",
+            "evil.com/x@victim.com",
+            "user:pass@jamil.no",
+            "foo@bar.com:8080",
+            "foo@bar.com/path",
+            "haroon@jamil.no/path",
+            "haroon@jamil.no?x=1",
+            "haroon@jamil.no#top",
+            "haroon@jamil.no.",
+            "haroon@jamil..no",
+            "haroon@-jamil.no",
+            "haroon@jamil.notatld",
+            "haroon@localhost",
+            "haroon@127.0.0.1",
+            "haroon@[::1]",
+            "haroon@foo.local",
+            "haroon@foo.internal",
+            "haroon@foo.lan",
+            "haroon@foo.test",
+            "haroon@foo.localhost",
+            "haroon@router.home.arpa",
+            "haroon@jamil",
+            "@jamil.no",
+            "haroon@",
+            "haroon@@jamil.no",
+            "a@b@jamil.no",
+            ".haroon@jamil.no",
+            "haroon.@jamil.no",
+            "har..oon@jamil.no",
+            "\"haroon\"@jamil.no",
+            "har oon@jamil.no",
+            "haroon @jamil.no",
+            "haroon@jam il.no",
+            "haroon@jamil.no extra",
+            "har\u{202e}oon@jamil.no",
+            "haroon@jam\u{200b}il.no",
+            "haroon\u{0}@jamil.no",
+            "<haroon@jamil.no",
+            "haroon@jamil.no>",
+            "<<haroon@jamil.no>>",
+            "har<oon@jamil.no",
+            "haroon@jamil.no\\x",
+        ] {
+            assert_eq!(email_domain_url(input), None, "{input:?}");
+            let resolved = resolve_input(input, GOOGLE);
+            assert!(
+                !resolved.starts_with("https://jamil.no")
+                    && !resolved.starts_with("https://victim.com"),
+                "{input:?} -> {resolved}"
+            );
+        }
+        assert_eq!(
+            email_domain_url(&format!("{}@jamil.no", "a".repeat(65))),
+            None
+        );
+        assert_eq!(
+            email_domain_url(&format!("a@{}.no", "b.".repeat(130))),
+            None
+        );
+    }
+
     proptest! {
+        #[test]
+        fn email_sites_are_bare_https_hosts(input in "\\PC{0,40}") {
+            if let Some(url) = email_domain_url(&input) {
+                let host = url.strip_prefix("https://").expect("https");
+                prop_assert!(!host.contains(['@', ':', '/', '?', '#', '[', ']']), "{}", url);
+                prop_assert!(!host.chars().any(is_hidden_char), "{}", url);
+                prop_assert!(!is_webmail_domain(host));
+                prop_assert!(!is_local_host(host));
+            }
+        }
+
         #[test]
         fn fixup_never_panics_and_never_returns_javascript(input in "\\PC{0,40}") {
             if let Some(url) = fixup_url(&input) {
