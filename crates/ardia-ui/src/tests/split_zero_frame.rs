@@ -120,9 +120,9 @@ const EXPECTED_DOTS: [(f32, [f32; 5]); 2] = [
     (2.0, [2.0, 2.0, 2.0, 2.0, 3.0]),
 ];
 
-const INTERFACE_SIZES: [f32; 5] = [0.8, 0.9, 1.0, 1.25, 1.5];
+const INTERFACE_SIZES: [f64; 5] = [0.8, 0.9, 1.0, 1.25, 1.5];
 
-fn expected_dots(interface: f32, device: f32) -> f32 {
+fn expected_dots(interface: f64, device: f32) -> f32 {
     let size = INTERFACE_SIZES
         .iter()
         .position(|known| (known - interface).abs() < 1e-4)
@@ -210,7 +210,7 @@ fn the_hairline_keeps_one_steady_device_width_at_every_interface_size(cx: &mut T
     for interface in INTERFACE_SIZES {
         setting(&browser, cx, "interfaceScale", serde_json::json!(interface));
         assert!(
-            (crate::scale::current() - interface).abs() < 1e-4,
+            (f64::from(crate::scale::current()) - interface).abs() < 1e-4,
             "the interface size {interface} took effect, found {}",
             crate::scale::current()
         );
