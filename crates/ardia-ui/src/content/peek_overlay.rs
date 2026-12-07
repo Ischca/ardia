@@ -6,10 +6,11 @@ use ardia_state::splits::MAX_SPLIT_PANES;
 use ardia_state::tabs::Tab;
 use ardia_state::{Action, BrowserState, TabId};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Hsla, IntoElement, MouseButton, ParentElement, PinchEvent, SharedString,
-    Styled, Window, div, prelude::*,
+    AnyElement, App, Hsla, Image, IntoElement, MouseButton, ObjectFit, ParentElement, PinchEvent,
+    SharedString, Styled, Window, div, img, prelude::*,
 };
 
 use crate::content::peek_motion::{Affine, PeekFrame, StageGeometry, stage_geometry, stage_input};
@@ -193,6 +194,55 @@ pub struct PeekShown {
 
 pub const LEAST_SHOWN_OPACITY: f32 = 0.01;
 
+#[derive(Clone)]
+pub struct PageStill {
+    pub picture: Arc<Image>,
+    pub frame: Rect,
+}
+
+#[derive(Clone, Default)]
+pub enum PeekBackdrop {
+    #[default]
+    OverPage,
+    UnderPage(Option<PageStill>),
+}
+
+impl PeekBackdrop {
+    pub fn page_sits_above(&self) -> bool {
+        matches!(self, PeekBackdrop::UnderPage(_))
+    }
+
+    fn still(&self) -> Option<&PageStill> {
+        match self {
+            PeekBackdrop::UnderPage(still) => still.as_ref(),
+            PeekBackdrop::OverPage => None,
+        }
+    }
+}
+
+fn page_still_layer(still: &PageStill, area: Rect, radius: f32) -> AnyElement {
+    let frame = still.frame;
+    div()
+        .id("peek-backdrop")
+        .debug_selector(|| "peek-backdrop".into())
+        .absolute()
+        .left(px(frame.x - area.x))
+        .top(px(frame.y - area.y))
+        .w(px(frame.w))
+        .h(px(frame.h))
+        .rounded(px(radius))
+        .overflow_hidden()
+        .child(
+            img(Arc::clone(&still.picture))
+                .absolute()
+                .inset_0()
+                .size_full()
+                .object_fit(ObjectFit::Fill),
+        )
+        .child(crate::content::web_slot::page_hole(radius))
+        .into_any_element()
+}
+
 fn placed(rest: Rect, transform: Affine) -> (Rect, f32) {
     let shown = transform.apply(rest);
     let x = shown.x + shown.w / 2.0 - rest.w / 2.0;
@@ -230,7 +280,13 @@ pub fn resting_stage(c: &Chrome, page: Rect) -> PeekShown {
     }
 }
 
-pub fn peek_overlay(c: &Chrome, tab: &Tab, body: AnyElement, shown: PeekShown) -> AnyElement {
+pub fn peek_overlay(
+    c: &Chrome,
+    tab: &Tab,
+    body: AnyElement,
+    shown: PeekShown,
+    backdrop: &PeekBackdrop,
+) -> AnyElement {
     let p = c.p;
     let area = c.layout.card;
     let radius = c.layout.frame.radius;
@@ -257,6 +313,11 @@ pub fn peek_overlay(c: &Chrome, tab: &Tab, body: AnyElement, shown: PeekShown) -
     let chrome_alpha = f.card_alpha * f.chrome_alpha;
     let chrome_shown = chrome_alpha >= LEAST_SHOWN_OPACITY;
     let scrim_shown = f.scrim_alpha >= LEAST_SHOWN_OPACITY;
+    let page_above = backdrop.page_sits_above();
+    let still = backdrop
+        .still()
+        .filter(|_| scrim_shown)
+        .map(|still| page_still_layer(still, area, radius));
     let (chrome_at, chrome_scale) = placed(card, f.card);
     let (page_at, page_scale) = placed(g.page, f.page);
     let page_scale_safe = page_scale.max(1e-3);
@@ -276,6 +337,9 @@ pub fn peek_overlay(c: &Chrome, tab: &Tab, body: AnyElement, shown: PeekShown) -
         .when(chrome_shown, |this| {
             this.occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        })
+        .when(chrome_shown && page_above, |this| {
+            this.child(crate::content::web_slot::page_hole(SMALL_WINDOW_RADIUS))
         })
         .shadow(vec![shadow(
             gpui::black().opacity(frame.shadow_opacity),
@@ -397,6 +461,9 @@ pub fn peek_overlay(c: &Chrome, tab: &Tab, body: AnyElement, shown: PeekShown) -
                     .border_color(p.popover_border)
                     .shadow(vec![shadow(p.shadow.opacity(0.5), 1., 4.)])
                     .child(shaped_small_button(c, button, SMALL_BAR_BUTTON / 2.0))
+                    .when(scrim_shown && page_above, |this| {
+                        this.child(crate::content::web_slot::page_hole(SMALL_BAR_BUTTON / 2.0))
+                    })
             }))
     });
     let chrome = pinchable(chrome, shown.on_pinch.as_ref());
@@ -442,6 +509,7 @@ pub fn peek_overlay(c: &Chrome, tab: &Tab, body: AnyElement, shown: PeekShown) -
         .h(px(area.h))
         .occlude();
     pinchable(overlay, shown.on_pinch.as_ref())
+        .children(still)
         .child(
             div()
                 .id("peek-scrim")
@@ -452,7 +520,7 @@ pub fn peek_overlay(c: &Chrome, tab: &Tab, body: AnyElement, shown: PeekShown) -
                 .rounded(px(radius))
                 .bg(gpui::black().opacity(scrim))
                 .opacity(f.scrim_alpha.clamp(0.0, 1.0))
-                .when(scrim_shown, |this| {
+                .when(scrim_shown && !page_above, |this| {
                     this.child(crate::content::web_slot::page_hole(radius))
                 })
                 .when(scrim_shown, |this| {

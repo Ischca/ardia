@@ -1177,6 +1177,7 @@ impl AppCoordinator {
                 bridge.shown.remove(&window);
                 bridge.page_slots.remove(&window);
                 bridge.page_holes.remove(&window);
+                bridge.peek_stills.forget_window(&window);
                 bridge.mounted_viewports.remove(&window);
                 bridge.chrome_recoverable.remove(&window);
                 bridge.placed_slots.remove(&window);

@@ -137,6 +137,7 @@ mod page_window_drag;
 pub mod page_zoom;
 pub mod password_app_pairing;
 pub mod peek_links;
+pub mod peek_stills;
 pub mod pin_handoff;
 pub mod pip_activation;
 pub mod pip_telemetry;

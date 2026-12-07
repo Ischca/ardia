@@ -1,11 +1,11 @@
 use std::rc::Rc;
 use std::time::Instant;
 
-use ardia_state::{Action, Topics};
+use ardia_state::{Action, TabId, Topics};
 use gpui::{Context, PinchEvent, Window};
 
 use crate::content::peek_motion::{DriveInput, PeekOutcome, PeekPhase, stage_input};
-use crate::content::peek_overlay::{PeekShown, peek_click_point};
+use crate::content::peek_overlay::{PageStill, PeekBackdrop, PeekShown, peek_click_point};
 use crate::window::browser_window::BrowserWindowView;
 use crate::window::layout::{ChromeLayout, Rect};
 
@@ -63,6 +63,29 @@ impl BrowserWindowView {
         if shown.is_some() && self.peek_motion.motion().animating() {
             window.request_animation_frame();
         }
+    }
+
+    pub(crate) fn peek_backdrop(
+        &self,
+        page_sits_above: bool,
+        peeking: bool,
+        under: Option<&TabId>,
+        page: Rect,
+    ) -> PeekBackdrop {
+        if !page_sits_above {
+            return PeekBackdrop::OverPage;
+        }
+        let under = under
+            .filter(|_| peeking)
+            .filter(|tab| self.state.split_of(tab.as_str()).is_none());
+        let still = self.host.peek_backdrop(&self.window_id, under);
+        if !peeking {
+            return PeekBackdrop::OverPage;
+        }
+        PeekBackdrop::UnderPage(still.map(|picture| PageStill {
+            picture,
+            frame: page,
+        }))
     }
 
     pub(crate) fn peek_shown(&self, cx: &mut Context<Self>) -> Option<PeekShown> {

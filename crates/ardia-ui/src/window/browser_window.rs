@@ -5608,6 +5608,12 @@ impl BrowserWindowView {
             .filter(|_| !page_full)
             .and_then(|peek| state.tab(peek.tab_id.as_str()).cloned());
         let peek_shown = peek_tab.as_ref().and_then(|_| self.peek_shown(cx));
+        let peek_backdrop = self.peek_backdrop(
+            page_slots.is_some(),
+            peek_tab.is_some(),
+            active_id.as_ref(),
+            layout.page(),
+        );
         let site_leaving = crate::popovers::closing::site_panel_leaving(
             self.window_id.as_str(),
             popover.as_ref(),
@@ -6150,7 +6156,13 @@ impl BrowserWindowView {
                         let rect = Rect::new(0.0, 0.0, stage_page.w, stage_page.h);
                         this.child(self.find_bar_on(&chrome, tab, rect, live))
                     });
-                this.child(peek_overlay(&chrome, tab, body.into_any_element(), shown))
+                this.child(peek_overlay(
+                    &chrome,
+                    tab,
+                    body.into_any_element(),
+                    shown,
+                    &peek_backdrop,
+                ))
             })
             .children(sidebar_edge.filter(|_| !root_replaced))
             .when_some(layout.peek.filter(|_| !root_replaced), |this, rect| {
