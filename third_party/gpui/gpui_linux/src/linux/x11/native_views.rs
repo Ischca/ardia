@@ -126,9 +126,11 @@ fn rounded_rect_bands(rect: [i32; 4], radii: [f64; 4]) -> Option<Vec<[i32; 4]>> 
     if width <= 0 || height <= 0 {
         return None;
     }
+    let (w, h) = (f64::from(width), f64::from(height));
+    let limit = w.min(h) / 2.;
     let radii = radii.map(|radius| {
         if radius.is_finite() {
-            radius.max(0.)
+            radius.clamp(0., limit)
         } else {
             0.
         }
@@ -137,17 +139,6 @@ fn rounded_rect_bands(rect: [i32; 4], radii: [f64; 4]) -> Option<Vec<[i32; 4]>> 
         return None;
     }
     let [top_left, top_right, bottom_right, bottom_left] = radii;
-    let (w, h) = (f64::from(width), f64::from(height));
-    let fit = [
-        w / (top_left + top_right),
-        w / (bottom_left + bottom_right),
-        h / (top_left + bottom_left),
-        h / (top_right + bottom_right),
-    ]
-    .into_iter()
-    .filter(|ratio| ratio.is_finite())
-    .fold(1f64, f64::min);
-    let [top_left, top_right, bottom_right, bottom_left] = radii.map(|radius| radius * fit);
     let mut bands: Vec<[i32; 4]> = Vec::new();
     for row in 0..height {
         let center = f64::from(row) + 0.5;
@@ -1205,16 +1196,8 @@ mod tests {
                 1.,
             )
             .expect("a rounded rect is shaped");
-            let fit = [
-                f64::from(width) / (radii[0] + radii[1]),
-                f64::from(width) / (radii[3] + radii[2]),
-                f64::from(height) / (radii[0] + radii[3]),
-                f64::from(height) / (radii[1] + radii[2]),
-            ]
-            .into_iter()
-            .filter(|ratio| ratio.is_finite())
-            .fold(1f64, f64::min);
-            let fitted = radii.map(|radius| radius * fit);
+            let limit = f64::from(width.min(height)) / 2.;
+            let fitted = radii.map(|radius| radius.min(limit));
             for y in 0..height {
                 for x in 0..width {
                     assert_eq!(
@@ -1296,6 +1279,15 @@ mod tests {
         let shape = rounded_container_shape(&visible, radii, 1.).expect("shaped");
         assert!(!kept(&shape, 0, 0) && !kept(&shape, 599, 399));
         assert!(kept(&shape, 300, 200));
+    }
+
+    #[test]
+    fn each_corner_is_capped_at_half_the_shorter_side_like_the_hit_test() {
+        let short = placement([0, 0, 120, 12], [0, 0, 120, 12], true);
+        let shape = rounded_container_shape(&short, corners(0., 10.), 1.).expect("shaped");
+        assert!(kept(&shape, 4, 11) && !kept(&shape, 3, 11));
+        assert!(kept(&shape, 115, 11) && !kept(&shape, 116, 11));
+        assert!(kept(&shape, 0, 5) && kept(&shape, 119, 5));
     }
 
     #[test]
