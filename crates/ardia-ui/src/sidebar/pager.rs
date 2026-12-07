@@ -6,9 +6,9 @@ use ardia_state::ProfileId;
 
 pub use crate::swipe_pager::{
     CANCEL_DOMINANCE, Gate, Phase, RELEASE_VELOCITY, RUBBER_COEFFICIENT, RUBBER_LIMIT,
-    SETTLE_RESPONSE, START_DISTANCE, START_DOMINANCE, WHEEL_BURST, WHEEL_COOLDOWN, banded,
-    banded_between, critically_damped, release_target, rubber_band, sample_velocity, settle_omega,
-    start_gate, stray_phase,
+    SETTLE_RESPONSE, START_DISTANCE, START_DOMINANCE, WHEEL_BURST, WHEEL_COOLDOWN, WHEEL_QUIET,
+    banded, banded_between, critically_damped, release_target, rubber_band, sample_velocity,
+    settle_omega, start_gate, stray_phase,
 };
 use crate::swipe_pager::{REST, SwipePager, Track, WheelBurst};
 
@@ -41,6 +41,14 @@ struct Pages {
     detent: usize,
 }
 
+fn profile_wheel() -> WheelBurst {
+    if cfg!(target_os = "macos") {
+        WheelBurst::default()
+    } else {
+        WheelBurst::held_until_quiet(WHEEL_QUIET)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pager {
     profile: Option<ProfileId>,
@@ -58,7 +66,7 @@ impl Default for Pager {
             swipe: SwipePager::new(TRACKING_SCALE, 0.0),
             pages: None,
             index: 0,
-            wheel: WheelBurst::default(),
+            wheel: profile_wheel(),
             own_switch: None,
         }
     }
@@ -622,6 +630,96 @@ mod tests {
                 "a fast spin pages once, then cools down"
             );
         }
+    }
+
+    fn unphased_swipe(
+        pager: &mut Pager,
+        from: Instant,
+        span: Duration,
+        every: Duration,
+        dx: f32,
+        lines: bool,
+    ) -> Vec<i32> {
+        let mut pages = Vec::new();
+        let mut at = Duration::ZERO;
+        while at <= span {
+            pages.extend(pager.wheel(dx, lines, from + at));
+            at += every;
+        }
+        pages
+    }
+
+    fn linux_pager() -> Pager {
+        Pager {
+            wheel: WheelBurst::held_until_quiet(WHEEL_QUIET),
+            ..Pager::default()
+        }
+    }
+
+    #[test]
+    fn one_unphased_x11_touchpad_swipe_pages_at_most_one_profile() {
+        let now = crate::sidebar::motion_clock::now();
+        let ms = Duration::from_millis;
+        let mut held = linux_pager();
+        assert_eq!(
+            unphased_swipe(&mut held, now, ms(1200), ms(8), -0.15, true),
+            vec![1],
+            "an X11 smooth-scroll swipe arrives as phaseless Lines events and must page once"
+        );
+        let mut cooled = Pager {
+            wheel: WheelBurst::default(),
+            ..Pager::default()
+        };
+        assert!(
+            unphased_swipe(&mut cooled, now, ms(1200), ms(8), -0.15, true).len() > 3,
+            "a cooldown alone re-arms mid-swipe and blows through every profile"
+        );
+    }
+
+    #[test]
+    fn one_unphased_wayland_touchpad_swipe_pages_at_most_one_profile() {
+        let now = crate::sidebar::motion_clock::now();
+        let ms = Duration::from_millis;
+        let mut pager = linux_pager();
+        assert_eq!(
+            unphased_swipe(&mut pager, now, ms(900), ms(10), 6.0, false),
+            vec![-1],
+            "a Wayland finger swipe arrives as phaseless Pixels events and must page once"
+        );
+    }
+
+    #[test]
+    fn lifting_between_linux_swipes_pages_once_per_swipe() {
+        let now = crate::sidebar::motion_clock::now();
+        let ms = Duration::from_millis;
+        let mut pager = linux_pager();
+        let first = unphased_swipe(&mut pager, now, ms(600), ms(8), -6.0, false);
+        let lift = now + ms(600) + WHEEL_QUIET + ms(40);
+        let second = unphased_swipe(&mut pager, lift, ms(600), ms(8), -6.0, false);
+        let back = lift + ms(600) + WHEEL_QUIET + ms(40);
+        let third = unphased_swipe(&mut pager, back, ms(600), ms(8), 6.0, false);
+        assert_eq!((first, second, third), (vec![1], vec![1], vec![-1]));
+    }
+
+    #[test]
+    fn a_pause_inside_the_quiet_window_stays_one_linux_swipe() {
+        let now = crate::sidebar::motion_clock::now();
+        let ms = Duration::from_millis;
+        let mut pager = linux_pager();
+        let first = unphased_swipe(&mut pager, now, ms(300), ms(8), -0.2, true);
+        let resume = now + ms(296) + WHEEL_QUIET;
+        let rest = unphased_swipe(&mut pager, resume, ms(500), ms(8), -0.2, true);
+        assert_eq!((first, rest), (vec![1], vec![]));
+    }
+
+    #[test]
+    fn only_platforms_without_scroll_phases_hold_the_wheel_until_quiet() {
+        let expected = if cfg!(target_os = "macos") {
+            WheelBurst::default()
+        } else {
+            WheelBurst::held_until_quiet(WHEEL_QUIET)
+        };
+        assert_eq!(Pager::default().wheel, expected);
     }
 
     #[test]
