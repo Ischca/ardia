@@ -182,33 +182,50 @@ fn clipped_hole(whole: Rect, visible: Rect, radius: f64) -> Vec<PageHole> {
     let (left, top, right, bottom) = edges(whole);
     let (shown_left, shown_top, shown_right, shown_bottom) = edges(visible);
     let corner = (radius.round() as i64).min((right - left).min(bottom - top) / 2);
-    let mut spans: Vec<(i64, i64, i64, i64)> = Vec::new();
-    let mut span = |row_top: i64, row_bottom: i64, inset: i64| {
+    let (body_top, body_bottom) = (top + corner, bottom - corner);
+    let span_at = |inset: i64| {
         let (x0, x1) = (
             (left + inset).max(shown_left),
             (right - inset).min(shown_right),
         );
-        let (y0, y1) = (row_top.max(shown_top), row_bottom.min(shown_bottom));
-        if x0 >= x1 || y0 >= y1 {
-            return;
-        }
-        match spans.last_mut() {
-            Some(last) if last.0 == x0 && last.2 == x1 && last.3 == y0 => last.3 = y1,
-            _ => spans.push((x0, y0, x1, y1)),
-        }
+        (x0 < x1).then_some((x0, x1))
     };
+    let shown_row = |y: i64| y >= shown_top && y < shown_bottom;
+    let mut rects: Vec<(i64, i64, i64, i64)> = Vec::new();
+    let mut corner_spans: Vec<(i64, i64)> = Vec::new();
+    let mut previous = None;
     for row in 0..corner {
-        span(top + row, top + row + 1, region_row_inset(corner, row));
+        let y = top + row;
+        let Some(span) = span_at(region_row_inset(corner, row)).filter(|_| shown_row(y)) else {
+            continue;
+        };
+        if previous == Some(span) {
+            continue;
+        }
+        previous = Some(span);
+        corner_spans.push(span);
+        rects.push((span.0, y, span.1, shown_bottom.min(body_bottom).max(y + 1)));
     }
-    span(top + corner, bottom - corner, 0);
-    for row in (0..corner).rev() {
-        span(
-            bottom - row - 1,
-            bottom - row,
-            region_row_inset(corner, row),
-        );
+    previous = None;
+    for row in 0..corner {
+        let y = bottom - row - 1;
+        let Some(span) = span_at(region_row_inset(corner, row)).filter(|_| shown_row(y)) else {
+            continue;
+        };
+        if previous == Some(span) {
+            continue;
+        }
+        previous = Some(span);
+        corner_spans.push(span);
+        rects.push((span.0, shown_top.max(body_top).min(y), span.1, y + 1));
     }
-    spans
+    let (body_y0, body_y1) = (shown_top.max(body_top), shown_bottom.min(body_bottom));
+    if let Some(span) = span_at(0).filter(|_| body_y0 < body_y1)
+        && !corner_spans.contains(&span)
+    {
+        rects.push((span.0, body_y0, span.1, body_y1));
+    }
+    rects
         .into_iter()
         .map(|(x0, y0, x1, y1)| {
             PageHole::new(
@@ -1543,6 +1560,81 @@ mod tests {
             vec![PageHole::new(Rect::new(0.0, 0.0, 260.0, 160.0), 0.0)],
             "a square shell is one square hole"
         );
+    }
+
+    fn x11_keeps_cut(holes: &[PageHole], scale: f64, x: i64, y: i64) -> bool {
+        holes.iter().any(|hole| {
+            let left = (hole.frame.x / scale).ceil() as i64;
+            let top = (hole.frame.y / scale).ceil() as i64;
+            let right = ((hole.frame.x + hole.frame.width) / scale).floor() as i64;
+            let bottom = ((hole.frame.y + hole.frame.height) / scale).floor() as i64;
+            x >= left && x < right && y >= top && y < bottom
+        })
+    }
+
+    #[test]
+    fn a_clipped_hole_keeps_every_whole_dip_on_an_x11_page_at_twice_scale() {
+        let whole = Rect::new(20.0, 20.0, 300.0, 200.0);
+        let unclipped = [PageHole::new(whole, 12.0)];
+        for visible in [
+            Rect::new(20.0, 20.0, 260.0, 160.0),
+            Rect::new(20.0, 20.0, 300.0, 9.0),
+            Rect::new(20.0, 31.0, 300.0, 189.0),
+            Rect::new(20.0, 20.0, 8.0, 160.0),
+            Rect::new(41.0, 20.0, 279.0, 200.0),
+            Rect::new(20.0, 20.0, 299.0, 200.0),
+        ] {
+            let holes = clipped_hole(whole, visible, 12.0);
+            for dip_y in 5..115 {
+                for dip_x in 5..165 {
+                    let every_device_pixel_shows = (0..2).all(|dy| {
+                        (0..2).all(|dx| {
+                            let (x, y) = (dip_x * 2 + dx, dip_y * 2 + dy);
+                            (x as f64) >= visible.x
+                                && (x as f64) < visible.x + visible.width
+                                && (y as f64) >= visible.y
+                                && (y as f64) < visible.y + visible.height
+                                && engine_cuts(&unclipped, x, y)
+                        })
+                    });
+                    assert_eq!(
+                        x11_keeps_cut(&holes, 2.0, dip_x, dip_y),
+                        every_device_pixel_shows,
+                        "DIP ({dip_x}, {dip_y}) of a shell clipped to {visible:?} at 2x: {holes:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_clipped_hole_rounds_its_corners_to_the_engine_insets() {
+        let holes = clipped_hole(
+            Rect::new(0.0, 0.0, 20.0, 10.0),
+            Rect::new(0.0, 0.0, 15.0, 10.0),
+            4.0,
+        );
+        for (x, y) in [
+            (2, 0),
+            (1, 1),
+            (0, 2),
+            (14, 0),
+            (14, 9),
+            (2, 9),
+            (1, 8),
+            (0, 7),
+        ] {
+            assert!(
+                engine_cuts(&holes, x, y),
+                "({x}, {y}) is inside the rounded shell"
+            );
+        }
+        for (x, y) in [(1, 0), (0, 0), (0, 1), (1, 9), (0, 8), (15, 0), (15, 5)] {
+            assert!(
+                !engine_cuts(&holes, x, y),
+                "({x}, {y}) is outside the clipped shell"
+            );
+        }
     }
 
     #[gpui::test]
