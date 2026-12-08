@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use ardia_state::settings::SettingsPatch;
-use ardia_state::shortcuts::Platform;
 use ardia_state::windows::WindowKind;
 use ardia_state::{Action, PageUpdate};
 use gpui::{MouseButton, TestAppContext, VisualTestContext, WindowHandle, point, px};
@@ -10,7 +9,6 @@ use super::sharing::on as sharing_on;
 use super::support::{Browser, CLICK_REACH};
 use crate::little_ardia::LittleArdiaWindowView;
 use crate::mock::MockUiHost;
-use crate::sidebar::header::native_drag_areas;
 use crate::{OpenWindowTarget, UiHost, open_little_ardia_window};
 
 fn press_left(browser: &Browser, cx: &mut TestAppContext, at: gpui::Point<gpui::Pixels>) {
@@ -177,11 +175,6 @@ fn double_clicking_any_frame_edge_moves_the_window_and_never_zooms(cx: &mut Test
     let _ = sharing.taken("window_drags_native");
     let zooms =
         VisualTestContext::from_window(browser.handle.into(), cx).titlebar_double_click_counter();
-    let drags_per_double_click = if native_drag_areas(Platform::current()) {
-        1
-    } else {
-        2
-    };
 
     for selector in [
         "window-frame-drag-top",
@@ -192,6 +185,13 @@ fn double_clicking_any_frame_edge_moves_the_window_and_never_zooms(cx: &mut Test
         let bounds = browser
             .bounds(cx, selector)
             .unwrap_or_else(|| panic!("{selector} should be present with an 8px frame"));
+        let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::none());
+        assert_eq!(
+            visual.window_control_under_mouse(),
+            None,
+            "{selector} must not be a native caption, whose double-click Windows turns into a zoom"
+        );
         let before = zooms();
         double_click(&browser, cx, bounds.center());
         assert_eq!(
@@ -201,7 +201,7 @@ fn double_clicking_any_frame_edge_moves_the_window_and_never_zooms(cx: &mut Test
         );
         assert_eq!(
             sharing.taken("window_drags_native"),
-            drags_per_double_click,
+            2,
             "each press on {selector} hands the move to the system"
         );
     }

@@ -191,6 +191,7 @@ pub struct X11ClientState {
     graphical_environment: GraphicalEnvironment,
 
     pub(crate) clicks: ClickCount,
+    pub(crate) fast_unseen_presses: crate::fast::x11_unseen_presses::UnseenPresses,
     pub(crate) pinch_scale: f32,
 
     pub(crate) gpu_context: GpuContext,
@@ -450,6 +451,7 @@ impl X11Connection {
             .context("Failed to get XCB atoms")?;
 
         let root = xcb_connection.setup().roots[0].root;
+        crate::fast::x11_unseen_presses::select(&xcb_connection, root).log_err();
         let compositor_present = check_compositor_present(&xcb_connection, root);
         let gtk_frame_extents_supported =
             check_gtk_frame_extents_supported(&xcb_connection, &atoms, root);
@@ -543,6 +545,7 @@ impl X11Connection {
                 loop_handle: handle.clone(),
                 common,
                 clicks: ClickCount::new(Instant::now()),
+                fast_unseen_presses: Default::default(),
                 pinch_scale: 1.0,
                 gpu_context: Rc::new(RefCell::new(None)),
                 compositor_gpu,
@@ -1371,6 +1374,8 @@ impl X11Client {
                 }
                 match button_or_scroll_from_event_detail(event.detail) {
                     Some(ButtonOrScroll::Button(button)) => {
+                        let fields = &mut *state;
+                        fields.fast_unseen_presses.dispatching(&mut fields.clicks);
                         let current_count = state.clicks.press(button, position, Instant::now());
 
                         drop(state);
@@ -1411,6 +1416,12 @@ impl X11Client {
                         log::error!("Unknown x11 button: {}", event.detail);
                     }
                 }
+            }
+            Event::XinputRawButtonPress(event) => {
+                self.0
+                    .borrow_mut()
+                    .fast_unseen_presses
+                    .raw_pressed(event.detail);
             }
             Event::XinputButtonRelease(event) => {
                 let window = self
@@ -1563,7 +1574,6 @@ impl X11Client {
             }
             Event::XinputLeave(event) if crate::fast::x11_pointer_exit::is_exit(self, &event) => {
                 let mut state = self.0.borrow_mut();
-                note_pointer_exit(&mut state.clicks);
 
                 // Set last scroll values to `None` so that a large delta isn't created if scrolling is done outside the window (the valuator is global)
                 reset_all_pointer_device_scroll_positions(&mut state.pointer_device_states);
@@ -3189,16 +3199,12 @@ fn note_xinput_press(clicks: &mut ClickCount, over_gpui: bool) {
     }
 }
 
-fn note_pointer_exit(clicks: &mut ClickCount) {
-    clicks.interrupt();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_press_off_gpui_or_a_pointer_exit_breaks_the_x11_click_sequence() {
+    fn a_press_on_a_window_outside_gpui_breaks_the_x11_click_sequence() {
         let start = Instant::now();
         let bar = point(px(40.0), px(10.0));
         let soon = start + Duration::from_millis(100);
@@ -3211,10 +3217,6 @@ mod tests {
         assert_eq!(clicks.press(MouseButton::Left, bar, start), 1);
         note_xinput_press(&mut clicks, false);
         note_xinput_press(&mut clicks, true);
-        assert_eq!(clicks.press(MouseButton::Left, bar, soon), 1);
-        let mut clicks = ClickCount::new(start);
-        assert_eq!(clicks.press(MouseButton::Left, bar, start), 1);
-        note_pointer_exit(&mut clicks);
         assert_eq!(clicks.press(MouseButton::Left, bar, soon), 1);
     }
 
