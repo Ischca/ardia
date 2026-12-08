@@ -151,6 +151,15 @@ public final class SystemModule: Module {
       onMain { PhoneSystemLinks.shared.sink = nil }
     }
 
+    Function("displayCornerRadius") { () -> Double? in
+      let read = { @MainActor () -> Double? in
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.session.role == .windowApplication }) else { return nil }
+        return Double(PhoneDisplay.cornerRadius(in: scene))
+      }
+      if Thread.isMainThread { return MainActor.assumeIsolated(read) }
+      return DispatchQueue.main.sync { MainActor.assumeIsolated(read) }
+    }
+
     Function("labLog") { (line: String) in
       if PhoneTestBuild.isOn { NSLog("%@", line) }
     }
@@ -245,5 +254,19 @@ enum ProcessStart {
     let start = record.kp_proc.p_un.__p_starttime
     let milliseconds = Double(start.tv_sec) * 1000 + Double(start.tv_usec) / 1000
     return milliseconds > 0 ? milliseconds.rounded() : nil
+  }
+}
+
+@MainActor
+public enum PhoneDisplay {
+  public static func cornerRadius(in scene: UIWindowScene) -> CGFloat {
+    let window = UIWindow(windowScene: scene)
+    let probe = UIView(frame: window.bounds)
+    probe.isUserInteractionEnabled = false
+    probe.accessibilityElementsHidden = true
+    probe.cornerConfiguration = .corners(radius: .containerConcentric())
+    window.addSubview(probe)
+    probe.layoutIfNeeded()
+    return probe.effectiveRadius(corner: .allCorners)
   }
 }

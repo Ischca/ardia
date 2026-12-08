@@ -3478,6 +3478,13 @@ staying under the rising tray) differ.
 
 ### Nested corners (the owner, 2026-11-30)
 
+On iPhone, `SystemModule.displayCornerRadius` reads UIKit's public container-concentric corner configuration through
+`PhoneDisplay.cornerRadius(in:)`. It lays out a full-window probe in a temporary hidden scene-backed window, then
+reads `effectiveRadius(corner:)`; a read before layout returns zero. The window is never made visible or key.
+The synchronous bridge performs all UIKit work on the main thread, including the first read during JS module loading.
+`screenCornerRadius` shares that value across the sheets, page menu and pager. Android keeps its rounded-window-insets
+source. The former SwiftUI glass bar was removed with the native SwiftUI app; native callers can use `PhoneDisplay`.
+
 A rounded shape inside another takes the outer corner less the distance between them (inner radius + padding = outer
 radius), on iPhone and Android alike. Derive it, never type it: `concentricRadius(outer, inset)` in `ui/tokens.ts`,
 `Radius.concentric(outer, inset)` in Swift (`ArdiaDesign/Tokens.swift`) and Kotlin (`com.ardia.design.Radius`), and
