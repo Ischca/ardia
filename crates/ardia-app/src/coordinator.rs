@@ -951,9 +951,6 @@ impl AppCoordinator {
 
     #[cfg(any(unix, windows))]
     fn start_control_socket(self: &Arc<Self>, epoch: u64, retry: Option<u64>) -> bool {
-        if self.is_shutting_down() {
-            return false;
-        }
         let one_start_at_a_time = self.control_socket_start.lock();
         let (path, data_dir, stale) = {
             let mut slot = self.control_socket.lock();
@@ -965,6 +962,9 @@ impl AppCoordinator {
                     return false;
                 }
                 slot.retry_scheduled = false;
+            }
+            if self.is_shutting_down() {
+                return false;
             }
             if slot
                 .server
