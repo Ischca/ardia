@@ -33,7 +33,7 @@ is what Ardia does for it: how it ships, how it's installed, and the contract th
 ## Installing it
 
 On macOS it's the **Command Line** plugin (`spec/plugins-v3.md`): a
-fresh profile is offered it in Settings › Plugins and onboarding, and one click installs it through the consent sheet.
+fresh profile is offered it in Settings › Plugins and onboarding; Install downloads the pinned archive, and turning **Enabled** on in Settings › Plugins activates it.
 Settings › Advanced › Command line has no switch on macOS: it's one line of status ("Not installed." with Open
 Plugins, "On your PATH. It can control Ardia.", or why it isn't on PATH, with Try Again). Once installed it stays: Ardia keeps `~/.local/bin/ardia` linked to its copy in
 `~/Library/Application Support/Ardia/Programs/cli/`, makes a new copy when the app brings a new version (checked against
