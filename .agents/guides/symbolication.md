@@ -15,7 +15,9 @@ symbols are published.
   suspended, and it takes no sample with a debugger attached.
 - The stretch's first sample taken after the stretch began is the one the event keeps, on the `Hang` (`stack`),
   with `samples` (how many of the 3 landed) and `app_active` (`NSApp.isActive` at the 400 ms mark, from
-  `DidBecomeActive`/`DidResignActive`). A freeze the watchdog could not sample (a debugger was attached, every
+  `DidBecomeActive`/`DidResignActive`). Those notifications are delivered by the main thread, so a switch made while
+  it is frozen is only seen once it runs again: `app_active` is the state the freeze began in (the last change the
+  main thread handled), not a live read. A freeze the watchdog could not sample (a debugger was attached, every
   attempt failed, or it only began watching after the freeze did) says `samples: 0` and has no frames, rather than
   borrowing another freeze's stack.
 - Addresses are turned into `image + offset` when the `Hang` is built, from the image ranges the sampler read from dyld
