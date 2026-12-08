@@ -35,8 +35,9 @@ profile in `User Data`, so profiles, tabs and `sync.json` carry over in place. T
 GPUI key store (`sync_engine/keys.rs` `SealedKeyStore`) names the same sealed key `Sync\sync-key-x<hex of device>.dpapi`
 (`os_secrets/sealed_folder.rs`). Both seal with the entropy `ardia-sync-key/v1/<device>` (plus `/test-instance` for a
 scratch folder). When the new name is missing, the key store opens the 0.2.47 name, copies the key to the new name and
-reads it back, and leaves the 0.2.47 file where it is. A new name that exists but can't be opened is never replaced from
-the old one, and a scratch folder never opens a real instance's file. Turning sync off removes both names. A device name
+reads it back, and leaves the 0.2.47 file where it is. When the copy or the read-back fails, sync still gets the 0.2.47
+key and the move is not counted as done. A new name that exists but can't be opened is never replaced from the
+old one, and a scratch folder never opens a real instance's file. Turning sync off removes both names. A device name
 shaped like a new name (`x` or `h` followed only by hex digits) is not looked up under the old name, so it can't be
 mistaken for another device's file.
 
