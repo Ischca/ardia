@@ -6,7 +6,7 @@ use crate::telemetry_events::{ago, bucket};
 
 pub const LAST_WINDOW_RESTORED_EVENT: &str = "last_window_restored";
 pub const LAST_WINDOW_QUITS: &str = "last_window_quits";
-pub const QUITS_WITH_LAST_WINDOW: bool = cfg!(target_os = "linux");
+pub const QUITS_WITH_LAST_WINDOW: bool = cfg!(not(target_os = "macos"));
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LastWindowSource {
@@ -198,6 +198,21 @@ mod tests {
         app.dispatch_quietly(Action::UpsertDownload {
             download: Box::new(row),
         });
+    }
+
+    #[test]
+    fn only_the_mac_keeps_running_once_its_last_window_closes() {
+        assert_eq!(QUITS_WITH_LAST_WINDOW, !cfg!(target_os = "macos"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_quits_with_its_last_window_like_linux() {
+        assert!(QUITS_WITH_LAST_WINDOW);
+        let app = windowed_app(false);
+        close_all(&app);
+        app.quit_if_no_window_is_left();
+        assert!(quits(&app));
     }
 
     #[test]

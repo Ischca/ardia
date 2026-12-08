@@ -53,8 +53,11 @@ exports live in `crates/ardia-app-host` (#5494), a cdylib over `ardia-app`, whic
   of `postTask`, `watchFd` and `unwatchFd` (a Linux engine without them is refused, as is one drawing on Wayland or on
   another X display). It then boots the coordinator the way the Mac's hosted path does (`boot::hosted_coordinator`,
   `ShellMode::Hosted`, `run_embedded`) and returns. A start that fails undoes what it set up before it returns.
-  GPUI runs with `QuitMode::Explicit`, as on the Mac: closing the last window never quits the app, because quitting
-  is the engine's flow. Before the coordinator opens the profile, `hosted_desktop::prepare_profile` refuses a data
+  GPUI runs with `QuitMode::Explicit`, as on the Mac: GPUI never quits by itself, because quitting is the engine's
+  flow. On Windows and Linux, closing the last window asks Ardia's own quit once no GPUI window is left, no download
+  runs and the instance isn't `ARDIA_BACKGROUND` (`last_window::QUITS_WITH_LAST_WINDOW`); the Mac keeps running for
+  its dock. A later launch reaches the running engine as a `relaunch` event: with links it opens them (`openUrls`),
+  without any it asks for a window (`openWindow`). Before the coordinator opens the profile, `hosted_desktop::prepare_profile` refuses a data
   folder another app holds and takes the first-start backup (`adopt::take_for_start`, which asks nothing on desktop
   yet). A refusal becomes a nonzero start with its reason in `ArdiaAppStartFailureText`. When #5565 lands, its
   GPUI-drawn refusal dialog (`adopt::take_for_start_in`) replaces that call, answered from the launch callback.

@@ -2036,6 +2036,7 @@ mod tests {
         let browser: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
         app.bridge.lock().gpui.insert(main.clone(), browser);
         let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+        assert_eq!(shell.quits_with_last_window, !cfg!(target_os = "macos"));
         shell.quits_with_last_window = true;
         cx.update(|cx| super::watch_closed_windows(app.clone(), cx));
         let run_out_checks = |shell: &mut super::Shell, cx: &mut gpui::TestAppContext| {
