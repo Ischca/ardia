@@ -1596,6 +1596,30 @@
       ]
     },
     {
+      "id": "password-app:linux-allowed-browsers",
+      "detected": false,
+      "source": "other-app",
+      "guard": "Linux reads /etc/1password/custom_allowed_browsers only to decide whether to show the 1Password pairing hint: the folder and the file must not be symlinks, must be root-owned, a folder and a regular file, writable by no one but the owner and readable by others; the opened file must be the one checked (same device and inode), at most 64 KiB and UTF-8, and only an exact ardia line counts. Anything else shows the hint. The copied command refuses a symlinked folder or file, adds ardia once on its own line and sets root:root 0755/0644.",
+      "checks": [
+        "crates/ardia-ui/src/settings/extras.rs#fn read_allowed_browsers",
+        "crates/ardia-ui/src/settings/extras.rs#the_allowlist_counts_only_when_root_owns_it_and_others_cannot_write",
+        "crates/ardia-ui/src/settings/extras.rs#linux_pairs_1password_through_its_allowed_browsers_file",
+        "crates/ardia-app/src/password_app_pairing.rs#the_linux_allowlist_is_trusted_only_when_others_cannot_change_it",
+        "crates/ardia-app/src/password_app_pairing.rs#the_linux_allow_script_adds_ardia_once_on_its_own_line_and_refuses_links"
+      ]
+    },
+    {
+      "id": "password-app:pairing-told-file",
+      "detected": false,
+      "source": "other-app",
+      "guard": "password-app-pairing.json in the data folder is read without following a symlink, only as a regular file of at most 64 KiB; only string entries of its told array are kept, and anything else reads as nothing told, which at worst shows the pairing hint once more. It is written to a staged file and renamed into place.",
+      "checks": [
+        "crates/ardia-app/src/password_app_pairing.rs#fn read_told",
+        "crates/ardia-app/src/password_app_pairing.rs#the_told_profiles_survive_a_relaunch",
+        "crates/ardia-app/src/password_app_pairing.rs#the_told_file_is_read_only_as_a_small_regular_file"
+      ]
+    },
+    {
       "id": "rust-external-drop:ardia-ui/src/window/browser_window.rs",
       "source": "other-app",
       "guard": "Files dropped on a regular window or on a page owned by a regular profile: crx_paths installs only when every dropped path is an absolute path to a regular .crx file (a mixed, missing, folder or socket drop installs nothing), never in a private window; on a worker thread stage_dropped_crx opens each file once, checks that descriptor is a regular file of at most 1 GiB and copies from it into a new folder made relative to the DroppedExtensions folder's descriptor, which must be ours, 0700 and not a link; leftovers are reclaimed at launch, and only that staged copy reaches the engine's CrxInstaller, which always shows its install prompt",

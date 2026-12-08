@@ -12,8 +12,8 @@ use ardia_ui::popovers::toast::{
     next_toast_id,
 };
 use ardia_ui::settings::extras::{
-    LINUX_ALLOW_COMMAND, ONE_PASSWORD_APP, ONE_PASSWORD_EXTENSIONS, PAIRING_TITLE,
-    in_applications_folder, pairing_steps_on, password_app_needs_pairing,
+    ONE_PASSWORD_APP, ONE_PASSWORD_EXTENSIONS, PAIRING_TITLE, in_applications_folder,
+    linux_allow_command, pairing_steps_on, password_app_needs_pairing,
 };
 use serde_json::Value;
 
@@ -22,6 +22,7 @@ use crate::coordinator::AppCoordinator;
 const PENDING: Duration = Duration::from_secs(10 * 60);
 const ICON: &str = "key";
 pub const TOLD_FILE: &str = "password-app-pairing.json";
+pub const TOLD_LIMIT: u64 = 64 * 1024;
 
 pub struct Asked {
     consent: crate::counted::Token,
@@ -35,13 +36,25 @@ pub type Asks = HashMap<AskKey, Asked>;
 
 pub type Told = BTreeSet<String>;
 
+#[derive(Default)]
+pub struct ToldState {
+    folders: Told,
+    unsaved: bool,
+}
+
 pub fn told_path(data_dir: &Path) -> PathBuf {
     data_dir.join(TOLD_FILE)
 }
 
 pub fn read_told(data_dir: Option<&Path>) -> Told {
     data_dir
-        .and_then(|dir| std::fs::read(told_path(dir)).ok())
+        .and_then(|dir| {
+            crate::opened_file::read_regular(
+                &told_path(dir),
+                TOLD_LIMIT,
+                crate::opened_file::Links::Refuse,
+            )
+        })
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .and_then(|value| {
             value.get("told").and_then(Value::as_array).map(|folders| {
@@ -56,8 +69,15 @@ pub fn read_told(data_dir: Option<&Path>) -> Told {
 }
 
 pub fn save_told(data_dir: &Path, told: &Told) -> bool {
-    let body = serde_json::json!({ "told": told });
-    crate::native_messaging::write_atomically(&told_path(data_dir), body.to_string().as_bytes())
+    let body = serde_json::json!({ "told": told }).to_string();
+    let path = told_path(data_dir);
+    let staged = data_dir.join(format!("{TOLD_FILE}.{}.tmp", std::process::id()));
+    let saved =
+        std::fs::write(&staged, body.as_bytes()).and_then(|()| std::fs::rename(&staged, &path));
+    if saved.is_err() {
+        let _ = std::fs::remove_file(&staged);
+    }
+    saved.is_ok()
 }
 
 pub fn folders_with_password_extension<'a>(
@@ -230,25 +250,49 @@ impl AppCoordinator {
         self.offer_pairing_for_existing();
     }
 
-    fn with_told<R>(&self, run: impl FnOnce(&mut Told) -> R) -> R {
+    pub(crate) fn password_app_profile_shown(&self) {
+        self.offer_pairing_for_existing();
+    }
+
+    fn with_told<R>(&self, run: impl FnOnce(&mut ToldState) -> R) -> R {
         let mut bridge = self.bridge.lock();
-        let told = bridge
-            .password_app_told
-            .get_or_insert_with(|| read_told(self.config.data_dir.as_deref()));
+        let told = bridge.password_app_told.get_or_insert_with(|| ToldState {
+            folders: read_told(self.config.data_dir.as_deref()),
+            unsaved: false,
+        });
         run(told)
     }
 
     fn mark_told(&self, folder: &str) {
-        let told = self.with_told(|told| told.insert(folder.to_owned()).then(|| told.clone()));
-        let (Some(told), Some(dir)) = (told, self.config.data_dir.as_deref()) else {
+        self.with_told(|told| {
+            if told.folders.insert(folder.to_owned()) {
+                told.unsaved = true;
+            }
+        });
+        self.save_told_if_needed();
+    }
+
+    fn save_told_if_needed(&self) {
+        let Some(dir) = self.config.data_dir.as_deref() else {
             return;
         };
-        if !save_told(dir, &told) {
+        let Some(snapshot) = self.with_told(|told| told.unsaved.then(|| told.folders.clone()))
+        else {
+            return;
+        };
+        if save_told(dir, &snapshot) {
+            self.with_told(|told| {
+                if told.folders == snapshot {
+                    told.unsaved = false;
+                }
+            });
+        } else {
             log::warn!("the 1Password pairing notice could not be remembered");
         }
     }
 
     fn offer_pairing_for_existing(&self) {
+        self.save_told_if_needed();
         let state = self.store().snapshot();
         let lists: Vec<(String, Vec<(ExtensionItem, bool)>)> = self
             .bridge
@@ -262,7 +306,7 @@ impl AppCoordinator {
                 lists
                     .iter()
                     .map(|(folder, items)| (folder, items.as_slice())),
-                told,
+                &told.folders,
             )
         });
         if folders.is_empty() || !password_app_present() {
@@ -329,7 +373,7 @@ impl AppCoordinator {
         }
         if command == PASSWORD_APP_COPY {
             ardia_telemetry::counts::count("password_app_pairing_copied");
-            self.copy_text(LINUX_ALLOW_COMMAND.to_owned());
+            self.copy_text(linux_allow_command());
             return true;
         }
         let Some(path) = command.strip_prefix(PASSWORD_APP_OPEN) else {
@@ -487,6 +531,202 @@ mod tests {
             read_told(Some(dir.path())),
             Told::from(["Default".to_owned()])
         );
+    }
+
+    #[test]
+    fn the_told_file_is_read_only_as_a_small_regular_file() {
+        let dir = tempfile::tempdir().expect("dir");
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let real = elsewhere.path().join("real.json");
+        std::fs::write(&real, br#"{"told": ["Default"]}"#).expect("write");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&real, told_path(dir.path())).expect("link");
+            assert!(read_told(Some(dir.path())).is_empty(), "a link is refused");
+            std::fs::remove_file(told_path(dir.path())).expect("unlink");
+        }
+        let padding = " ".repeat(usize::try_from(TOLD_LIMIT).expect("limit"));
+        std::fs::write(
+            told_path(dir.path()),
+            format!(r#"{{"told": ["Default"]}}{padding}"#),
+        )
+        .expect("write");
+        assert!(read_told(Some(dir.path())).is_empty(), "too big is refused");
+        assert!(!save_told(
+            &dir.path().join("missing"),
+            &Told::from(["Default".to_owned()])
+        ));
+        assert!(
+            std::fs::read_dir(dir.path())
+                .expect("list")
+                .flatten()
+                .all(|entry| !entry.file_name().to_string_lossy().ends_with(".tmp")),
+            "no staged file is left behind"
+        );
+    }
+
+    #[cfg(unix)]
+    fn run_allow_script(dir: &Path) -> bool {
+        let script = ardia_ui::settings::extras::linux_allow_script(
+            dir.to_str().expect("utf-8 path"),
+            false,
+        );
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("umask 077; {script}"))
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("sh runs")
+            .success()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_linux_allow_script_adds_ardia_once_on_its_own_line_and_refuses_links() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("dir");
+        let dir = root.path().join("1password");
+        let file = dir.join("custom_allowed_browsers");
+        let mode =
+            |path: &Path| std::fs::metadata(path).expect("meta").permissions().mode() & 0o777;
+
+        assert!(run_allow_script(&dir));
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), "ardia\n");
+        assert_eq!(mode(&dir), 0o755, "readable under a strict umask");
+        assert_eq!(mode(&file), 0o644, "readable under a strict umask");
+        assert!(run_allow_script(&dir));
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("read"),
+            "ardia\n",
+            "a rerun adds nothing"
+        );
+
+        std::fs::write(&file, "vivaldi-bin").expect("write");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        assert!(run_allow_script(&dir));
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("read"),
+            "vivaldi-bin\nardia\n"
+        );
+        assert_eq!(mode(&file), 0o644);
+
+        let elsewhere = root.path().join("elsewhere");
+        std::fs::write(&elsewhere, "brave\n").expect("write");
+        std::fs::remove_file(&file).expect("remove");
+        std::os::unix::fs::symlink(&elsewhere, &file).expect("link");
+        assert!(!run_allow_script(&dir), "a linked file is refused");
+        assert_eq!(
+            std::fs::read_to_string(&elsewhere).expect("read"),
+            "brave\n"
+        );
+
+        let target = root.path().join("target");
+        std::fs::create_dir(&target).expect("dir");
+        let linked = root.path().join("linked");
+        std::os::unix::fs::symlink(&target, &linked).expect("link");
+        assert!(!run_allow_script(&linked), "a linked folder is refused");
+        assert!(!target.join("custom_allowed_browsers").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_linux_allowlist_is_trusted_only_when_others_cannot_change_it() {
+        use ardia_ui::settings::extras::{ALLOWED_BROWSERS_LIMIT, read_allowed_browsers};
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("dir");
+        let dir = root.path().join("1password");
+        let file = dir.join("custom_allowed_browsers");
+        let chmod = |path: &Path, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        };
+        std::fs::create_dir(&dir).expect("dir");
+        std::fs::write(&file, "ardia\n").expect("write");
+        chmod(&dir, 0o755);
+        chmod(&file, 0o644);
+        assert_eq!(
+            read_allowed_browsers(&dir, false).as_deref(),
+            Some("ardia\n")
+        );
+        assert_eq!(
+            read_allowed_browsers(&dir, true),
+            None,
+            "a test user is not root"
+        );
+
+        chmod(&file, 0o666);
+        assert_eq!(read_allowed_browsers(&dir, false), None, "world writable");
+        chmod(&file, 0o600);
+        assert_eq!(
+            read_allowed_browsers(&dir, false),
+            None,
+            "unreadable to 1Password"
+        );
+        chmod(&file, 0o644);
+        chmod(&dir, 0o775);
+        assert_eq!(
+            read_allowed_browsers(&dir, false),
+            None,
+            "group writable folder"
+        );
+        chmod(&dir, 0o755);
+
+        let padding = "#".repeat(usize::try_from(ALLOWED_BROWSERS_LIMIT).expect("limit"));
+        std::fs::write(&file, format!("ardia\n{padding}")).expect("write");
+        assert_eq!(read_allowed_browsers(&dir, false), None, "too big");
+
+        let elsewhere = root.path().join("elsewhere");
+        std::fs::write(&elsewhere, "ardia\n").expect("write");
+        chmod(&elsewhere, 0o644);
+        std::fs::remove_file(&file).expect("remove");
+        std::os::unix::fs::symlink(&elsewhere, &file).expect("link");
+        assert_eq!(read_allowed_browsers(&dir, false), None, "a linked file");
+    }
+
+    #[test]
+    fn switching_a_window_to_a_profile_with_1password_asks_there() {
+        let _started = crate::telemetry::test_client::start(true);
+        APP_PRESENT_FOR_TESTS.with(|present| present.set(Some(true)));
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let app = &world.app;
+        let window = app.window_of(&world.front).expect("a window");
+        let work = app
+            .dispatch_action(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .expect("created")
+            .profile
+            .expect("a profile");
+        shown_counts();
+
+        app.bridge
+            .lock()
+            .extension_lists
+            .insert(work.clone(), vec![item(ONE_PASSWORD, true)]);
+        app.password_app_lists_changed();
+        assert!(
+            pairing_toasts(app, &window).is_empty(),
+            "no window shows Work yet"
+        );
+        assert_eq!(shown_counts(), (0, 0));
+
+        app.dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: work,
+        })
+        .expect("switched");
+        world.pump();
+        assert_eq!(
+            pairing_toasts(app, &window).len(),
+            1,
+            "asked once Work shows"
+        );
+        assert_eq!(shown_counts(), (0, 1));
+
+        APP_PRESENT_FOR_TESTS.with(|present| present.set(None));
+        app.bridge.lock().extension_lists.clear();
+        app.with_asked(|asked| asked.clear());
     }
 
     #[test]

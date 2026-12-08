@@ -639,7 +639,7 @@ fn run_sync_hook(slot: &'static std::thread::LocalKey<std::cell::RefCell<Option<
     }
 }
 
-pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> bool {
+fn write_atomically(path: &Path, bytes: &[u8]) -> bool {
     write_atomically_with_mode(path, bytes, 0o644)
 }
 

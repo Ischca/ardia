@@ -1447,9 +1447,11 @@ pub const ONE_PASSWORD_EXTENSIONS: &[&str] = &[
 ];
 pub const ONE_PASSWORD_APP: &str = "/Applications/1Password.app";
 pub const ONE_PASSWORD_LINUX_APPS: &[&str] = &["/opt/1Password/1password", "/usr/bin/1password"];
+pub const LINUX_ALLOWED_BROWSERS_DIR: &str = "/etc/1password";
+pub const LINUX_ALLOWED_BROWSERS_FILE: &str = "custom_allowed_browsers";
 pub const LINUX_ALLOWED_BROWSERS: &str = "/etc/1password/custom_allowed_browsers";
 pub const LINUX_BROWSER_NAME: &str = "ardia";
-pub const LINUX_ALLOW_COMMAND: &str = "sudo mkdir -p /etc/1password && echo ardia | sudo tee -a /etc/1password/custom_allowed_browsers";
+pub const ALLOWED_BROWSERS_LIMIT: u64 = 64 * 1024;
 pub const PAIRING_TITLE: &str = "Connect to the 1Password app";
 const PAIRING_TRUST: &str = "The 1Password app unlocks its extension only in browsers it trusts. Until it trusts Ardia, the extension locks itself on its own timer.";
 
@@ -1484,6 +1486,97 @@ pub fn in_applications_folder() -> bool {
         .unwrap_or(true)
 }
 
+pub fn linux_allow_script(dir: &str, as_root: bool) -> String {
+    let own_dir = if as_root { " -o root -g root" } else { "" };
+    let own_file = if as_root {
+        "chown root:root \"$f\" && "
+    } else {
+        ""
+    };
+    format!(
+        "d={dir}; f=$d/{LINUX_ALLOWED_BROWSERS_FILE}; \
+         if [ -L \"$d\" ] || [ -L \"$f\" ]; then echo \"refusing a symlink at $d\" >&2; exit 1; fi; \
+         install -d{own_dir} -m 0755 \"$d\" && touch \"$f\" && \
+         if ! grep -qx {LINUX_BROWSER_NAME} \"$f\"; then \
+         if [ -s \"$f\" ] && [ -n \"$(tail -c 1 \"$f\")\" ]; then echo >> \"$f\"; fi; \
+         echo {LINUX_BROWSER_NAME} >> \"$f\"; fi && \
+         {own_file}chmod 0644 \"$f\""
+    )
+}
+
+pub fn linux_allow_command() -> String {
+    format!(
+        "sudo sh -c '{}'",
+        linux_allow_script(LINUX_ALLOWED_BROWSERS_DIR, true)
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntryFacts {
+    pub symlink: bool,
+    pub dir: bool,
+    pub file: bool,
+    pub uid: u32,
+    pub mode: u32,
+}
+
+pub fn trusted_entry(facts: &EntryFacts, want_dir: bool, require_root: bool) -> bool {
+    let kind = if want_dir { facts.dir } else { facts.file };
+    let others_may = if want_dir { 0o005 } else { 0o004 };
+    !facts.symlink
+        && kind
+        && (!require_root || facts.uid == 0)
+        && facts.mode & 0o022 == 0
+        && facts.mode & others_may == others_may
+}
+
+#[cfg(unix)]
+fn entry_facts(meta: &std::fs::Metadata) -> EntryFacts {
+    use std::os::unix::fs::MetadataExt;
+    EntryFacts {
+        symlink: meta.file_type().is_symlink(),
+        dir: meta.is_dir(),
+        file: meta.is_file(),
+        uid: meta.uid(),
+        mode: meta.mode(),
+    }
+}
+
+#[cfg(unix)]
+pub fn read_allowed_browsers(dir: &std::path::Path, require_root: bool) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    let dir_meta = std::fs::symlink_metadata(dir).ok()?;
+    if !trusted_entry(&entry_facts(&dir_meta), true, require_root) {
+        return None;
+    }
+    let path = dir.join(LINUX_ALLOWED_BROWSERS_FILE);
+    let listed = std::fs::symlink_metadata(&path).ok()?;
+    if !trusted_entry(&entry_facts(&listed), false, require_root)
+        || listed.len() > ALLOWED_BROWSERS_LIMIT
+    {
+        return None;
+    }
+    let file = std::fs::File::open(&path).ok()?;
+    let opened = file.metadata().ok()?;
+    if opened.dev() != listed.dev() || opened.ino() != listed.ino() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(ALLOWED_BROWSERS_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > ALLOWED_BROWSERS_LIMIT {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+#[cfg(not(unix))]
+pub fn read_allowed_browsers(_dir: &std::path::Path, _require_root: bool) -> Option<String> {
+    None
+}
+
 pub fn linux_allows_ardia(allowed_browsers: &str) -> bool {
     allowed_browsers
         .lines()
@@ -1510,7 +1603,7 @@ pub fn password_app_needs_pairing() -> bool {
     password_app_needs_pairing_on(
         crate::platform_copy::PLATFORM,
         |path| std::path::Path::new(path).exists(),
-        |path| std::fs::read_to_string(path).ok(),
+        |_| read_allowed_browsers(std::path::Path::new(LINUX_ALLOWED_BROWSERS_DIR), true),
     )
 }
 
@@ -1521,17 +1614,18 @@ pub fn pairing_rows(view: &SettingsWindowView, extension_id: &str) -> Vec<AnyEle
         return Vec::new();
     }
     let button = if PLATFORM == Platform::Linux {
+        let command = linux_allow_command();
         let copied = view
             .extras
             .copied
             .as_ref()
-            .is_some_and(|(text, at)| text == LINUX_ALLOW_COMMAND && at.elapsed() < COPIED_FOR);
+            .is_some_and(|(text, at)| *text == command && at.elapsed() < COPIED_FOR);
         PushButton::new(
             "pairing-copy",
             if copied { "Copied" } else { "Copy Command" },
             &p,
         )
-        .on_click(view.emit.click(cmd(format!("copy:{LINUX_ALLOW_COMMAND}"))))
+        .on_click(view.emit.click(cmd(format!("copy:{command}"))))
     } else {
         PushButton::new("pairing-open", "Open 1Password", &p)
             .on_click(view.emit.click(cmd(format!("openApp:{ONE_PASSWORD_APP}"))))
@@ -1800,8 +1894,96 @@ mod tests {
         let steps = pairing_steps_on(Platform::Linux, false);
         assert!(steps.contains(LINUX_ALLOWED_BROWSERS));
         assert!(!steps.contains("Applications folder"));
-        assert!(LINUX_ALLOW_COMMAND.ends_with(LINUX_ALLOWED_BROWSERS));
-        assert!(LINUX_ALLOW_COMMAND.contains("echo ardia |"));
+        let command = linux_allow_command();
+        assert!(command.starts_with("sudo sh -c 'd=/etc/1password; "));
+        assert!(command.ends_with("chown root:root \"$f\" && chmod 0644 \"$f\"'"));
+        assert!(command.contains("install -d -o root -g root -m 0755"));
+        assert_eq!(command.matches('\'').count(), 2);
+    }
+
+    #[test]
+    fn the_allowlist_counts_only_when_root_owns_it_and_others_cannot_write() {
+        let file = EntryFacts {
+            symlink: false,
+            dir: false,
+            file: true,
+            uid: 0,
+            mode: 0o100644,
+        };
+        let dir = EntryFacts {
+            dir: true,
+            file: false,
+            mode: 0o040755,
+            ..file
+        };
+        assert!(trusted_entry(&file, false, true));
+        assert!(trusted_entry(&dir, true, true));
+        assert!(
+            !trusted_entry(&file, true, true),
+            "a file is not the folder"
+        );
+        assert!(
+            !trusted_entry(&dir, false, true),
+            "a folder is not the file"
+        );
+        assert!(!trusted_entry(
+            &EntryFacts { uid: 501, ..file },
+            false,
+            true
+        ));
+        assert!(trusted_entry(
+            &EntryFacts { uid: 501, ..file },
+            false,
+            false
+        ));
+        assert!(!trusted_entry(
+            &EntryFacts {
+                mode: 0o100664,
+                ..file
+            },
+            false,
+            true
+        ));
+        assert!(!trusted_entry(
+            &EntryFacts {
+                mode: 0o100646,
+                ..file
+            },
+            false,
+            true
+        ));
+        assert!(!trusted_entry(
+            &EntryFacts {
+                mode: 0o100640,
+                ..file
+            },
+            false,
+            true
+        ));
+        assert!(!trusted_entry(
+            &EntryFacts {
+                mode: 0o040750,
+                ..dir
+            },
+            true,
+            true
+        ));
+        assert!(!trusted_entry(
+            &EntryFacts {
+                mode: 0o040775,
+                ..dir
+            },
+            true,
+            true
+        ));
+        assert!(!trusted_entry(
+            &EntryFacts {
+                symlink: true,
+                ..file
+            },
+            false,
+            true
+        ));
     }
 
     #[test]

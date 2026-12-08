@@ -574,7 +574,7 @@ pub fn password_manager_apps_note(
     use crate::platform_copy::Platform;
     match platform {
         Platform::Linux => {
-            "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their desktop apps. For 1Password, add ardia to /etc/1password/custom_allowed_browsers once, then quit and reopen 1Password; the 1Password extension's page under Extensions has the command."
+            "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their desktop apps. For 1Password, add ardia on its own line to /etc/1password/custom_allowed_browsers (owned by root, writable only by root), then quit and reopen 1Password."
         }
         Platform::Windows => {
             "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their desktop apps."
