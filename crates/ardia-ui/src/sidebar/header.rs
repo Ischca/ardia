@@ -8,7 +8,7 @@ use ardia_theme::layout::{lights, sidebar};
 use gpui::{
     AnyElement, App, ClickEvent, DispatchPhase, Element, ElementId, FontWeight, GlobalElementId,
     InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement, Pixels, SharedString, Styled, TextRun, Window, div, prelude::*,
+    MouseUpEvent, ParentElement, Pixels, SharedString, Styled, TextRun, Window, div, prelude::*,
 };
 
 use crate::content::find_bar::with_shortcut;
@@ -227,6 +227,7 @@ pub const PRESS_DRAG_SLOP: f32 = 3.0;
 struct HeldPress {
     at: [f32; 2],
     dragged: bool,
+    released: bool,
 }
 
 #[derive(Clone, Default)]
@@ -238,6 +239,7 @@ impl PressToDrag {
         self.0.set(Some(HeldPress {
             at: [x, y],
             dragged: false,
+            released: false,
         }));
     }
 
@@ -245,7 +247,7 @@ impl PressToDrag {
         let Some(held) = self.0.get() else {
             return;
         };
-        if event.pressed_button != Some(MouseButton::Left) {
+        if held.released || event.pressed_button != Some(MouseButton::Left) {
             self.0.set(None);
             return;
         }
@@ -260,6 +262,15 @@ impl PressToDrag {
         move_window_natively(window);
     }
 
+    fn released(&self) {
+        if let Some(held) = self.0.get() {
+            self.0.set(Some(HeldPress {
+                released: true,
+                ..held
+            }));
+        }
+    }
+
     pub fn is_click(&self, event: &ClickEvent) -> bool {
         let held = self.0.take();
         !(matches!(event, ClickEvent::Mouse(_)) && held.is_some_and(|held| held.dragged))
@@ -270,9 +281,17 @@ impl PressToDrag {
         gpui::canvas(
             |_, _, _| {},
             move |_, (), window, _| {
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
-                    if phase == DispatchPhase::Bubble {
-                        press.moved(event, window);
+                window.on_mouse_event({
+                    let press = press.clone();
+                    move |event: &MouseMoveEvent, phase, window, _| {
+                        if phase == DispatchPhase::Bubble {
+                            press.moved(event, window);
+                        }
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, _| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        press.released();
                     }
                 });
             },

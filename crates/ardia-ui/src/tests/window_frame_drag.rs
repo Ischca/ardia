@@ -353,6 +353,47 @@ fn a_click_on_little_ardias_address_with_a_couple_of_points_of_jitter_still_open
 }
 
 #[gpui::test]
+fn a_press_that_ended_just_off_the_address_does_not_lend_its_origin_to_the_next_press(
+    cx: &mut TestAppContext,
+) {
+    let sharing = sharing_on("frame-drag-little-address-stale");
+    let handle = open_little_ardia(cx);
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    let field = address_field(&mut visual);
+    let card = visual
+        .debug_bounds("little-ardia-card")
+        .expect("the page card is drawn");
+    let _ = sharing.taken("window_drags_native");
+
+    let on_edge = point(field.center().x, field.bottom() - px(1.0));
+    let just_off = on_edge + point(px(0.0), px(SLOP_JITTER));
+    visual.simulate_mouse_down(on_edge, MouseButton::Left, gpui::Modifiers::none());
+    visual.simulate_mouse_move(just_off, MouseButton::Left, gpui::Modifiers::none());
+    visual.simulate_mouse_up(just_off, MouseButton::Left, gpui::Modifiers::none());
+    visual.run_until_parked();
+    assert!(
+        !bar_open(&handle, &visual),
+        "a release outside the field is not a click on it"
+    );
+
+    let on_card = card.center();
+    visual.simulate_mouse_down(on_card, MouseButton::Left, gpui::Modifiers::none());
+    travel(&mut visual, on_card, 1.0);
+    visual.simulate_mouse_up(
+        on_card + point(px(1.0), px(0.0)),
+        MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    visual.run_until_parked();
+
+    assert_eq!(
+        sharing.taken("window_drags_native"),
+        0,
+        "a press on the page measures from where it began, not from the earlier press on the address"
+    );
+}
+
+#[gpui::test]
 fn a_drag_that_began_off_the_address_or_lost_its_button_never_moves_little_ardia(
     cx: &mut TestAppContext,
 ) {
