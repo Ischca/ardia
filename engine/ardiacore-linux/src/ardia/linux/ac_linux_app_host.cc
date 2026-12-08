@@ -1496,10 +1496,12 @@ class LinuxAppHost : public BrowserCollectionObserver,
         quit_committed_ || !ask_before_terminating_) {
       return false;
     }
-    restart_on_quit_ = RestartRequested();
+    const bool restart = RestartRequested();
     browser_shutdown::SetTryingToQuit(false);
     const uint64_t attempt = ++terminate_attempt_;
     pending_terminate_attempt_ = attempt;
+    restart_attempt_ =
+        restart ? std::optional<uint64_t>(attempt) : std::nullopt;
     base::DictValue request;
     request.Set("event", "menuCommand");
     request.Set("command", "terminateRequested");
@@ -1849,7 +1851,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
     if (closing) {
       return;
     }
-    restart_on_quit_ = false;
     const bool cancelled_committed_quit = std::exchange(quit_committed_, false);
     if (!keep_alive_ &&
         (TheLifecycle().phase() == AppPhase::kRunning ||
@@ -1899,8 +1900,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
     chrome::OnClosingAllBrowsers(false);
   }
 
-  void CommitQuit() {
-    const bool restart = std::exchange(restart_on_quit_, false);
+  void CommitQuit(bool restart) {
+    restart_attempt_.reset();
     terminate_check_timer_.Stop();
     pending_terminate_attempt_.reset();
     quit_committed_ = true;
@@ -3105,7 +3106,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       pending_terminate_attempt_.reset();
       reply.SendDict(std::move(result));
       if (args.FindBool("quit").value_or(false)) {
-        CommitQuit();
+        CommitQuit(restart_attempt_ == attempt);
       } else {
         EmitQuitCancelled();
         chrome::OnClosingAllBrowsers(false);
@@ -3449,7 +3450,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     if (verb == "app.quit") {
       reply.SendDict(OkDict());
-      CommitQuit();
+      CommitQuit(false);
       return;
     }
     if (verb == "tab.op") {
@@ -3663,7 +3664,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   void* display_dispatch_context_ = nullptr;
   bool ask_before_terminating_ = false;
   bool quit_committed_ = false;
-  bool restart_on_quit_ = false;
+  std::optional<uint64_t> restart_attempt_;
   bool library_stopped_ = false;
   bool creating_browser_ = false;
   bool creating_tab_ = false;

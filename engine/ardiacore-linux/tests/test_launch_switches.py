@@ -203,6 +203,7 @@ inline constexpr char kNoFirstRun[] = "no-first-run";
 inline constexpr char kNoDefaultBrowserCheck[] = "no-default-browser-check";
 inline constexpr char kHideCrashRestoreBubble[] = "hide-crash-restore-bubble";
 inline constexpr char kProcessType[] = "type";
+inline constexpr char kEnableFeatures[] = "enable-features";
 inline constexpr char kGpuProcess[] = "gpu-process";
 }
 '''
@@ -426,6 +427,28 @@ int main(int argc, char** argv) {
 }
 '''
 
+STARTUP_HARNESS = r'''
+#include <cassert>
+#include "fixture.h"
+void BasicStartupComplete() {
+STARTUP_FEATURES
+}
+int main() {
+  auto* command = base::CommandLine::ForCurrentProcess();
+  command->AppendSwitchNative("enable-features", "Stale");
+  command->AppendSwitchNative("enable-features", "WebContentsDiscardV2,Example,WebContentsDiscard");
+  const std::string expected =
+      "WebContentsDiscardV2,Example,WebContentsDiscard,BrowserInitiatedAutomaticPictureInPicture,WebUICodeCache";
+  BasicStartupComplete();
+  assert(command->GetSwitchValueASCII("enable-features") == expected);
+  assert(command->SwitchCount("enable-features") == 1);
+  BasicStartupComplete();
+  BasicStartupComplete();
+  assert(command->GetSwitchValueASCII("enable-features") == expected);
+  assert(command->SwitchCount("enable-features") == 1);
+}
+'''
+
 
 class LaunchSwitchTests(unittest.TestCase):
     @classmethod
@@ -538,10 +561,19 @@ class LaunchSwitchTests(unittest.TestCase):
         self.run_case('user-features', 'disable-features=HardwareMediaKeyHandling', 'enable-features=Example',
                       'disable-features=HardwareMediaKeyHandling,DevToolsAcceptDebuggingConnections')
 
-    def test_chromes_startup_enable_features_replace_the_switch_instead_of_adding_a_second(self):
+    def test_chromes_startup_features_stay_one_switch_without_repeats_across_relaunches(self):
         patch = (SOURCE.parents[1] / 'patches/chromium-linux-auto-pip.patch').read_text()
-        added = patch.index('+  ardia_command->AppendSwitchASCII(switches::kEnableFeatures, ardia_features);')
-        self.assertLess(patch.index('+  ardia_command->RemoveSwitch(switches::kEnableFeatures);'), added)
+        hunk = patch[patch.index(' std::optional<int> ChromeMainDelegate::BasicStartupComplete() {'):]
+        block = hunk[hunk.index('+#if BUILDFLAG(IS_LINUX)\n') + len('+#if BUILDFLAG(IS_LINUX)\n'):hunk.index('+#endif')]
+        startup = ''.join(line[1:] + '\n' for line in block.splitlines())
+        harness = self.root / 'startup_features.cc'
+        harness.write_text(STARTUP_HARNESS.replace('STARTUP_FEATURES', startup))
+        binary = self.root / 'startup-features'
+        built = subprocess.run([shutil.which('clang++') or 'c++', '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(self.root),
+                                str(harness), '-o', str(binary)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
 
     def test_well_formed_versions(self):
         self.run_case('versions')

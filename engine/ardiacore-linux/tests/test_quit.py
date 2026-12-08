@@ -55,7 +55,6 @@ Lifecycle TheLifecycle() { return {}; }
 
 struct AppQuitState {
   bool quit_committed_ = true;
-  bool restart_on_quit_ = true;
   std::unique_ptr<ScopedKeepAlive> keep_alive_;
   int cancelled = 0;
 
@@ -86,10 +85,8 @@ int main() {
   AppQuitState app_quit;
   app_quit.OnClosingAllBrowsers(true);
   assert(app_quit.quit_committed_ && !app_quit.keep_alive_ && app_quit.cancelled == 0);
-  app_quit.OnClosingAllBrowsers(true);
-  assert(app_quit.restart_on_quit_);
   app_quit.OnClosingAllBrowsers(false);
-  assert(!app_quit.restart_on_quit_ && !app_quit.quit_committed_ && app_quit.keep_alive_ && app_quit.cancelled == 1);
+  assert(!app_quit.quit_committed_ && app_quit.keep_alive_ && app_quit.cancelled == 1);
   app_quit.OnClosingAllBrowsers(false);
   assert(app_quit.cancelled == 1);
 
@@ -150,10 +147,13 @@ void SetTryingToQuit(bool quitting) {
 }
 }
 
+struct LinuxAppHost;
+LinuxAppHost* g_host = nullptr;
 std::vector<std::string> engine_calls;
 namespace chrome {
 void AttemptRestart() { engine_calls.push_back("restart"); }
 void CloseAllBrowsersAndQuit() { engine_calls.push_back("quit"); }
+void OnClosingAllBrowsers(bool closing);
 }
 
 struct ChromeDevToolsManagerDelegate {
@@ -175,6 +175,27 @@ struct ScopedKeepAlive {
 };
 
 std::string FormatDecimalUint64(uint64_t value) { return std::to_string(value); }
+std::optional<uint64_t> ParseDecimalUint64(std::string_view text) {
+  if (text.empty()) return std::nullopt;
+  return std::stoull(std::string(text));
+}
+
+struct Args {
+  std::string attempt;
+  bool quit = false;
+  std::optional<bool> FindBool(std::string_view key) const {
+    assert(key == "quit");
+    return quit;
+  }
+};
+std::string StringArg(const Args& args, std::string_view key) {
+  assert(key == "attempt");
+  return args.attempt;
+}
+base::DictValue OkDict() { return base::DictValue(); }
+struct Reply {
+  void SendDict(base::DictValue) {}
+};
 
 namespace base {
 inline std::function<void()> BindOnce(void (*fn)()) { return fn; }
@@ -208,7 +229,7 @@ template <class T> struct WeakFactory {
 struct LinuxAppHost {
   bool ask_before_terminating_ = true;
   bool quit_committed_ = false;
-  bool restart_on_quit_ = false;
+  std::optional<uint64_t> restart_attempt_;
   uint64_t terminate_attempt_ = 0;
   std::optional<uint64_t> pending_terminate_attempt_;
   Timer terminate_check_timer_;
@@ -225,10 +246,22 @@ struct LinuxAppHost {
     bridge_events.push_back(command ? *command : *payload.FindString("event"));
   }
 
+  void AnswerTerminate(const Args& args, Reply reply) {
+    const std::string op = "answerTerminate";
+ANSWER_TERMINATE
+  }
+
+  void AppQuit(Reply reply) {
+    const std::string verb = "app.quit";
+APP_QUIT
+  }
+
 RESTART_METHODS
 };
 
-std::vector<std::string> Run(bool restart_requested, const std::function<void(LinuxAppHost&)>& between) {
+void chrome::OnClosingAllBrowsers(bool closing) { g_host->OnClosingAllBrowsers(closing); }
+
+std::vector<std::string> Run(bool restart_requested, const std::function<void(LinuxAppHost&)>& finish) {
   BrowserProcess browser_process;
   g_browser_process = &browser_process;
   browser_process.prefs.restart_last_session = restart_requested;
@@ -236,31 +269,51 @@ std::vector<std::string> Run(bool restart_requested, const std::function<void(Li
   engine_calls.clear();
   base::SingleThreadTaskRunner runner;
   LinuxAppHost host;
+  g_host = &host;
   host.ui_task_runner_ = &runner;
   assert(host.DeferQuitIfAsked());
   assert(!browser_shutdown::trying_to_quit && !browser_process.prefs.restart_last_session);
   assert(host.bridge_events == std::vector<std::string>{"terminateRequested"});
-  between(host);
-  host.CommitQuit();
-  assert(!host.restart_on_quit_ && !host.terminate_check_timer_.running);
+  finish(host);
   runner.RunAll();
-  assert(!host.keep_alive_);
+  g_host = nullptr;
   g_browser_process = nullptr;
   return engine_calls;
 }
 
+void Answer(LinuxAppHost& host, bool quit) {
+  host.AnswerTerminate(Args{std::to_string(host.terminate_attempt_), quit}, Reply());
+}
+
 int main() {
-  const auto nothing = [](LinuxAppHost&) {};
-  assert(Run(true, nothing) == std::vector<std::string>{"restart"});
-  assert(Run(false, nothing) == std::vector<std::string>{"quit"});
-  assert(Run(true, [](LinuxAppHost& host) { host.OnClosingAllBrowsers(false); }) ==
-         std::vector<std::string>{"quit"});
-  assert(Run(true, [](LinuxAppHost& host) { assert(host.DeferQuitIfAsked()); }) ==
-         std::vector<std::string>{"quit"});
+  const std::vector<std::string> restart = {"restart"};
+  const std::vector<std::string> quit = {"quit"};
+  const std::vector<std::string> nothing = {};
+  const auto answer_quit = [](LinuxAppHost& host) { Answer(host, true); };
+  assert(Run(true, answer_quit) == restart);
+  assert(Run(false, answer_quit) == quit);
+  assert(Run(true, [](LinuxAppHost& host) {
+    host.OnClosingAllBrowsers(false);
+    Answer(host, true);
+  }) == restart);
+  assert(Run(true, [](LinuxAppHost& host) { host.AppQuit(Reply()); }) == quit);
+  assert(Run(true, [](LinuxAppHost& host) {
+    Answer(host, false);
+    host.AppQuit(Reply());
+  }) == quit);
+  assert(Run(true, [](LinuxAppHost& host) {
+    Answer(host, false);
+    assert(host.DeferQuitIfAsked());
+    Answer(host, true);
+  }) == quit);
+  assert(Run(true, [](LinuxAppHost& host) {
+    host.AnswerTerminate(Args{"0", true}, Reply());
+  }) == nothing);
   assert(Run(false, [](LinuxAppHost& host) {
     g_browser_process->prefs.restart_last_session = true;
     assert(host.DeferQuitIfAsked());
-  }) == std::vector<std::string>{"restart"});
+    Answer(host, true);
+  }) == restart);
 
   BrowserProcess browser_process;
   g_browser_process = &browser_process;
@@ -268,7 +321,7 @@ int main() {
   LinuxAppHost unasked;
   unasked.ask_before_terminating_ = false;
   assert(!unasked.DeferQuitIfAsked());
-  assert(browser_process.prefs.restart_last_session && !unasked.restart_on_quit_);
+  assert(browser_process.prefs.restart_last_session && !unasked.restart_attempt_);
   g_browser_process = nullptr;
   LinuxAppHost detached;
   assert(!detached.RestartRequested());
@@ -300,7 +353,7 @@ class QuitRouteTests(unittest.TestCase):
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
 
 
-    def test_a_relaunch_held_for_the_quit_question_still_relaunches_once_the_app_says_quit(self):
+    def test_only_a_yes_to_the_held_relaunch_question_relaunches(self):
         compiler = shutil.which('clang++') or shutil.which('c++')
         self.assertIsNotNone(compiler)
         restart_methods = '\n'.join(extract(APP_HOST, signature) for signature in (
@@ -308,14 +361,18 @@ class QuitRouteTests(unittest.TestCase):
             '  static bool RestartRequested()',
             '  void OnClosingAllBrowsers(bool closing)',
             '  void EmitQuitCancelled()',
-            '  void CommitQuit()',
+            '  void CommitQuit(bool restart)',
             '  void ReleaseKeepAliveForQuit()',
         ))
+        answer_terminate = extract(APP_HOST, '    if (op == "answerTerminate") {')
+        app_quit = extract(APP_HOST, '    if (verb == "app.quit") {')
         with tempfile.TemporaryDirectory(prefix='ardia-quit-restart-') as directory:
             root = pathlib.Path(directory)
             (root / 'base').mkdir()
             (root / 'base/values.h').write_text(VALUES)
-            (root / 'main.cc').write_text(RESTART_HARNESS.replace('RESTART_METHODS', restart_methods))
+            source = (RESTART_HARNESS.replace('RESTART_METHODS', restart_methods)
+                      .replace('ANSWER_TERMINATE', answer_terminate).replace('APP_QUIT', app_quit))
+            (root / 'main.cc').write_text(source)
             binary = root / 'quit-restart'
             built = subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                                     '-fno-omit-frame-pointer', '-I', str(root), str(root / 'main.cc'), '-o', str(binary)],
@@ -326,7 +383,7 @@ class QuitRouteTests(unittest.TestCase):
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
 
     def test_a_committed_quit_lets_go_of_the_engine_only_after_the_app_call_returns(self):
-        commit = extract(APP_HOST, '  void CommitQuit()')
+        commit = extract(APP_HOST, '  void CommitQuit(bool restart)')
         self.assertNotIn('keep_alive_.reset();\n    ChromeDevToolsManagerDelegate', commit)
         posted = commit[commit.index('if (!ui_task_runner_) {'):]
         self.assertIn('keep_alive_.reset();\n      return;', posted)
