@@ -17,7 +17,8 @@
     "voice-files": "the Talk to Me voice files a lab build names with ArdiaTalkToMeModels (the checked download later), copied into the app's private store before Phonon's Rust parsers read them",
     "voice-download": "the Talk to Me voice pack Android downloads from the pinned GitHub release address (or a lab build's ArdiaTalkToMeVoiceUrl), with every server it is redirected to, and the ZIP's entries",
     "filter-list": "a filter list the phone downloaded from its publisher's address (uBlock Origin's own lists, the other catalog lists, or one the user added) or read back from its compiled cache, which a mistaken or compromised publisher could fill with any text",
-    "plugin-extension": "a plugin's bundled Chrome extension or its synthesized page-script extension, connecting to the plugin over the loopback bridge; its content scripts run beside pages a site controls"
+    "plugin-extension": "a plugin's bundled Chrome extension or its synthesized page-script extension, connecting to the plugin over the loopback bridge; its content scripts run beside pages a site controls",
+    "vault-client": "any client on the internet reaching the Cloud Vault service, which writes its own headers, forwarded hops and request bodies"
   },
   "customEvents": {
     "ardia:media-element": "Page-world shim names a media element for the isolated world to track; only an HTMLMediaElement is taken, and only its own playback state is read",
@@ -664,6 +665,27 @@
         "packages/core-rs/crates/ardia-update-verify/src/main.rs#fn verify(",
         "packages/core-rs/crates/ardia-update-core/src/manifest.rs#pub fn verify_linux_update",
         "packages/core-rs/tests/linux-update/test_linux_update.py#test_no_hostile_string_passes_the_verifier"
+      ],
+      "detected": false
+    },
+    {
+      "id": "update:linux-gpui-feed",
+      "source": "update",
+      "guard": "Linux GPUI app (linux_updates.rs): a release build (ARDIA_RELEASE_VERSION) with a data folder checks the release feed unless it is a scratch instance, and a scratch instance, release or dev build, checks only against an ARDIA_UPDATE_FEED of the exact form http://127.0.0.1:<port>/, which follows no redirects; it reads the latest release's appcast.xml (at most 8 MiB, following at most five redirects, each only over HTTPS on the default port to github.com, objects.githubusercontent.com or release-assets.githubusercontent.com) only for version strings ardia-update-core parses, keeps those newer than this build on its channel, and trusts none until that version's Ardia-<V>-linux-update.txt (at most 4096 bytes) and its 64-byte .sig verify against the pinned LINUX_UPDATE_PUBLIC_KEY and the manifest names the same version; the package streams into Updates/<V>/<name>.<random>.partial, created with create_new and mode 0600 in a 0700 folder, refused past the signed size, and is renamed only when its size and SHA-256 match; the helper verifies the manifest, signature and package again before installing (update:linux-manifest) and is read only as its last line against a fixed list of reasons; the install's kind comes only from lib/ardia/ardia-update kind's last line (at most 64 bytes, one of a fixed set), the package-manager marker beside it only as one of three exact names within 64 bytes, and /etc/yum.repos.d/ardia.repo and /etc/zypp/repos.d/ardia.repo (at most 64 KiB) only as whether an [ardia] section is enabled, so none of them reaches a command line",
+      "checks": [
+        "crates/ardia-app/src/linux_updates.rs#pub fn check(",
+        "crates/ardia-app/src/linux_updates.rs#pub fn download(",
+        "crates/ardia-app/src/linux_updates.rs#pub fn local(",
+        "crates/ardia-app/src/linux_updates.rs#pub fn install_outcome(",
+        "crates/ardia-app/src/windows_updates.rs#pub fn allowed_redirect(",
+        "crates/ardia-app/src/linux_update_kind.rs#pub fn read_kind(",
+        "crates/ardia-app/src/linux_update_kind.rs#pub fn read_marker(",
+        "crates/ardia-app/src/linux_update_kind.rs#pub fn repository_enabled(",
+        "crates/ardia-app/src/linux_updates_tests.rs#fn a_manifest_that_fails_its_signature_or_names_another_version_is_refused",
+        "crates/ardia-app/src/linux_updates_tests.rs#fn a_package_that_doesnt_match_its_manifest_is_thrown_away",
+        "crates/ardia-app/src/linux_updates_tests.rs#fn a_redirect_off_github_is_refused",
+        "crates/ardia-app/src/linux_updates_tests.rs#fn only_a_local_test_feed_replaces_the_release_feed",
+        "crates/ardia-app/src/linux_update_kind.rs#fn the_marker_names_only_the_managers_ardia_packages_for"
       ],
       "detected": false
     },
@@ -2621,10 +2643,12 @@
     {
       "id": "native:windows-sealed-secrets",
       "source": "native",
-      "guard": "GPUI on Windows keeps connected accounts, plugin secrets and sync keys as DPAPI files in its data folder (Secrets\\\\account-x<hex>.dpapi, Sync\\\\sync-key-x<hex>.dpapi): a file is read only if it is a regular file of at most 256 KiB, it opens only for this Windows user with the entropy that names its purpose, instance and account, so a file renamed onto another account or copied from a test instance doesn't open, and writes are staged then renamed into place",
+      "guard": "GPUI on Windows keeps connected accounts, plugin secrets and sync keys as DPAPI files in its data folder (Secrets\\\\account-x<hex>.dpapi, Sync\\\\sync-key-x<hex>.dpapi): a file is read only if it is a regular file of at most 256 KiB, it opens only for this Windows user with the entropy that names its purpose, instance and account, so a file renamed onto another account or copied from a test instance doesn't open, and writes are staged then renamed into place; a sync key the 0.2.47 app sealed as Sync\\\\sync-key-<device>.dpapi is read only for a device name of at most 64 letters, digits, - or _ that isn't shaped like an x<hex> or h<hex> file, only when the new name is missing, through the same read, and its key is then written to the new name and read back to compare: those two steps are only attempted, and when either fails the 0.2.47 key is still returned and not moved yet; the 0.2.47 file is left in place either way; reading, saving and removing a sealed sync key run one at a time, so a removal is never undone by a copy still being written",
       "checks": [
         "crates/ardia-app/src/os_secrets/sealed_folder.rs#pub fn load",
-        "crates/ardia-app/src/os_secrets/sealed_folder.rs#pub fn entropy"
+        "crates/ardia-app/src/os_secrets/sealed_folder.rs#pub fn entropy",
+        "crates/ardia-app/src/os_secrets/sealed_folder.rs#pub fn load_earlier",
+        "crates/ardia-app/src/os_secrets/sealed_folder.rs#fn shaped_like_hex_name"
       ],
       "detected": false
     },
@@ -3178,7 +3202,7 @@
     {
       "id": "programmable-plugin:bundled-extensions",
       "source": "plugin",
-      "guard": "contributes.extensions lists at most 8 extensions with unique names of 1 to 40 lowercase letters, digits, dashes or underscores and relative paths with no .., ~, backslash, colon, wildcard or control characters, and needs capabilities.extensions. Staging walks every path component refusing symbolic links, canonicalizes the source inside the plugin folder, copies at most 4096 files, 64 MB and 16 levels into <data>/PluginExtensions/<plugin>/<name>.next, where the manifest is checked and the shims written before it is promoted over <name> (the old tree waits in <name>.prev until every loaded profile that runs the extension has confirmed the reload or install, and is restored if the swap fails, any such profile can't be listed or any of them fails or times out; Chromium answers a reload of an unpacked extension only once it has loaded again under the same id), so a failed restage leaves the last working copy in place, and only folders or .crx files are taken. Before promotion the candidate's effective Chromium id is computed (the manifest key's id, or, with no key, Chromium's id for the final staged path: SHA-256 of the resolved absolute path, its first 16 bytes as a-p letters) and refused when it differs from the journaled id; a user-owned extension with that id refuses staging only when every loaded profile has one, and otherwise only the profiles holding a user copy are skipped. The bridge shim patches only Manifest V3 extensions and refuses one whose web_accessible_resources would expose __ardia/, and the secret files are written 0600. The ownership journal (journal.json, 1 MiB, atomic temp+rename) keeps only records with valid plugin ids, names, profile folders and 32-letter a-p extension ids; only journaled extensions are ever reloaded or uninstalled, an unpacked one is reloaded or uninstalled only while Chromium still loads it from the plugin's own folder (a user install that took the id is let go untouched) and only if its manifest key still names the journaled id, a CRX whose id the user already had is never adopted, every install is journaled as pending before the engine is asked so one that finishes after a timeout is adopted while wanted and uninstalled otherwise, CRX refreshes are tracked the same way, an install the journal can't record is uninstalled again and a failed rollback replaces its pending record with a cleanup record in one journal write (so a write over the cap keeps the original record), a cleanup record for an unpacked extension keeps the staged path and is uninstalled only while Chromium lists it at exactly that path, an install reply and its timeout are settled under one lock so a reply that lands at the deadline is either returned or handed to late tracking, never lost, records for profiles that aren't loaded are kept rather than forgotten, orphans from plugins no longer on are uninstalled at startup, background.service_worker must be a relative path inside the extension (no .., backslash, drive, root, NUL or empty segment) and every bridge file is created exclusively so a file the extension ships is never overwritten, every CRX install or refresh hands the engine its own immutable attempt file under .attempts that no rollback touches until the engine answers (stale ones are swept when nothing is in flight) and a late answer commits that file's digest, a failed update leaves both the staged tree and its last copy untouched while any reload of that folder is in flight and restores the last copy and reloads it back (after re-checking ownership and the listed folder) only once the last of those reloads settles, a rollback stays owed until the last copy is actually renamed back or confirmed missing and a restore that fails on I/O is retried on a timer and on every sync, an extension whose staged folder still has a reload, install or rollback in flight is never uninstalled, removed with its plugin or deleted from disk (stale-record cleanup, plugin removal and the orphan sweep defer it, and a late install in another profile for that folder is neither adopted against nor uninstalled) until the final reply settles and the deferred sync or cleanup runs, digests are recorded only after the last copy is renamed to <name>.drop and deleted (recovery only ever deletes a leftover .drop, never restores it), and the engine reloads an unpacked extension by parsing the folder itself, refusing another id or folder before anything registers, and refusing a reload whose extension no longer loads from the canonical staged folder the request names, both before the reload starts and again before it registers and reporting success only when the registry holds the new object in place of the prior one",
+      "guard": "contributes.extensions lists at most 8 extensions with unique names of 1 to 40 lowercase letters, digits, dashes or underscores and relative paths with no .., ~, backslash, colon, wildcard or control characters, and needs capabilities.extensions. Staging walks every path component refusing symbolic links, canonicalizes the source inside the plugin folder, copies at most 4096 files, 64 MB and 16 levels into <data>/PluginExtensions/<plugin>/<name>.next, where the manifest is checked and the shims written before it moves <name> aside and replaces it (restoring the previous copy on rename failure), so a failed restage leaves the last working copy in place, and only folders or .crx files are taken. Before it replaces <name> the candidate's effective Chromium id is computed (the manifest key's id, or, with no key, Chromium's id for the final staged path: SHA-256 of the resolved absolute path, its first 16 bytes as a-p letters) and refused when it differs from the journaled id; a user-owned extension with that id refuses staging only when every loaded profile has one, and otherwise only the profiles holding a user copy are skipped. The bridge shim patches only Manifest V3 extensions and refuses one whose web_accessible_resources would expose __ardia/, and the secret files are written 0600. The ownership journal (journal.json, 1 MiB, atomic temp+rename) keeps only records with valid plugin ids, names, profile folders and 32-letter a-p extension ids; only journaled extensions are ever reloaded or uninstalled, an unpacked one is reloaded or uninstalled only while Chromium still loads it from the plugin's own folder (a user install that took the id is let go untouched) and only if its manifest key still names the journaled id, a CRX whose id the user already had is never adopted, every install is journaled as pending before the engine is asked so unpacked installs cut short by a crash and confirmed (landed) CRX installs are adopted while wanted and uninstalled otherwise, an install the journal can't record is uninstalled again and a failed uninstall replaces its pending record with a cleanup record in one journal write (so a write over the cap keeps the original record), a cleanup record for an unpacked extension keeps the staged path and is uninstalled only while Chromium lists it at exactly that path, records for profiles that aren't loaded are kept rather than forgotten, orphans from plugins no longer on are uninstalled at startup, background.service_worker must be a relative path inside the extension (no .., backslash, drive, root, NUL or empty segment) and every bridge file is created exclusively so a file the extension ships is never overwritten, the serial extension lane bounds engine waits to 30 seconds and on timeout keeps the pending record while marking it landed if a late reply succeeds (so reconciliation and Safe Mode suspension still cover it), each profile's reload or install records its digest only once that profile confirms it (a profile that fails reports its own error and is retried on the next sync while the others keep the update), and the engine reloads an unpacked extension by parsing the folder itself, refusing another id or folder before anything registers, and refusing a reload whose extension no longer loads from the canonical staged folder the request names, both before the reload starts and again before it registers and reporting success only when the registry holds the new object in place of the prior one",
       "checks": [
         "crates/ardia-app/src/plugins/v3/contributions.rs#pub fn valid_relative(",
         "crates/ardia-app/src/plugins/v3/staging.rs#pub fn stage(",
@@ -3192,21 +3216,14 @@
         "crates/ardia-app/src/plugins/v3/extensions_round.rs#fn taken_over(",
         "crates/ardia-app/src/plugins/v3/extensions_round.rs#pub fn reconcile_pending(",
         "crates/ardia-app/src/plugins/v3/extensions.rs#pub fn vet(",
-        "crates/ardia-app/src/plugins/v3/extensions.rs#pub fn finish_staging(",
+        "crates/ardia-app/src/plugins/v3/lane.rs#pub struct EnvHost",
+        "crates/ardia-app/src/plugins/v3/extensions_round.rs#fn undo_install(",
         "crates/ardia-app/src/plugins/v3/crx.rs#pub fn id_for_path(",
         "crates/ardia-app/src/plugins/v3/journal.rs#pub fn swap_pending(",
-        "crates/ardia-app/src/plugins/v3/lane.rs#pub struct ReplySlot",
         "engine/chromium/src/chrome/browser/ardia/ac_extensions_reload.cc#AC_PROFILE_CALL(ac_extensions_reload)",
         "engine/chromium/src/chrome/browser/ardia/ac_extensions_reload.cc#ParsedReload ParseForReload(",
         "crates/ardia-app/src/plugins/v3/bridge_shim.rs#pub fn worker_inside(",
         "crates/ardia-app/src/plugins/v3/bridge_shim.rs#pub fn write_new(",
-        "crates/ardia-app/src/plugins/v3/extensions.rs#pub fn snapshot_crx(",
-        "crates/ardia-app/src/plugins/v3/inflight.rs#pub fn reload_settled(",
-        "crates/ardia-app/src/plugins/v3/inflight.rs#pub fn finish_rollback(",
-        "crates/ardia-app/src/plugins/v3/inflight.rs#pub fn hold_busy(",
-        "crates/ardia-app/src/plugins/v3/journal.rs#pub fn busy_under(",
-        "crates/ardia-app/src/plugins/v3/staging.rs#pub fn confirm(",
-        "crates/ardia-app/src/plugins/v3/journal.rs#pub fn rollback_owed(",
         "crates/ardia-app/src/plugins/v3/extensions.rs#pub fn reload_args("
       ],
       "detected": false
@@ -3282,6 +3299,67 @@
         "crates/ardia-ui/src/chrome_slots.rs#pub fn enter_safe_mode(",
         "crates/ardia-app/src/plugins/v3/manager_safe.rs#pub fn enter_safe_mode(",
         "crates/ardia-app/src/plugins/v3/suspension.rs#pub fn suspend("
+      ],
+      "detected": false
+    },
+    {
+      "id": "engine-bridge:resizeAck",
+      "source": "page",
+      "guard": "A page decides how long its own resizes take to acknowledge, so the resizeAck timing is page-influenced. ArdiaCore measures it itself (ResizeAckWatch, from Chromium sending a width change to that same widget's next visual-properties ack, dropped on navigation, renderer exit, hiding or a new main frame, and the first ack after a hide that interrupted a resize is discarded rather than reported); the page never supplies the number. decode_bridge_value drops a resizeAck whose ms is missing, not a number, negative or not finite, and ResizeAcks caps a sample at 60 s and forgets it when the tab navigates to a new document, its renderer exits, it closes or is unbound, and an event overflow forgets every sample (resync) or those of unbound tabs. The only effect is choosing which of two layouts a dock slide uses for that page (held at one width or resized every frame); it never reaches the page, the network or telemetry beyond a bucketed timing",
+      "checks": [
+        "engine/ardiacore/src/ardia/core/ac_resize_acks.cc#DropPending",
+        "crates/ardia-engine/src/bridge_event.rs#\"resizeAck\" => EngineEvent::ResizeAcked",
+        "crates/ardia-app/src/resize_acks.rs#LONGEST_ACK",
+        "crates/ardia-ui/src/window/browser_window.rs#fn slowest_resize_ack("
+      ],
+      "detected": false
+    },
+    {
+      "id": "cloud-vault:page-autofill",
+      "source": "page",
+      "guard": "The Cloud Vault plugin fills and saves logins only through its companion extension: the content script asks the companion background with chrome.runtime messages, the background stamps each request with Chrome's own MessageSender facts (sender.url checked against sender.origin, the frame id, and whether the tab is active in the focused window) and caps every field at 4096 characters. The plugin answers only bridge requests whose source is the companion background, only for frame 0 of the focused active tab whose origin equals the ardia/tabs active URL, and only for https pages or loopback http. Queries return names and usernames, never secrets; a fill returns a login only when its saved URL matches the page (exact origin, its www twin, an http-to-https upgrade, or the registrable domain when the user opted in, never across public suffixes), and a fill the plugin starts carries the tab origin it was checked for so a page that navigated meanwhile gets nothing. The page script captures the form and fields each fill is for together with a generation that any new picker or hide bumps, and a fill the companion starts must answer that document's newest identify request number, so a reply that arrives after a navigation, a new pick, or focus moving to another form is dropped; it also rechecks its origin, visibility and focus before typing; the plugin captures the lock epoch before its first await and refuses the fill if the vault locked or the active tab moved before it answers. Captured passwords stay in memory, at most 3, and are wiped on lock",
+      "checks": [
+        "extras/plugins/cloud-vault/ext/relay.js#export function senderOf(",
+        "extras/plugins/cloud-vault/src/bridge.ts#Cloud Vault only answers its companion",
+        "extras/plugins/cloud-vault/src/autofill.ts#export function checkSender(",
+        "extras/plugins/cloud-vault/src/matching.ts#export function matchTier(",
+        "extras/plugins/cloud-vault/ext/autofill.js#message.expectOrigin !== location.origin",
+        "extras/plugins/cloud-vault/ext/autofill.js#const intact = (plan)",
+        "extras/plugins/cloud-vault/src/autofill.ts#private stillFor("
+      ],
+      "detected": false
+    },
+    {
+      "id": "cloud-vault:server-envelopes",
+      "source": "sync",
+      "guard": "Everything the Cloud Vault plugin reads from its server is treated as hostile: the server address must be https (http only on loopback), key settings must be pbkdf2-sha256 with 600000 to 10000000 iterations and a 16 to 64 byte salt, and the wrapped vault key and every item are AES-256-GCM envelopes whose associated data binds the user, item id, version, kind and schema, so a swapped, edited or cross-user envelope fails to open and is set aside as damaged without breaking the rest of the vault, and an item whose version is older than one this device already saw is refused as a rollback. A deletion counts only when its sealed tombstone opens under the vault key and its marker agrees with the deleted flag, 409 conflict and missing entries count only for ids in the batch the device sent, a missing item never erases the device's trusted copy, and the sync cursor only ever advances to the highest revision the device actually applied, whatever the server's nextRevision claims, and a page that sets hasMore without advancing it ends the pull",
+      "checks": [
+        "extras/plugins/cloud-vault/src/api.ts#export function checkedServer(",
+        "extras/plugins/cloud-vault/src/crypto.ts#export function validKdf(",
+        "extras/plugins/cloud-vault/src/crypto.ts#export async function openItem(",
+        "extras/plugins/cloud-vault/src/vault.ts#checkRollback(",
+        "extras/plugins/cloud-vault/src/vault.ts#this.damaged.add(",
+        "extras/plugins/cloud-vault/src/vault.ts#the server changed whether an item is deleted",
+        "extras/plugins/cloud-vault/src/pages.ts#export function checkedPage(",
+        "extras/plugins/cloud-vault/src/sync.ts#sent.has(remote.id)"
+      ],
+      "detected": false
+    },
+    {
+      "id": "cloud-vault:service-requests",
+      "source": "vault-client",
+      "guard": "The Cloud Vault service trusts only the client address its proxy adds: the configured header (fly-client-ip on Hexclave, else the last x-forwarded-for hop) must parse as an IP, becomes the only x-forwarded-for value before Better Auth sees the request, and keys both the per-address limiter and Better Auth's sign-in limits, so a client that writes its own forwarded hops neither dodges a limit nor lands in a shared bucket; limiter buckets are capped, bodies over 2 MB are refused while streaming, every vault route needs a session (and a verified email when verification is required) and scopes each query to its user id, and prelogin answers an unknown email with stable decoy key settings. Only five Better Auth routes are reachable (sign-up, sign-in, sign-out, verify-email and a per-address rate-limited send-verification-email); every other /api/auth path is 404 even with a valid token. When verification is required, a sign-up for an email whose account is still unverified and holds no vault key deletes that placeholder (its sessions cascade, and its emailed links are bound to the old user id) so nobody can squat an address; a verified or keyed account is never touched. The wrapped vault key and the account kdf are write-once, each user is held to 2000 live items and 16 MiB of ciphertext inside the write transaction, deletes must carry a sealed tombstone, 409 replies keep conflict bodies inside the 2 MiB response budget, and the audit log keeps 500 events per user",
+      "checks": [
+        "apps/vault/src/security.ts#export function clientIp(",
+        "apps/vault/src/security.ts#export function forwardedHeaders(",
+        "apps/vault/src/security.ts#private makeRoom(",
+        "apps/vault/src/security.ts#export async function bounded(",
+        "apps/vault/src/routes.ts#decoyKdf(deps.secret, email)",
+        "apps/vault/src/app.ts#export function authRouteAllowed(",
+        "apps/vault/src/postgres.ts#const RECLAIM_UNVERIFIED",
+        "apps/vault/src/routes.ts#VERIFY_FIRST",
+        "apps/vault/src/repository.ts#export function overQuota(",
+        "apps/vault/src/repository.ts#export function conflicted("
       ],
       "detected": false
     }

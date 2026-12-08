@@ -216,6 +216,9 @@ pub trait UiHost: Send + Sync + 'static {
     fn share_tab(&self, tab_id: TabId);
     fn copy_screenshot(&self, tab_id: TabId);
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView>;
+    fn resize_ack_latency(&self, _tab_id: &TabId) -> Option<std::time::Duration> {
+        None
+    }
     fn tracks_page_slots(&self) -> bool {
         false
     }
@@ -917,6 +920,10 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn take_page_press(&self, _window: &WindowId) -> bool {
         false
+    }
+
+    fn take_pages_to_refocus(&self, _window: &WindowId) -> Vec<TabId> {
+        Vec::new()
     }
 
     fn set_page_inert(&self, _window: WindowId, _inert: bool) {}
@@ -1645,6 +1652,7 @@ pub enum PageCommand {
     Print,
     PrintWithSystemDialog,
     SavePage,
+    InstallPageAsApp,
     ViewSource,
 }
 

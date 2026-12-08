@@ -297,7 +297,7 @@ pub fn prompt_popover(
     width: f32,
     body: AnyElement,
     close: Option<Click>,
-) -> gpui::Stateful<gpui::Div> {
+) -> crate::primitives::controls::PagePanel {
     let p = c.p;
     glass_panel(id, p.glass, panel::RADIUS, p)
         .w(px(width))
@@ -507,6 +507,9 @@ impl PanelRow {
         let click = self.on_click.filter(|_| pressable);
         div()
             .id(ElementId::Name(self.id))
+            .when(pressable && self.selected.is_none(), |this| {
+                this.a11y_button(self.title.clone())
+            })
             .when_some(self.selected, |this, selected| {
                 this.a11y(Role::ListBoxOption, self.title.clone())
                     .aria_selected(selected)
