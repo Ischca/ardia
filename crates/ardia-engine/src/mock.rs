@@ -87,7 +87,7 @@ struct MockTab {
     password_prompt: Option<PasswordPrompt>,
     autofill_prompt: Option<AutofillPrompt>,
     target: u64,
-    opened_from: Option<EngineTabId>,
+    opened_from: Option<LinkSource>,
 }
 
 type HeldComponentLoad = (Responder<Option<String>>, EngineResult<Option<String>>);
@@ -542,15 +542,15 @@ impl MockBrowserEngine {
             .unwrap_or_default()
     }
 
-    pub fn opened_from(&self, tab: EngineTabId) -> Option<EngineTabId> {
-        self.state.lock().tabs.get(&tab)?.opened_from
+    pub fn opened_from(&self, tab: EngineTabId) -> Option<LinkSource> {
+        self.state.lock().tabs.get(&tab)?.opened_from.clone()
     }
 
     fn open_tab_from(
         &self,
         window: EngineWindowId,
         request: OpenTab,
-        source: Option<EngineTabId>,
+        source: Option<LinkSource>,
     ) -> EngineResult<EngineTabId> {
         let mut events = Vec::new();
         let tab = {
@@ -1645,7 +1645,7 @@ impl BrowserEngine for MockBrowserEngine {
         &self,
         window: EngineWindowId,
         request: OpenTab,
-        source: EngineTabId,
+        source: LinkSource,
     ) -> EngineResult<EngineTabId> {
         self.open_tab_from(window, request, Some(source))
     }

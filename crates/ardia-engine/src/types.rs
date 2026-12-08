@@ -636,6 +636,12 @@ pub struct OpenTab {
     pub foreground: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkSource {
+    pub tab: EngineTabId,
+    pub frame: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NavigationEntry {

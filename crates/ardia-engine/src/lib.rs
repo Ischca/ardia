@@ -164,7 +164,7 @@ pub trait BrowserEngine {
         &self,
         window: EngineWindowId,
         request: OpenTab,
-        source: EngineTabId,
+        source: LinkSource,
     ) -> EngineResult<EngineTabId> {
         let _ = source;
         self.open_tab(window, request)

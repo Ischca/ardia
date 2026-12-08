@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ardia_engine::{BrowserEngine, EngineError, EngineTabId, PageMessage};
+use ardia_engine::{BrowserEngine, EngineError, EngineTabId, LinkSource, PageMessage};
 use ardia_state::settings::{PeekModifier, SplitLinkModifier};
 use ardia_state::splits::SplitSide;
 use ardia_state::windows::WindowKind;
@@ -389,7 +389,23 @@ impl AppCoordinator {
         if data.get("key").and_then(Value::as_str) != Some("site") {
             MOUSE.with(|held| held.used = held.seq);
         }
+        self.bridge.lock().peek_frame = (!message.main_frame)
+            .then(|| (tab.clone(), message.frame_id.clone()))
+            .filter(|(_, frame)| !frame.is_empty());
         self.open_link(tab, action, url, click_px(&data, message.main_frame));
+        self.bridge.lock().peek_frame = None;
+    }
+
+    pub(crate) fn peek_link_source(&self, opener: &TabId) -> Option<LinkSource> {
+        let tab = self.engine_tab(opener)?;
+        let frame = self
+            .bridge
+            .lock()
+            .peek_frame
+            .as_ref()
+            .filter(|(clicked, _)| clicked == opener)
+            .map(|(_, frame)| frame.clone());
+        Some(LinkSource { tab, frame })
     }
 
     pub(crate) fn apply_link_keys(&self, state: &BrowserState, engine: &Arc<dyn BrowserEngine>) {

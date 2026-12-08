@@ -734,12 +734,16 @@ impl MacEngine {
         &self,
         window: EngineWindowId,
         request: OpenTab,
-        source: Option<EngineTabId>,
+        source: Option<LinkSource>,
     ) -> EngineResult<EngineTabId> {
+        let (source_tab, source_frame) = match source {
+            Some(source) => (Some(source.tab), source.frame),
+            None => (None, None),
+        };
         let value = self.window_profile_call(
             window,
             request.profile,
-            &json!({ "op": "openTab", "url": request.url, "profile": request.profile, "foreground": request.foreground, "source": source }),
+            &json!({ "op": "openTab", "url": request.url, "profile": request.profile, "foreground": request.foreground, "source": source_tab, "sourceFrame": source_frame }),
         )?;
         tab_id(value)?.ok_or_else(|| EngineError::failed("the engine opened no tab"))
     }
@@ -1159,7 +1163,7 @@ impl BrowserEngine for MacEngine {
         &self,
         window: EngineWindowId,
         request: OpenTab,
-        source: EngineTabId,
+        source: LinkSource,
     ) -> EngineResult<EngineTabId> {
         self.open_tab_from(window, request, Some(source))
     }

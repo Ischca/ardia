@@ -59,6 +59,7 @@ class PageChannel : public content::WebContentsObserver,
                          base::TimeTicks press,
                          base::OnceCallback<void(bool)> reply);
   bool HasFrame(const std::string& frame_id);
+  content::RenderFrameHost* FindFrame(const std::string& frame_id);
   void GrantUserActivation(const std::string& frame_id);
   PictureInPictureRoute EnterPictureInPictureForClick(
       std::optional<base::TimeTicks> click,
@@ -88,7 +89,6 @@ class PageChannel : public content::WebContentsObserver,
   explicit PageChannel(content::WebContents* contents);
 
   mojom::ACPage* MainPage();
-  content::RenderFrameHost* FindFrame(const std::string& frame_id);
   bool Deliver(content::RenderFrameHost& frame,
                const std::string& kind,
                const std::string& json);

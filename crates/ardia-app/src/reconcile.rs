@@ -2366,7 +2366,7 @@ impl AppCoordinator {
             .opener_id
             .as_ref()
             .filter(|_| listed.live.peek && !url.is_empty())
-            .and_then(|opener| self.engine_tab(opener));
+            .and_then(|opener| self.peek_link_source(opener));
         let request = OpenTab {
             url,
             profile,
