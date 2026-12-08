@@ -2029,6 +2029,65 @@ pub mod socket {
         }
 
         #[test]
+        fn a_wake_that_lands_during_another_restart_still_finds_the_socket_healthy() {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let dir = tempfile::tempdir().expect("dir");
+            let folder = private_folder(&dir, "data");
+            let socket = folder.join("ArdiaControl.sock");
+            let app = control_app(&folder, "ipc-wake-during-restart");
+            app.configure_control_socket(folder, Some(socket.clone()));
+            assert!(app.control_socket_healthy());
+            for _ in 0..40 {
+                std::fs::remove_file(&socket).expect("simulate socket lost during sleep");
+                let start = Arc::new(std::sync::Barrier::new(2));
+                let rival = {
+                    let app = Arc::clone(&app);
+                    let start = Arc::clone(&start);
+                    std::thread::spawn(move || {
+                        start.wait();
+                        app.ensure_control_socket()
+                    })
+                };
+                start.wait();
+                crate::control_signals::notify_wake_in_scope();
+                assert!(app.control_socket_healthy());
+                rival.join().expect("rival restart");
+            }
+            app.stop_control_socket();
+        }
+
+        #[test]
+        fn a_retry_left_from_a_busy_lock_never_recreates_a_socket_that_started_since() {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let dir = tempfile::tempdir().expect("dir");
+            let folder = private_folder(&dir, "data");
+            let socket = folder.join("ArdiaControl.sock");
+            let app = control_app(&folder, "ipc-stale-retry");
+            app.set_control_socket_retry_delay(Duration::from_millis(300));
+            let held = take_lock(&socket).expect("another instance holds the lock");
+            app.configure_control_socket(folder, Some(socket.clone()));
+            assert_eq!(app.control_socket_retry_state(), (true, 1));
+            drop(held);
+            assert!(app.ensure_control_socket());
+            assert_eq!(app.control_socket_retry_state(), (false, 0));
+            std::fs::remove_file(&socket).expect("simulate socket lost during sleep");
+            let (ran, after_the_retry) = std::sync::mpsc::channel();
+            assert!(crate::counted::schedule_under(
+                "test marker after the control socket retry",
+                Duration::from_millis(600),
+                move || {
+                    let _ = ran.send(());
+                },
+            ));
+            after_the_retry
+                .recv_timeout(Duration::from_secs(60))
+                .expect("the timer thread reached the marker, so the retry before it has run");
+            assert!(!socket.exists());
+            assert!(!app.control_socket_healthy());
+            app.stop_control_socket();
+        }
+
+        #[test]
         fn a_data_folder_an_older_ardia_left_group_writable_still_gets_its_control_socket() {
             let _scope = crate::control_scope::ControlScope::isolated();
             let dir = tempfile::tempdir().expect("dir");

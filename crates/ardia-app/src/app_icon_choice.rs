@@ -1831,6 +1831,28 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    fn write_users_finder_icon(
+        bundle: &std::path::Path,
+        written_key: &str,
+    ) -> crate::bundle_icon::IconProbe {
+        let users = platform::test_writer(bundle.to_path_buf(), written_key.to_owned());
+        let started = std::time::Instant::now();
+        loop {
+            users
+                .sync("noir", Some("noir"))
+                .expect("sync starts")
+                .join()
+                .unwrap();
+            let probe = platform::probe(bundle);
+            if matches!(probe, crate::bundle_icon::IconProbe::Valid(_))
+                || started.elapsed() > std::time::Duration::from_secs(30)
+            {
+                return probe;
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_repair_never_clears_a_finder_icon_set_after_the_probe() {
         use crate::bundle_icon::{IconProbe, Planned, set_custom_icon_flag};
@@ -1846,13 +1868,7 @@ mod tests {
         let pid = std::process::id();
         let users_key = format!("ACAppIconWritten.TestRacedUsers.{pid}");
         let ours_key = format!("ACAppIconWritten.TestRacedOurs.{pid}");
-        let users = platform::test_writer(bundle.clone(), users_key.clone());
-        users
-            .sync("noir", Some("noir"))
-            .expect("sync starts")
-            .join()
-            .unwrap();
-        let users_icon = platform::probe(&bundle);
+        let users_icon = write_users_finder_icon(&bundle, &users_key);
         let refused =
             platform::test_disk(bundle.clone(), ours_key.clone()).set_icon(None, &planned);
         forget_defaults(&[users_key, ours_key, crate::bundle_icon::pick_key(&bundle)]);

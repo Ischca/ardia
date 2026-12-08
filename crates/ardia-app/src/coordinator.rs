@@ -434,7 +434,17 @@ struct ControlSocketSlot {
     epoch: u64,
     retry_scheduled: bool,
     retries: u32,
+    retry_token: u64,
     retry_delay: std::time::Duration,
+}
+
+#[cfg(any(unix, windows))]
+impl ControlSocketSlot {
+    fn cancel_retry(&mut self) {
+        self.retry_scheduled = false;
+        self.retries = 0;
+        self.retry_token += 1;
+    }
 }
 
 #[cfg(any(unix, windows))]
@@ -448,6 +458,7 @@ impl Default for ControlSocketSlot {
             epoch: 0,
             retry_scheduled: false,
             retries: 0,
+            retry_token: 0,
             retry_delay: CONTROL_SOCKET_RETRY,
         }
     }
@@ -512,6 +523,8 @@ pub struct AppCoordinator {
     pub(crate) user_scripts: Mutex<Option<Arc<crate::user_scripts::UserScripts>>>,
     #[cfg(any(unix, windows))]
     control_socket: Mutex<ControlSocketSlot>,
+    #[cfg(any(unix, windows))]
+    control_socket_start: Mutex<()>,
     pub(crate) file_arms: Arc<crate::file_arms::FileArms>,
     pub(crate) retiring_owner: u64,
 }
@@ -642,6 +655,8 @@ impl AppCoordinator {
             user_scripts: Mutex::new(None),
             #[cfg(any(unix, windows))]
             control_socket: Mutex::new(ControlSocketSlot::default()),
+            #[cfg(any(unix, windows))]
+            control_socket_start: Mutex::new(()),
             file_arms: Arc::default(),
         });
         coordinator.bridge.lock().launch_cards = launch_cards(&coordinator.store.snapshot());
@@ -826,11 +841,13 @@ impl AppCoordinator {
             slot.path = path;
             slot.scope = crate::control_scope::ControlScope::current();
             slot.epoch += 1;
-            slot.retry_scheduled = false;
-            slot.retries = 0;
+            slot.cancel_retry();
             slot.server.take()
         };
-        drop(old);
+        {
+            let _restarts_wait = self.control_socket_start.lock();
+            drop(old);
+        }
         crate::control_signals::register_wake(self);
         let _ = self.ensure_control_socket();
     }
@@ -867,7 +884,7 @@ impl AppCoordinator {
 
     #[cfg(any(unix, windows))]
     fn schedule_control_socket_retry(self: &Arc<Self>, epoch: u64) {
-        let (delay, scope) = {
+        let (delay, scope, token) = {
             let mut slot = self.control_socket.lock();
             if slot.epoch != epoch
                 || slot.retry_scheduled
@@ -879,7 +896,7 @@ impl AppCoordinator {
             }
             slot.retry_scheduled = true;
             slot.retries += 1;
-            (slot.retry_delay, slot.scope)
+            (slot.retry_delay, slot.scope, slot.retry_token)
         };
         let weak = self.weak();
         let started = crate::counted::schedule_under("control socket retry", delay, move || {
@@ -888,7 +905,7 @@ impl AppCoordinator {
             };
             {
                 let mut slot = coordinator.control_socket.lock();
-                if slot.epoch != epoch {
+                if slot.epoch != epoch || slot.retry_token != token {
                     return;
                 }
                 slot.retry_scheduled = false;
@@ -929,6 +946,7 @@ impl AppCoordinator {
         if self.is_shutting_down() {
             return false;
         }
+        let one_start_at_a_time = self.control_socket_start.lock();
         let (path, data_dir, stale) = {
             let mut slot = self.control_socket.lock();
             if slot.epoch != epoch {
@@ -955,20 +973,22 @@ impl AppCoordinator {
         }
         match crate::ipc::socket::ControlServer::start(path.clone(), self) {
             Ok(server) => {
-                let installed = {
+                let superseded = {
                     let mut slot = self.control_socket.lock();
                     if self.is_shutting_down()
                         || slot.epoch != epoch
                         || slot.path.as_ref() != Some(&path)
                     {
-                        false
+                        Some(server)
                     } else {
                         slot.server = Some(server);
-                        slot.retry_scheduled = false;
-                        slot.retries = 0;
-                        true
+                        slot.cancel_retry();
+                        None
                     }
                 };
+                let installed = superseded.is_none();
+                drop(superseded);
+                drop(one_start_at_a_time);
                 if installed {
                     if let Some(dir) = data_dir {
                         crate::instance::deliver_queued(&dir, None, self);
@@ -979,6 +999,7 @@ impl AppCoordinator {
                 }
             }
             Err(problem) => {
+                drop(one_start_at_a_time);
                 log::warn!("the control socket isn't available: {problem}");
                 if problem.kind() == std::io::ErrorKind::AddrInUse {
                     self.schedule_control_socket_retry(epoch);
@@ -1013,8 +1034,7 @@ impl AppCoordinator {
             let mut slot = self.control_socket.lock();
             slot.path = None;
             slot.epoch += 1;
-            slot.retry_scheduled = false;
-            slot.retries = 0;
+            slot.cancel_retry();
             slot.server.take()
         };
         drop(server);

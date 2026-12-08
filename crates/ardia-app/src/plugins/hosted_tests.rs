@@ -429,8 +429,11 @@ fn plugins_added_changed_and_removed_on_disk_are_picked_up_without_a_restart() {
     )
     .expect("helper");
     std::fs::write(folder.join("plugin.json"), LATE).expect("manifest");
-    hosted.until_watched("the new plugin to be listed", |h| {
-        listed(h).iter().any(|(n, _)| n == "late")
+    hosted.until_watched("the new plugin to be listed with its manifest", |h| {
+        h.service()
+            .listings()
+            .iter()
+            .any(|(name, _, problems)| name == "late" && problems.is_empty())
     });
     let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
     assert!(counts["plugin_folder_rescans"].as_u64().unwrap_or(0) > 0);
