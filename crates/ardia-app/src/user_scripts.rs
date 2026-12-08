@@ -5,7 +5,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use ardia_engine::{BrowserEngine, EngineProfileId, Services};
-use ardia_state::BrowserState;
+use ardia_state::{BrowserState, ProfileId};
 use parking_lot::{Condvar, Mutex};
 use serde_json::{Map, Value, json};
 
@@ -27,6 +27,7 @@ const MAX_RETRY: Duration = Duration::from_secs(2);
 const RETRIES: u32 = 8;
 const BLOCKED_MESSAGE: &str =
     "Ardia Scripts can only hold content scripts, and the engine blocked this copy.";
+const PROFILE_UNREADY_MESSAGE: &str = "This profile isn't loaded yet.";
 const UNFINISHED_MESSAGE: &str = "The Scripts install didn't finish: Scripts/extension/generation is missing or older than Scripts/generation.";
 
 const TOP_KEYS: &[&str] = &[
@@ -575,6 +576,7 @@ struct Applied {
 struct Target {
     names: Vec<String>,
     engine: EngineProfileId,
+    profile: ProfileId,
 }
 
 pub fn scripts_dir(data_dir: &Path) -> PathBuf {
@@ -1011,6 +1013,7 @@ fn scripts_targets(coordinator: &AppCoordinator, state: &BrowserState) -> BTreeM
             .or_insert_with(|| Target {
                 names: Vec::new(),
                 engine,
+                profile: (*id).clone(),
             })
             .names
             .push(name);
@@ -1291,6 +1294,7 @@ enum Verify {
 #[derive(Clone, Debug)]
 struct Job {
     folder: String,
+    profile: ProfileId,
     work: Work,
     verify: Option<Verify>,
     owed: bool,
@@ -1552,6 +1556,13 @@ impl Shared {
             coordinator.post(move |coordinator| {
                 let weak = coordinator.weak();
                 let engine = coordinator.engine();
+                let jobs: Vec<(Job, Option<String>)> = jobs
+                    .into_iter()
+                    .map(|job| {
+                        let dir = coordinator.service_profile_dir(&job.profile);
+                        (job, dir)
+                    })
+                    .collect();
                 coordinator.spawn(async move {
                     let reply = match engine {
                         Some(engine) => Some(run_jobs(&engine, &weak, &shared, jobs).await),
@@ -1709,6 +1720,7 @@ impl Shared {
             };
             jobs.push(Job {
                 folder: folder.clone(),
+                profile: target.profile.clone(),
                 work: work.clone(),
                 verify,
                 owed,
@@ -1863,7 +1875,7 @@ async fn run_jobs(
     engine: &Arc<dyn BrowserEngine>,
     coordinator: &Weak<AppCoordinator>,
     shared: &Weak<Shared>,
-    jobs: Vec<Job>,
+    jobs: Vec<(Job, Option<String>)>,
 ) -> Vec<(String, Finished)> {
     let halted = || {
         shared.upgrade().is_none_or(|shared| shared.halted())
@@ -1872,11 +1884,16 @@ async fn run_jobs(
                 .is_some_and(|coordinator| coordinator.program_control_on())
     };
     let mut results = Vec::with_capacity(jobs.len());
-    for job in jobs {
+    for (job, dir) in jobs {
         if halted() {
             break;
         }
-        let Some(finished) = run_job(engine, &job, &halted).await else {
+        let Some(dir) = dir else {
+            let unready = Finished::engine_failed(PROFILE_UNREADY_MESSAGE).owing_disable(job.owed);
+            results.push((job.folder, unready));
+            continue;
+        };
+        let Some(finished) = run_job(engine, &job, &dir, &halted).await else {
             break;
         };
         results.push((job.folder, finished));
@@ -1887,10 +1904,11 @@ async fn run_jobs(
 async fn run_job(
     engine: &Arc<dyn BrowserEngine>,
     job: &Job,
+    dir: &str,
     halted: &dyn Fn() -> bool,
 ) -> Option<Finished> {
     if let Some(verify) = job.verify.as_ref() {
-        match list_extensions(engine, &job.folder).await {
+        match list_extensions(engine, dir).await {
             Ok(list) => {
                 if let Some(outcome) = verified(&list, job.work.path(), verify, &job.work) {
                     return Some(Finished::settled(outcome));
@@ -1903,9 +1921,9 @@ async fn run_job(
         }
     }
     match &job.work {
-        Work::Load(path) => load_in_profile(engine, &job.folder, path, halted, job.owed).await,
+        Work::Load(path) => load_in_profile(engine, dir, path, halted, job.owed).await,
         Work::Unload(path) | Work::Refuse { path, .. } => {
-            let unloaded = unload_in_profile(engine, &job.folder, path, halted).await?;
+            let unloaded = unload_in_profile(engine, dir, path, halted).await?;
             let owes = job.owed && unloaded.outcome != ScriptsOutcome::Removed;
             let finished = match &job.work {
                 Work::Refuse { error, .. } => with_unload_error(unloaded, error),
@@ -2191,6 +2209,14 @@ mod tests {
         })
     }
 
+    fn profile_loaded(profile_dir: &str) -> Result<(), ardia_engine::EngineError> {
+        if Path::new(profile_dir).is_absolute() {
+            Ok(())
+        } else {
+            Err(ardia_engine::EngineError::failed("profile not loaded"))
+        }
+    }
+
     fn busy() -> ardia_engine::EngineError {
         ardia_engine::EngineError::failed("the profile is busy")
     }
@@ -2221,7 +2247,8 @@ mod tests {
         let uninstalls = Arc::new(AtomicUsize::new(0));
         {
             let loaded = Arc::clone(&loaded);
-            engine.set_service_handler("ac_extensions_list", move |_, _| {
+            engine.set_service_handler("ac_extensions_list", move |profile_dir, _| {
+                profile_loaded(profile_dir)?;
                 let list: Vec<Value> = loaded.lock().iter().map(|path| copy(path, true)).collect();
                 Ok(json!({ "extensions": list }))
             });
@@ -2229,7 +2256,8 @@ mod tests {
         {
             let loaded = Arc::clone(&loaded);
             let installs = Arc::clone(&installs);
-            engine.set_service_handler("ac_extensions_install", move |_, args| {
+            engine.set_service_handler("ac_extensions_install", move |profile_dir, args| {
+                profile_loaded(profile_dir)?;
                 *loaded.lock() = Some(args["path"].as_str().unwrap_or_default().to_owned());
                 installs.fetch_add(1, Ordering::SeqCst);
                 Ok(json!({ "id": "scripts-ext-id" }))
@@ -2238,7 +2266,8 @@ mod tests {
         {
             let loaded = Arc::clone(&loaded);
             let uninstalls = Arc::clone(&uninstalls);
-            engine.set_service_handler("ac_extensions_uninstall", move |_, _| {
+            engine.set_service_handler("ac_extensions_uninstall", move |profile_dir, _| {
+                profile_loaded(profile_dir)?;
                 *loaded.lock() = None;
                 uninstalls.fetch_add(1, Ordering::SeqCst);
                 Ok(json!({ "ok": true }))
@@ -2272,7 +2301,8 @@ mod tests {
         let remaining = Arc::clone(&left);
         let loaded = Arc::clone(&rig.loaded);
         rig.engine
-            .set_service_handler("ac_extensions_list", move |_, _| {
+            .set_service_handler("ac_extensions_list", move |profile_dir, _| {
+                profile_loaded(profile_dir)?;
                 if take_one(&remaining) {
                     return Err(busy());
                 }
@@ -2710,11 +2740,12 @@ mod tests {
         });
 
         let default_profile = rig.app.store().snapshot().profile_order[0].clone();
-        rig.app
-            .bridge
-            .lock()
-            .profiles
-            .insert(default_profile, EngineProfileId::from_raw(2).unwrap());
+        let rebuilt = futures::executor::block_on(rig.engine.load_profile("Rebuilt")).unwrap();
+        {
+            let mut bridge = rig.app.bridge.lock();
+            bridge.forget_native_profile(&default_profile);
+            bridge.profiles.insert(default_profile, rebuilt);
+        }
         *rig.loaded.lock() = None;
         scripts.sync();
         pump_until(&rig.app, "install into the rebuilt engine profile", || {
@@ -3081,7 +3112,8 @@ mod tests {
             let installs = Arc::clone(&engine.installs);
             let failures = AtomicUsize::new(faults.failing_lists_after_install);
             rig.engine
-                .set_service_handler("ac_extensions_list", move |_, _| {
+                .set_service_handler("ac_extensions_list", move |profile_dir, _| {
+                    profile_loaded(profile_dir)?;
                     if installs.load(Ordering::SeqCst) > 0 && take_one(&failures) {
                         return Err(busy());
                     }
@@ -3092,7 +3124,8 @@ mod tests {
             let enabled = Arc::clone(&engine.enabled);
             let installs = Arc::clone(&engine.installs);
             rig.engine
-                .set_service_handler("ac_extensions_install", move |_, _| {
+                .set_service_handler("ac_extensions_install", move |profile_dir, _| {
+                    profile_loaded(profile_dir)?;
                     installs.fetch_add(1, Ordering::SeqCst);
                     if !faults.loads {
                         return Err(ardia_engine::EngineError::failed(
@@ -3107,8 +3140,10 @@ mod tests {
             let enabled = Arc::clone(&engine.enabled);
             let disables = Arc::clone(&engine.disables);
             let refusals = AtomicUsize::new(faults.refused_disables);
-            rig.engine
-                .set_service_handler("ac_extensions_set_enabled", move |_, args| {
+            rig.engine.set_service_handler(
+                "ac_extensions_set_enabled",
+                move |profile_dir, args| {
+                    profile_loaded(profile_dir)?;
                     if args["enabled"] != json!(false) {
                         return Ok(json!({}));
                     }
@@ -3118,7 +3153,8 @@ mod tests {
                     disables.fetch_add(1, Ordering::SeqCst);
                     *enabled.lock() = false;
                     Ok(json!({}))
-                });
+                },
+            );
         }
         engine
     }
@@ -3206,7 +3242,8 @@ mod tests {
             let installs = Arc::clone(&engine.installs);
             let enabled = Arc::clone(&engine.enabled);
             rig.engine
-                .set_service_handler("ac_extensions_install", move |_, _| {
+                .set_service_handler("ac_extensions_install", move |profile_dir, _| {
+                    profile_loaded(profile_dir)?;
                     if installs.fetch_add(1, Ordering::SeqCst) == 0
                         && let Some(shared) = halt.lock().as_ref().and_then(Weak::upgrade)
                     {
@@ -3361,7 +3398,8 @@ mod tests {
             let app = Arc::downgrade(&rig.app);
             let installs = Arc::clone(&rig.installs);
             rig.engine
-                .set_service_handler("ac_extensions_install", move |_, _| {
+                .set_service_handler("ac_extensions_install", move |profile_dir, _| {
+                    profile_loaded(profile_dir)?;
                     installs.fetch_add(1, Ordering::SeqCst);
                     if let Some(app) = app.upgrade() {
                         app.dispatch_action(ardia_state::Action::UpdateSettings {
