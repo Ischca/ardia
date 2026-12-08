@@ -1599,13 +1599,15 @@
       "id": "password-app:linux-allowed-browsers",
       "detected": false,
       "source": "other-app",
-      "guard": "Linux reads /etc/1password/custom_allowed_browsers only to decide whether to show the 1Password pairing hint: the folder must not be a symlink, must be a root-owned folder writable by no one but its owner and searchable by others; the file is opened with O_NOFOLLOW and O_NONBLOCK and its own fstat must show a root-owned regular file writable by no one but its owner, readable by others and at most 64 KiB; it must be UTF-8, and only an exact ardia line counts. Anything else shows the hint. The copied command refuses a symlink or non-folder in place of the folder, makes the folder root:root 0755 before it looks inside, refuses a symlink, non-regular or hard-linked file, adds ardia once on its own line and sets the file root:root 0644.",
+      "guard": "Linux reads /etc/1password/custom_allowed_browsers only to decide whether to show the 1Password pairing hint: the folder must not be a symlink, must be a root-owned folder writable by no one but its owner and searchable by others; the file is opened with O_NOFOLLOW and O_NONBLOCK and its own fstat must show a root-owned regular file writable by no one but its owner, readable by others and at most 64 KiB; it must be UTF-8, and a line counts only when it is ardia once surrounding whitespace is trimmed. Anything else shows the hint. The copied command refuses a symlink or non-folder in place of the folder, notes whether the folder was already root-owned and writable only by root, makes it root:root 0755 before it looks inside, and then touches an existing file only when the folder was already trusted and find positively confirms a regular, root-owned file with one link that only root can write (anything else, including find failing, refuses). It checks the last byte with od so a file ending in NUL still gets a newline, adds ardia once on its own line and sets the file root:root 0644.",
       "checks": [
         "crates/ardia-ui/src/settings/extras.rs#fn read_allowed_browsers",
         "crates/ardia-ui/src/settings/extras.rs#the_allowlist_counts_only_when_root_owns_it_and_others_cannot_write",
         "crates/ardia-ui/src/settings/extras.rs#linux_pairs_1password_through_its_allowed_browsers_file",
         "crates/ardia-app/src/password_app_pairing.rs#the_linux_allowlist_is_trusted_only_when_others_cannot_change_it",
-        "crates/ardia-app/src/password_app_pairing.rs#the_linux_allow_script_adds_ardia_once_on_its_own_line_and_refuses_links"
+        "crates/ardia-app/src/password_app_pairing.rs#the_linux_allow_script_adds_ardia_once_on_its_own_line_and_refuses_links",
+        "crates/ardia-app/src/password_app_pairing.rs#the_linux_allow_script_never_promotes_a_file_others_could_change",
+        "crates/ardia-app/src/password_app_pairing.rs#the_linux_allow_script_ends_a_line_that_ends_in_nul"
       ]
     },
     {

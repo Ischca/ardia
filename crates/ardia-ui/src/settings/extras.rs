@@ -1498,16 +1498,18 @@ pub fn linux_allow_script(dir: &str, as_root: bool) -> String {
         ""
     };
     format!(
-        "d={dir}; f=$d/{LINUX_ALLOWED_BROWSERS_FILE}; \
+        "d={dir}; f=$d/{LINUX_ALLOWED_BROWSERS_FILE}; u=$(id -u) || exit 1; \
          refuse() {{ echo \"refusing $1\" >&2; exit 1; }}; \
+         safe() {{ [ \"$(find \"$1\" -prune -type \"$2\" -user \"$u\" ! -perm -020 ! -perm -002 -links \"$3\" -print)\" = \"$1\" ]; }}; \
          if [ -L \"$d\" ] || {{ [ -e \"$d\" ] && [ ! -d \"$d\" ]; }}; then refuse \"$d\"; fi; \
+         trusted=0; if [ -d \"$d\" ] && safe \"$d\" d +0; then trusted=1; fi; \
          install -d -m 0755 \"$d\"{own_dir} && chmod 0755 \"$d\" || refuse \"$d\"; \
          if [ -L \"$d\" ] || [ ! -d \"$d\" ]; then refuse \"$d\"; fi; \
-         if [ -L \"$f\" ] || {{ [ -e \"$f\" ] && [ ! -f \"$f\" ]; }}; then refuse \"$f\"; fi; \
-         if [ -e \"$f\" ] && [ -n \"$(find \"$f\" -prune -links +1)\" ]; then refuse \"$f\"; fi; \
+         if [ -L \"$f\" ] || [ -e \"$f\" ]; then \
+         [ \"$trusted\" = 1 ] && safe \"$f\" f 1 || refuse \"$f\"; fi; \
          touch \"$f\" && \
          if ! grep -qx {LINUX_BROWSER_NAME} \"$f\"; then \
-         if [ -s \"$f\" ] && [ -n \"$(tail -c 1 \"$f\")\" ]; then echo >> \"$f\"; fi; \
+         if [ -s \"$f\" ] && [ \"$(tail -c 1 \"$f\" | od -An -tx1 | tr -d \" \\n\")\" != 0a ]; then echo >> \"$f\"; fi; \
          echo {LINUX_BROWSER_NAME} >> \"$f\"; fi && \
          {own_file}chmod 0644 \"$f\""
     )

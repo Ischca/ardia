@@ -635,11 +635,21 @@ mod tests {
 
     #[cfg(unix)]
     fn run_allow_script(dir: &Path) -> bool {
+        run_allow_script_with(dir, None)
+    }
+
+    #[cfg(unix)]
+    fn run_allow_script_with(dir: &Path, tools_first: Option<&Path>) -> bool {
         let script = ardia_ui::settings::extras::linux_allow_script(
             dir.to_str().expect("utf-8 path"),
             false,
         );
-        std::process::Command::new("sh")
+        let mut command = std::process::Command::new("sh");
+        if let Some(tools) = tools_first {
+            let path = std::env::var("PATH").unwrap_or_default();
+            command.env("PATH", format!("{}:{path}", tools.display()));
+        }
+        command
             .arg("-c")
             .arg(format!("umask 077; {script}"))
             .stderr(std::process::Stdio::null())
@@ -726,6 +736,78 @@ mod tests {
         assert!(
             !run_allow_script(&plain),
             "a file in place of the folder is refused"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_linux_allow_script_never_promotes_a_file_others_could_change() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("dir");
+        let dir = root.path().join("1password");
+        let file = dir.join("custom_allowed_browsers");
+        let chmod = |path: &Path, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        };
+        let mode =
+            |path: &Path| std::fs::metadata(path).expect("meta").permissions().mode() & 0o777;
+        std::fs::create_dir(&dir).expect("dir");
+        chmod(&dir, 0o755);
+
+        for writable in [0o666, 0o664, 0o646] {
+            std::fs::write(&file, "brave\n").expect("write");
+            chmod(&file, writable);
+            assert!(!run_allow_script(&dir), "mode {writable:o} is refused");
+            assert_eq!(std::fs::read_to_string(&file).expect("read"), "brave\n");
+            assert_eq!(mode(&file), writable, "mode {writable:o} is left alone");
+        }
+
+        chmod(&file, 0o644);
+        chmod(&dir, 0o777);
+        assert!(
+            !run_allow_script(&dir),
+            "a file from a folder others could write to is refused"
+        );
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), "brave\n");
+        assert_eq!(mode(&dir), 0o755, "the folder is still locked down");
+
+        assert!(
+            run_allow_script(&dir),
+            "the locked folder's file is trusted next time"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("read"),
+            "brave\nardia\n"
+        );
+
+        let tools = root.path().join("tools");
+        std::fs::create_dir(&tools).expect("dir");
+        let broken_find = tools.join("find");
+        std::fs::write(&broken_find, "#!/bin/sh\nexit 1\n").expect("write");
+        chmod(&broken_find, 0o755);
+        std::fs::write(&file, "brave\n").expect("write");
+        assert!(
+            !run_allow_script_with(&dir, Some(&tools)),
+            "an unreadable link count fails closed"
+        );
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), "brave\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_linux_allow_script_ends_a_line_that_ends_in_nul() {
+        let root = tempfile::tempdir().expect("dir");
+        let dir = root.path().join("1password");
+        let file = dir.join("custom_allowed_browsers");
+        assert!(run_allow_script(&dir));
+        std::fs::write(&file, b"brave\0").expect("write");
+        assert!(run_allow_script(&dir));
+        assert_eq!(std::fs::read(&file).expect("read"), b"brave\0\nardia\n");
+        assert!(run_allow_script(&dir));
+        assert_eq!(
+            std::fs::read(&file).expect("read"),
+            b"brave\0\nardia\n",
+            "a rerun adds nothing"
         );
     }
 
@@ -882,6 +964,99 @@ mod tests {
             pairing_toasts(app, &opened).len(),
             1,
             "asked in the new window"
+        );
+        assert!(pairing_toasts(app, &first).is_empty());
+        assert_eq!(shown_counts(), (0, 1));
+
+        APP_PRESENT_FOR_TESTS.with(|present| present.set(None));
+        app.bridge.lock().extension_lists.clear();
+        app.with_asked(|asked| asked.clear());
+    }
+
+    #[test]
+    fn restoring_a_closed_window_asks_but_restoring_a_tab_does_not() {
+        let _started = crate::telemetry::test_client::start(true);
+        APP_PRESENT_FOR_TESTS.with(|present| present.set(Some(true)));
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let app = &world.app;
+        let first = app.window_of(&world.front).expect("a window");
+        let work = app
+            .dispatch_action(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .expect("created")
+            .profile
+            .expect("a profile");
+        let work_window = app
+            .dispatch_action(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: Some(work.clone()),
+                url: Some("https://example.com/".into()),
+                frame: None,
+            })
+            .expect("opened")
+            .window
+            .expect("a window");
+        world.pump();
+        app.dispatch_action(Action::CloseWindow {
+            window: work_window,
+        })
+        .expect("closed");
+        world.pump();
+        let tab = app
+            .dispatch_action(Action::NewTab {
+                window: first.clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some("https://example.org/".into()),
+                    ..Default::default()
+                },
+            })
+            .expect("tab")
+            .tab
+            .expect("a tab");
+        world.pump();
+        app.dispatch_action(Action::CloseTabs {
+            tabs: vec![tab],
+            last_closes_window: false,
+        })
+        .expect("closed");
+        world.pump();
+        shown_counts();
+
+        app.bridge
+            .lock()
+            .extension_lists
+            .insert(work, vec![item(ONE_PASSWORD, true)]);
+        app.password_app_lists_changed();
+        assert_eq!(shown_counts(), (0, 0), "no window shows Work yet");
+
+        let reopened = app
+            .dispatch_action(Action::ReopenClosed {
+                window: Some(first.clone()),
+            })
+            .expect("reopened")
+            .reopened;
+        world.pump();
+        assert!(matches!(
+            reopened,
+            Some(ardia_state::actions::Reopened::Tab(_))
+        ));
+        assert_eq!(shown_counts(), (0, 0), "a tab shows no new profile");
+
+        let reopened = app
+            .dispatch_action(Action::ReopenClosed { window: None })
+            .expect("reopened")
+            .reopened;
+        world.pump();
+        let Some(ardia_state::actions::Reopened::Window(restored)) = reopened else {
+            panic!("expected the Work window back, got {reopened:?}");
+        };
+        assert_eq!(
+            pairing_toasts(app, &restored).len(),
+            1,
+            "asked in the restored window"
         );
         assert!(pairing_toasts(app, &first).is_empty());
         assert_eq!(shown_counts(), (0, 1));

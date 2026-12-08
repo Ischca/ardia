@@ -1568,7 +1568,9 @@ impl AppCoordinator {
             Action::DeleteProfile { .. }
             | Action::ShareProfileData { .. }
             | Action::SwitchProfile { .. }
-            | Action::OpenWindow { .. } => Intent::of(&action, self),
+            | Action::OpenWindow { .. }
+            | Action::ReopenClosed { .. }
+            | Action::RestoreClosed { .. } => Intent::of(&action, self),
             _ => Intent::None,
         };
         match self.store.dispatch(action) {
@@ -1728,6 +1730,14 @@ impl AppCoordinator {
         match intent {
             Intent::None => {}
             Intent::ShowsProfile => self.password_app_profile_shown(),
+            Intent::MayReopenWindow => {
+                if matches!(
+                    outcome.reopened,
+                    Some(ardia_state::actions::Reopened::Window(_))
+                ) {
+                    self.password_app_profile_shown();
+                }
+            }
             Intent::Navigate(tab) => self.load_navigation(&tab),
             Intent::NavigateIfMoved => {
                 if let Some(tab) = &outcome.tab {
@@ -3915,6 +3925,7 @@ enum Intent {
         previous_engine: Option<EngineProfileId>,
     },
     ShowsProfile,
+    MayReopenWindow,
 }
 
 impl Intent {
@@ -3924,6 +3935,7 @@ impl Intent {
             Action::SetPinnedUrl { url: Some(_), .. } => Intent::NavigateIfMoved,
             Action::DuplicateTab { tab, .. } => Intent::Duplicate(tab.clone()),
             Action::SwitchProfile { .. } | Action::OpenWindow { .. } => Intent::ShowsProfile,
+            Action::ReopenClosed { .. } | Action::RestoreClosed { .. } => Intent::MayReopenWindow,
             Action::DeleteProfile { profile } => {
                 let state = coordinator.store.snapshot();
                 let folder = crate::reconcile::canonical_profile_folder(&state, profile);
