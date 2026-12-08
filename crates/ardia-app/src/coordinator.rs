@@ -1567,7 +1567,8 @@ impl AppCoordinator {
         let intent = match &action {
             Action::DeleteProfile { .. }
             | Action::ShareProfileData { .. }
-            | Action::SwitchProfile { .. } => Intent::of(&action, self),
+            | Action::SwitchProfile { .. }
+            | Action::OpenWindow { .. } => Intent::of(&action, self),
             _ => Intent::None,
         };
         match self.store.dispatch(action) {
@@ -3922,7 +3923,7 @@ impl Intent {
             Action::Navigate { tab, .. } => Intent::Navigate(tab.clone()),
             Action::SetPinnedUrl { url: Some(_), .. } => Intent::NavigateIfMoved,
             Action::DuplicateTab { tab, .. } => Intent::Duplicate(tab.clone()),
-            Action::SwitchProfile { .. } => Intent::ShowsProfile,
+            Action::SwitchProfile { .. } | Action::OpenWindow { .. } => Intent::ShowsProfile,
             Action::DeleteProfile { profile } => {
                 let state = coordinator.store.snapshot();
                 let folder = crate::reconcile::canonical_profile_folder(&state, profile);

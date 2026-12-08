@@ -70,14 +70,42 @@ pub fn read_told(data_dir: Option<&Path>) -> Told {
 
 pub fn save_told(data_dir: &Path, told: &Told) -> bool {
     let body = serde_json::json!({ "told": told }).to_string();
-    let path = told_path(data_dir);
-    let staged = data_dir.join(format!("{TOLD_FILE}.{}.tmp", std::process::id()));
-    let saved =
-        std::fs::write(&staged, body.as_bytes()).and_then(|()| std::fs::rename(&staged, &path));
-    if saved.is_err() {
-        let _ = std::fs::remove_file(&staged);
+    let Some((staged, mut file)) = create_staged(data_dir) else {
+        return false;
+    };
+    let written = std::io::Write::write_all(&mut file, body.as_bytes())
+        .and_then(|()| file.sync_all())
+        .is_ok();
+    drop(file);
+    if written && std::fs::rename(&staged, told_path(data_dir)).is_ok() {
+        return true;
     }
-    saved.is_ok()
+    let _ = std::fs::remove_file(&staged);
+    false
+}
+
+fn create_staged(data_dir: &Path) -> Option<(PathBuf, std::fs::File)> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.subsec_nanos());
+    for _ in 0..16 {
+        let attempt = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let staged = data_dir.join(format!(
+            ".{TOLD_FILE}.{}.{nanos:x}.{attempt}.tmp",
+            std::process::id()
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staged)
+        {
+            Ok(file) => return Some((staged, file)),
+            Err(problem) if problem.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 pub fn folders_with_password_extension<'a>(
@@ -566,6 +594,46 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn saving_the_told_file_replaces_a_link_instead_of_writing_through_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let target = elsewhere.path().join("target");
+        std::fs::write(&target, "keep me").expect("write");
+        std::os::unix::fs::symlink(&target, told_path(dir.path())).expect("link");
+        let told = Told::from(["Default".to_owned()]);
+        assert!(save_told(dir.path(), &told));
+        assert_eq!(std::fs::read_to_string(&target).expect("read"), "keep me");
+        assert!(
+            std::fs::symlink_metadata(told_path(dir.path()))
+                .expect("meta")
+                .is_file()
+        );
+        assert_eq!(read_told(Some(dir.path())), told);
+        assert!(
+            save_told(dir.path(), &Told::new()),
+            "a second save replaces the first"
+        );
+        assert!(read_told(Some(dir.path())).is_empty());
+        assert_eq!(
+            std::fs::read_dir(dir.path()).expect("list").count(),
+            1,
+            "only the told file is left"
+        );
+    }
+
+    #[cfg(unix)]
+    fn make_fifo(path: &Path) {
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(path)
+                .status()
+                .expect("mkfifo runs")
+                .success()
+        );
+    }
+
+    #[cfg(unix)]
     fn run_allow_script(dir: &Path) -> bool {
         let script = ardia_ui::settings::extras::linux_allow_script(
             dir.to_str().expect("utf-8 path"),
@@ -626,6 +694,39 @@ mod tests {
         std::os::unix::fs::symlink(&target, &linked).expect("link");
         assert!(!run_allow_script(&linked), "a linked folder is refused");
         assert!(!target.join("custom_allowed_browsers").exists());
+        std::fs::remove_file(&file).expect("unlink");
+        std::fs::create_dir(&file).expect("dir");
+        assert!(
+            !run_allow_script(&dir),
+            "a folder in place of the file is refused"
+        );
+        std::fs::remove_dir(&file).expect("rmdir");
+        make_fifo(&file);
+        assert!(
+            !run_allow_script(&dir),
+            "a pipe in place of the file is refused"
+        );
+        std::fs::remove_file(&file).expect("unlink");
+
+        let outside = root.path().join("outside");
+        std::fs::write(&outside, "secret\n").expect("write");
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        std::fs::hard_link(&outside, &file).expect("hard link");
+        assert!(!run_allow_script(&dir), "a hard-linked file is refused");
+        assert_eq!(std::fs::read_to_string(&outside).expect("read"), "secret\n");
+        assert_eq!(mode(&outside), 0o600);
+        std::fs::remove_file(&file).expect("unlink");
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).expect("chmod");
+        assert!(run_allow_script(&dir));
+        assert_eq!(mode(&dir), 0o755, "the folder is locked down first");
+
+        let plain = root.path().join("plain");
+        std::fs::write(&plain, "").expect("write");
+        assert!(
+            !run_allow_script(&plain),
+            "a file in place of the folder is refused"
+        );
     }
 
     #[cfg(unix)]
@@ -680,6 +781,18 @@ mod tests {
         std::fs::remove_file(&file).expect("remove");
         std::os::unix::fs::symlink(&elsewhere, &file).expect("link");
         assert_eq!(read_allowed_browsers(&dir, false), None, "a linked file");
+        std::fs::remove_file(&file).expect("unlink");
+        make_fifo(&file);
+        chmod(&file, 0o644);
+        assert_eq!(
+            read_allowed_browsers(&dir, false),
+            None,
+            "a pipe is refused without blocking"
+        );
+        std::fs::remove_file(&file).expect("unlink");
+        std::fs::create_dir(&file).expect("dir");
+        chmod(&file, 0o755);
+        assert_eq!(read_allowed_browsers(&dir, false), None, "a folder");
     }
 
     #[test]
@@ -722,6 +835,55 @@ mod tests {
             1,
             "asked once Work shows"
         );
+        assert_eq!(shown_counts(), (0, 1));
+
+        APP_PRESENT_FOR_TESTS.with(|present| present.set(None));
+        app.bridge.lock().extension_lists.clear();
+        app.with_asked(|asked| asked.clear());
+    }
+
+    #[test]
+    fn opening_a_window_on_a_profile_with_1password_asks_there() {
+        let _started = crate::telemetry::test_client::start(true);
+        APP_PRESENT_FOR_TESTS.with(|present| present.set(Some(true)));
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let app = &world.app;
+        let first = app.window_of(&world.front).expect("a window");
+        let work = app
+            .dispatch_action(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .expect("created")
+            .profile
+            .expect("a profile");
+        shown_counts();
+
+        app.bridge
+            .lock()
+            .extension_lists
+            .insert(work.clone(), vec![item(ONE_PASSWORD, true)]);
+        app.password_app_lists_changed();
+        assert_eq!(shown_counts(), (0, 0), "no window shows Work yet");
+
+        let opened = app
+            .dispatch_action(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: Some(work),
+                url: None,
+                frame: None,
+            })
+            .expect("opened")
+            .window
+            .expect("a window");
+        world.pump();
+        assert_eq!(
+            pairing_toasts(app, &opened).len(),
+            1,
+            "asked in the new window"
+        );
+        assert!(pairing_toasts(app, &first).is_empty());
         assert_eq!(shown_counts(), (0, 1));
 
         APP_PRESENT_FOR_TESTS.with(|present| present.set(None));

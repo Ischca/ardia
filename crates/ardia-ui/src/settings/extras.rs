@@ -1487,7 +1487,11 @@ pub fn in_applications_folder() -> bool {
 }
 
 pub fn linux_allow_script(dir: &str, as_root: bool) -> String {
-    let own_dir = if as_root { " -o root -g root" } else { "" };
+    let own_dir = if as_root {
+        " && chown root:root \"$d\""
+    } else {
+        ""
+    };
     let own_file = if as_root {
         "chown root:root \"$f\" && "
     } else {
@@ -1495,8 +1499,13 @@ pub fn linux_allow_script(dir: &str, as_root: bool) -> String {
     };
     format!(
         "d={dir}; f=$d/{LINUX_ALLOWED_BROWSERS_FILE}; \
-         if [ -L \"$d\" ] || [ -L \"$f\" ]; then echo \"refusing a symlink at $d\" >&2; exit 1; fi; \
-         install -d{own_dir} -m 0755 \"$d\" && touch \"$f\" && \
+         refuse() {{ echo \"refusing $1\" >&2; exit 1; }}; \
+         if [ -L \"$d\" ] || {{ [ -e \"$d\" ] && [ ! -d \"$d\" ]; }}; then refuse \"$d\"; fi; \
+         install -d -m 0755 \"$d\"{own_dir} && chmod 0755 \"$d\" || refuse \"$d\"; \
+         if [ -L \"$d\" ] || [ ! -d \"$d\" ]; then refuse \"$d\"; fi; \
+         if [ -L \"$f\" ] || {{ [ -e \"$f\" ] && [ ! -f \"$f\" ]; }}; then refuse \"$f\"; fi; \
+         if [ -e \"$f\" ] && [ -n \"$(find \"$f\" -prune -links +1)\" ]; then refuse \"$f\"; fi; \
+         touch \"$f\" && \
          if ! grep -qx {LINUX_BROWSER_NAME} \"$f\"; then \
          if [ -s \"$f\" ] && [ -n \"$(tail -c 1 \"$f\")\" ]; then echo >> \"$f\"; fi; \
          echo {LINUX_BROWSER_NAME} >> \"$f\"; fi && \
@@ -1545,21 +1554,20 @@ fn entry_facts(meta: &std::fs::Metadata) -> EntryFacts {
 #[cfg(unix)]
 pub fn read_allowed_browsers(dir: &std::path::Path, require_root: bool) -> Option<String> {
     use std::io::Read;
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::OpenOptionsExt;
     let dir_meta = std::fs::symlink_metadata(dir).ok()?;
     if !trusted_entry(&entry_facts(&dir_meta), true, require_root) {
         return None;
     }
-    let path = dir.join(LINUX_ALLOWED_BROWSERS_FILE);
-    let listed = std::fs::symlink_metadata(&path).ok()?;
-    if !trusted_entry(&entry_facts(&listed), false, require_root)
-        || listed.len() > ALLOWED_BROWSERS_LIMIT
-    {
-        return None;
-    }
-    let file = std::fs::File::open(&path).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(dir.join(LINUX_ALLOWED_BROWSERS_FILE))
+        .ok()?;
     let opened = file.metadata().ok()?;
-    if opened.dev() != listed.dev() || opened.ino() != listed.ino() {
+    if !trusted_entry(&entry_facts(&opened), false, require_root)
+        || opened.len() > ALLOWED_BROWSERS_LIMIT
+    {
         return None;
     }
     let mut bytes = Vec::new();
@@ -1897,7 +1905,17 @@ mod tests {
         let command = linux_allow_command();
         assert!(command.starts_with("sudo sh -c 'd=/etc/1password; "));
         assert!(command.ends_with("chown root:root \"$f\" && chmod 0644 \"$f\"'"));
-        assert!(command.contains("install -d -o root -g root -m 0755"));
+        assert!(
+            command.contains(
+                "install -d -m 0755 \"$d\" && chown root:root \"$d\" && chmod 0755 \"$d\""
+            )
+        );
+        let secured = command.find("chmod 0755").expect("secures the folder");
+        let first_file_look = command.find("[ -L \"$f\" ]").expect("checks the file");
+        assert!(
+            secured < first_file_look,
+            "the folder is root-owned before its entries are trusted"
+        );
         assert_eq!(command.matches('\'').count(), 2);
     }
 
