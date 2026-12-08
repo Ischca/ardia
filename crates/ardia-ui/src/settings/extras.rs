@@ -1446,18 +1446,35 @@ pub const ONE_PASSWORD_EXTENSIONS: &[&str] = &[
     "dppgmdbiimibapkepcbdbmkaabgiofem",
 ];
 pub const ONE_PASSWORD_APP: &str = "/Applications/1Password.app";
+pub const ONE_PASSWORD_LINUX_APPS: &[&str] = &["/opt/1Password/1password", "/usr/bin/1password"];
+pub const LINUX_ALLOWED_BROWSERS: &str = "/etc/1password/custom_allowed_browsers";
+pub const LINUX_BROWSER_NAME: &str = "ardia";
+pub const LINUX_ALLOW_COMMAND: &str = "sudo mkdir -p /etc/1password && echo ardia | sudo tee -a /etc/1password/custom_allowed_browsers";
 pub const PAIRING_TITLE: &str = "Connect to the 1Password app";
+const PAIRING_TRUST: &str = "The 1Password app unlocks its extension only in browsers it trusts. Until it trusts Ardia, the extension locks itself on its own timer.";
 
 pub fn pairing_steps(in_applications: bool) -> String {
-    let trust = "The 1Password app unlocks its extension only in browsers it trusts. Until it trusts Ardia, the extension locks itself on its own timer.";
     if in_applications {
         format!(
-            "{trust} In the 1Password app, open Settings › Browser › Add Browser and choose Ardia."
+            "{PAIRING_TRUST} In the 1Password app, open Settings › Browser › Add Browser and choose Ardia."
         )
     } else {
         format!(
-            "{trust} Move Ardia to your Applications folder and reopen it (1Password only connects to browsers there), then in the 1Password app open Settings › Browser › Add Browser and choose Ardia."
+            "{PAIRING_TRUST} Move Ardia to your Applications folder and reopen it (1Password only connects to browsers there), then in the 1Password app open Settings › Browser › Add Browser and choose Ardia."
         )
+    }
+}
+
+pub fn linux_pairing_steps() -> String {
+    format!(
+        "{PAIRING_TRUST} On Linux, 1Password trusts a browser once its name, {LINUX_BROWSER_NAME}, is in {LINUX_ALLOWED_BROWSERS}. Copy the command, run it in a terminal, then quit and reopen 1Password."
+    )
+}
+
+pub fn pairing_steps_on(platform: crate::platform_copy::Platform, in_applications: bool) -> String {
+    match platform {
+        crate::platform_copy::Platform::Linux => linux_pairing_steps(),
+        _ => pairing_steps(in_applications),
     }
 }
 
@@ -1467,13 +1484,58 @@ pub fn in_applications_folder() -> bool {
         .unwrap_or(true)
 }
 
+pub fn linux_allows_ardia(allowed_browsers: &str) -> bool {
+    allowed_browsers
+        .lines()
+        .any(|line| line.trim() == LINUX_BROWSER_NAME)
+}
+
+pub fn password_app_needs_pairing_on(
+    platform: crate::platform_copy::Platform,
+    exists: impl Fn(&str) -> bool,
+    read: impl FnOnce(&str) -> Option<String>,
+) -> bool {
+    use crate::platform_copy::Platform;
+    match platform {
+        Platform::Mac => exists(ONE_PASSWORD_APP),
+        Platform::Linux => {
+            ONE_PASSWORD_LINUX_APPS.iter().any(|app| exists(app))
+                && !read(LINUX_ALLOWED_BROWSERS).is_some_and(|listed| linux_allows_ardia(&listed))
+        }
+        Platform::Windows => false,
+    }
+}
+
+pub fn password_app_needs_pairing() -> bool {
+    password_app_needs_pairing_on(
+        crate::platform_copy::PLATFORM,
+        |path| std::path::Path::new(path).exists(),
+        |path| std::fs::read_to_string(path).ok(),
+    )
+}
+
 pub fn pairing_rows(view: &SettingsWindowView, extension_id: &str) -> Vec<AnyElement> {
+    use crate::platform_copy::{PLATFORM, Platform};
     let p = view.look.p;
-    if !ONE_PASSWORD_EXTENSIONS.contains(&extension_id)
-        || !std::path::Path::new(ONE_PASSWORD_APP).exists()
-    {
+    if !ONE_PASSWORD_EXTENSIONS.contains(&extension_id) || !password_app_needs_pairing() {
         return Vec::new();
     }
+    let button = if PLATFORM == Platform::Linux {
+        let copied = view
+            .extras
+            .copied
+            .as_ref()
+            .is_some_and(|(text, at)| text == LINUX_ALLOW_COMMAND && at.elapsed() < COPIED_FOR);
+        PushButton::new(
+            "pairing-copy",
+            if copied { "Copied" } else { "Copy Command" },
+            &p,
+        )
+        .on_click(view.emit.click(cmd(format!("copy:{LINUX_ALLOW_COMMAND}"))))
+    } else {
+        PushButton::new("pairing-open", "Open 1Password", &p)
+            .on_click(view.emit.click(cmd(format!("openApp:{ONE_PASSWORD_APP}"))))
+    };
     vec![
         section(&p, "Desktop app"),
         rows_group(
@@ -1482,11 +1544,8 @@ pub fn pairing_rows(view: &SettingsWindowView, extension_id: &str) -> Vec<AnyEle
                 "pairing".into(),
                 row("pairing", &p)
                     .title(PAIRING_TITLE)
-                    .description(pairing_steps(in_applications_folder()))
-                    .child(
-                        PushButton::new("pairing-open", "Open 1Password", &p)
-                            .on_click(view.emit.click(cmd(format!("openApp:{ONE_PASSWORD_APP}")))),
-                    ),
+                    .description(pairing_steps_on(PLATFORM, in_applications_folder()))
+                    .child(button),
             )],
         ),
     ]
@@ -1706,6 +1765,64 @@ pub fn removal_question(detail: &PluginDetail) -> crate::host::Confirmation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform_copy::Platform;
+
+    #[test]
+    fn linux_pairs_1password_through_its_allowed_browsers_file() {
+        let installed = |path: &str| path == "/opt/1Password/1password";
+        let missing = |_: &str| false;
+        assert!(password_app_needs_pairing_on(
+            Platform::Linux,
+            installed,
+            |_| None
+        ));
+        assert!(password_app_needs_pairing_on(
+            Platform::Linux,
+            installed,
+            |_| Some("vivaldi-bin\n".into())
+        ));
+        assert!(!password_app_needs_pairing_on(
+            Platform::Linux,
+            installed,
+            |_| Some("vivaldi-bin\n  ardia  \n".into())
+        ));
+        assert!(!password_app_needs_pairing_on(
+            Platform::Linux,
+            missing,
+            |_| None
+        ));
+        assert!(!password_app_needs_pairing_on(
+            Platform::Linux,
+            |path: &str| path == ONE_PASSWORD_APP,
+            |_| None
+        ));
+        assert!(!linux_allows_ardia("ardia-beta\n# ardia\n"));
+        let steps = pairing_steps_on(Platform::Linux, false);
+        assert!(steps.contains(LINUX_ALLOWED_BROWSERS));
+        assert!(!steps.contains("Applications folder"));
+        assert!(LINUX_ALLOW_COMMAND.ends_with(LINUX_ALLOWED_BROWSERS));
+        assert!(LINUX_ALLOW_COMMAND.contains("echo ardia |"));
+    }
+
+    #[test]
+    fn mac_pairs_1password_when_its_app_is_installed() {
+        assert!(password_app_needs_pairing_on(
+            Platform::Mac,
+            |path: &str| path == ONE_PASSWORD_APP,
+            |_| None
+        ));
+        assert!(!password_app_needs_pairing_on(
+            Platform::Mac,
+            |_: &str| false,
+            |_| None
+        ));
+        assert!(!password_app_needs_pairing_on(
+            Platform::Windows,
+            |_: &str| true,
+            |_| None
+        ));
+        assert_eq!(pairing_steps_on(Platform::Mac, true), pairing_steps(true));
+    }
 
     fn official(state: OfficialPluginState) -> OfficialPlugin {
         OfficialPlugin {
