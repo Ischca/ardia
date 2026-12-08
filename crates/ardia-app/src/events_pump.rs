@@ -491,14 +491,19 @@ impl AppCoordinator {
     }
 
     pub(crate) fn ask_to_refocus_page(&self, tab: &TabId) {
-        let Some(window) = self
-            .store
-            .snapshot()
+        let state = self.store.snapshot();
+        let Some(window) = state
             .tab(tab.as_str())
             .map(|listed| listed.window_id.clone())
         else {
             return;
         };
+        if state
+            .window(window.as_str())
+            .is_none_or(|listed| listed.kind == WindowKind::LittleArdia)
+        {
+            return;
+        }
         {
             let mut bridge = self.bridge.lock();
             if !bridge
