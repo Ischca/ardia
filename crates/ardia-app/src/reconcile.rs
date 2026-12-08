@@ -1179,6 +1179,7 @@ impl AppCoordinator {
                 bridge.page_holes.remove(&window);
                 bridge.mounted_viewports.remove(&window);
                 bridge.chrome_recoverable.remove(&window);
+                bridge.pages_to_refocus.remove(&window);
                 bridge.placed_slots.remove(&window);
                 bridge.page_slot_retries.remove(&window);
                 bridge.window_profiles.remove(&window);
@@ -1435,7 +1436,7 @@ impl AppCoordinator {
         active_tab: Option<&TabId>,
         current: Option<EngineTabId>,
         now: std::time::Instant,
-    ) {
+    ) -> bool {
         self.bridge
             .lock()
             .strip_follow
@@ -1462,10 +1463,12 @@ impl AppCoordinator {
                 if let Some(tab) = active_tab {
                     self.note_front_tab(window_id, tab);
                 }
+                true
             }
             Err(problem) => {
                 ardia_telemetry::counts::count("tab_strip_commands_refused");
-                log::debug!("{window_id} couldn't show its tab: {problem}")
+                log::debug!("{window_id} couldn't show its tab: {problem}");
+                false
             }
         }
     }
@@ -1603,7 +1606,7 @@ impl AppCoordinator {
         let Some(engine) = self.engine() else {
             return;
         };
-        self.activate_engine_tab(
+        let shown = self.activate_engine_tab(
             window_id,
             &engine,
             pending.0,
@@ -1612,6 +1615,9 @@ impl AppCoordinator {
             pending.3,
             std::time::Instant::now(),
         );
+        if shown {
+            self.ask_to_refocus_page(&pending.2);
+        }
     }
 
     pub(crate) fn forget_engine_profile(&self, engine_profile: EngineProfileId) -> Vec<ProfileId> {
@@ -3366,6 +3372,37 @@ mod little_frame_tests {
                 .strip_follow
                 .pending_echoes(&self.window)
         }
+    }
+
+    #[test]
+    fn a_shown_page_is_refocused_after_its_document_commits_or_its_deferred_switch_lands() {
+        let world = SwitchWorld::new();
+        let take = |world: &SwitchWorld| {
+            ardia_ui::UiHost::take_pages_to_refocus(world.app.as_ref(), &world.window)
+        };
+        world.select(1);
+        let ticket = world.defer(1).expect("deferred");
+        world.app.reconcile();
+        take(&world);
+        world.release(1, ticket);
+        assert_eq!(world.shown(), Some(world.tabs[1].1));
+        assert_eq!(take(&world), vec![world.tabs[1].0.clone()]);
+        assert!(take(&world).is_empty(), "a request is handed over once");
+
+        world.engine.emit(EngineEvent::DocumentCommitted {
+            tab: world.tabs[1].1,
+        });
+        world.app.pump();
+        assert_eq!(take(&world), vec![world.tabs[1].0.clone()]);
+
+        world.engine.emit(EngineEvent::DocumentCommitted {
+            tab: world.tabs[0].1,
+        });
+        world.app.pump();
+        assert!(
+            take(&world).is_empty(),
+            "a tab the window doesn't show never asks for focus"
+        );
     }
 
     #[test]

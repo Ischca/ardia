@@ -302,6 +302,7 @@ pub struct Bridge {
     pub(crate) mounted_viewports: HashMap<WindowId, Vec<TabId>>,
     pub(crate) chrome_recoverable: HashSet<WindowId>,
     pub(crate) page_presses: HashSet<WindowId>,
+    pub(crate) pages_to_refocus: HashMap<WindowId, Vec<TabId>>,
     #[cfg(windows)]
     pub(crate) page_inert_wanted: HashSet<WindowId>,
     pub(crate) placed_slots:
@@ -5883,6 +5884,14 @@ impl UiHost for AppCoordinator {
 
     fn take_page_press(&self, window: &WindowId) -> bool {
         self.bridge.lock().page_presses.remove(window)
+    }
+
+    fn take_pages_to_refocus(&self, window: &WindowId) -> Vec<TabId> {
+        self.bridge
+            .lock()
+            .pages_to_refocus
+            .remove(window)
+            .unwrap_or_default()
     }
 
     fn set_page_inert(&self, window: WindowId, inert: bool) {

@@ -824,6 +824,7 @@ impl BrowserWindowView {
             if topics.contains(HostTopics::PAGE) {
                 self.page_swipes(window, cx);
                 self.user_zooms(window, cx);
+                self.refocus_committed_pages(window, cx);
             }
             cx.notify();
         }
@@ -3541,6 +3542,38 @@ impl BrowserWindowView {
         } else {
             self.page_focus = Some(wait);
         }
+    }
+
+    fn refocus_committed_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for tab in self.host.take_pages_to_refocus(&self.window_id) {
+            if self.page_keeps_keys_after_commit(&tab, window, cx) {
+                ardia_telemetry::counts::count("page_focus_restored_after_commit");
+                self.focus_engine_page(tab, FocusRestore::None, window, cx);
+            } else {
+                ardia_telemetry::counts::count("page_focus_after_commit_left_to_chrome");
+            }
+        }
+    }
+
+    fn page_keeps_keys_after_commit(&self, tab: &TabId, window: &Window, cx: &App) -> bool {
+        let holds_focus = self
+            .natives
+            .focus_handle(tab, cx)
+            .is_some_and(|handle| handle.is_focused(window));
+        if !holds_focus
+            || self.panel.is_open()
+            || self.ui.rename.is_some()
+            || self.field_holds_focus(window, cx)
+            || crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
+            || !self.shows_current_page(tab)
+        {
+            return false;
+        }
+        let Some(shown) = self.state.tab(tab.as_str()) else {
+            return false;
+        };
+        let home = self.host.extension_new_tab_page(&self.window_id, tab);
+        !shows_extension_new_tab_page(Some(shown.as_ref()), home.as_deref())
     }
 
     fn page_may_take_window_focus(&self, tab: &TabId, cx: &App) -> bool {
