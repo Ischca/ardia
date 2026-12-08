@@ -8,6 +8,7 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::Dwm::*,
+        System::SystemInformation::OSVERSIONINFOW,
         UI::{Controls::MARGINS, WindowsAndMessaging::*},
     },
     core::Result,
@@ -76,13 +77,24 @@ pub(crate) fn keep_client_top(
     }
 }
 
-pub(crate) fn supports_corner_preference() -> bool {
-    static SUPPORTED: OnceLock<bool> = OnceLock::new();
-    *SUPPORTED.get_or_init(|| {
-        let mut version = unsafe { std::mem::zeroed() };
+pub(crate) fn windows_build() -> u32 {
+    static BUILD: OnceLock<u32> = OnceLock::new();
+    *BUILD.get_or_init(|| {
+        let mut version = OSVERSIONINFOW {
+            dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
+            ..Default::default()
+        };
         let status = unsafe { windows::Wdk::System::SystemServices::RtlGetVersion(&mut version) };
-        status.is_ok() && version.dwBuildNumber >= FIRST_BUILD_WITH_CORNER_PREFERENCE
+        if status.is_ok() {
+            version.dwBuildNumber
+        } else {
+            0
+        }
     })
+}
+
+pub(crate) fn supports_corner_preference() -> bool {
+    windows_build() >= FIRST_BUILD_WITH_CORNER_PREFERENCE
 }
 
 pub(crate) fn set_corner_preference(
@@ -271,18 +283,31 @@ mod tests {
         let dpi = unsafe { GetDpiForWindow(window.0) };
         let inset = unsafe { GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) };
         for top_inset in [0, inset] {
-            let mut params = NCCALCSIZE_PARAMS::default();
-            unsafe { GetWindowRect(window.0, &mut params.rgrc[0]) }.expect("the window rect");
-            let saved_top = params.rgrc[0].top;
-            let saved_bottom = params.rgrc[0].bottom;
+            let mut frame = RECT::default();
+            unsafe { GetWindowRect(window.0, &mut frame) }.expect("the window rect");
+            let mut position = WINDOWPOS {
+                hwnd: window.0,
+                x: frame.left,
+                y: frame.top,
+                cx: frame.right - frame.left,
+                cy: frame.bottom - frame.top,
+                flags: SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE,
+                ..Default::default()
+            };
+            let mut params = NCCALCSIZE_PARAMS {
+                rgrc: [frame, frame, frame],
+                lppos: &raw mut position,
+            };
             keep_client_top(
                 window.0,
                 WPARAM(1),
                 LPARAM(&raw mut params as isize),
                 top_inset,
             );
-            assert_eq!(params.rgrc[0].top, saved_top + top_inset);
-            assert!(params.rgrc[0].bottom <= saved_bottom);
+            assert_eq!(params.rgrc[0].top, frame.top + top_inset);
+            assert!(params.rgrc[0].bottom <= frame.bottom);
+            assert!(params.rgrc[0].left >= frame.left);
+            assert!(params.rgrc[0].right <= frame.right);
         }
     }
 
@@ -311,6 +336,15 @@ mod tests {
         set_corner_preference(window.0, Some(DWMWCP_DONOTROUND))
             .expect("DWM takes square corners for full screen");
         set_corner_preference(window.0, None).expect("no preference is a no-op");
+    }
+
+    #[test]
+    fn the_windows_build_is_read_from_the_kernel() {
+        assert!(windows_build() > 0);
+        assert_eq!(
+            supports_corner_preference(),
+            windows_build() >= FIRST_BUILD_WITH_CORNER_PREFERENCE
+        );
     }
 
     #[test]

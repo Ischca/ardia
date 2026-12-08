@@ -111,6 +111,7 @@ pub(crate) struct WindowsWindowInner {
     pub(crate) is_resizable: bool,
     pub(crate) is_minimizable: bool,
     rounds_corners: bool,
+    extends_frame: bool,
     pub(crate) executor: ForegroundExecutor,
     pub(crate) validation_number: usize,
     pub(crate) main_receiver: PriorityQueueReceiver<RunnableVariant>,
@@ -314,6 +315,7 @@ impl WindowsWindowInner {
             is_resizable: context.is_resizable,
             is_minimizable: context.is_minimizable,
             rounds_corners: context.rounds_corners,
+            extends_frame: context.extends_frame,
             executor: context.executor.clone(),
             validation_number: context.validation_number,
             main_receiver: context.main_receiver.clone(),
@@ -388,6 +390,9 @@ impl WindowsWindowInner {
                     )
                 }
                 .log_err();
+                if this.extends_frame && !this.state.is_fullscreen() {
+                    extend_frame(this.hwnd);
+                }
             })
             .detach();
     }
@@ -447,6 +452,7 @@ struct WindowCreateContext {
     is_resizable: bool,
     is_minimizable: bool,
     rounds_corners: bool,
+    extends_frame: bool,
     min_size: Option<Size<Pixels>>,
     executor: ForegroundExecutor,
     current_cursor: Option<HCURSOR>,
@@ -546,6 +552,7 @@ impl WindowsWindow {
             is_resizable: params.is_resizable,
             is_minimizable: params.is_minimizable,
             rounds_corners: rounds_corners(&params.kind),
+            extends_frame: hide_title_bar && crate::window_frame::keeps_system_frame(&params.kind),
             min_size: params.window_min_size,
             executor,
             current_cursor,
@@ -588,10 +595,8 @@ impl WindowsWindow {
         register_drag_drop(&this)?;
         set_non_rude_hwnd(hwnd, true);
         configure_dwm_dark_mode(hwnd, appearance);
-        if hide_title_bar && crate::window_frame::keeps_system_frame(&params.kind) {
-            crate::window_frame::extend_frame(hwnd)
-                .context("failed to extend the DWM frame into the client area")
-                .log_err();
+        if this.extends_frame {
+            extend_frame(hwnd);
         }
         set_corner_preference(hwnd, window_corner_preference(this.rounds_corners, false));
         this.state.border_offset.update(hwnd)?;
@@ -674,6 +679,12 @@ fn window_corner_preference(
     } else {
         DWMWCP_ROUND
     })
+}
+
+fn extend_frame(hwnd: HWND) {
+    crate::window_frame::extend_frame(hwnd)
+        .context("failed to extend the DWM frame into the client area")
+        .log_err();
 }
 
 fn set_corner_preference(hwnd: HWND, preference: Option<DWM_WINDOW_CORNER_PREFERENCE>) {

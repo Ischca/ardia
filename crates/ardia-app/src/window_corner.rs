@@ -7,8 +7,9 @@ use ardia_ui::WindowCorner;
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Sample {
     window: usize,
-    full_screen: bool,
+    square_now: bool,
     radius: Option<f64>,
+    windowed_radius: Option<f64>,
 }
 
 thread_local! {
@@ -22,10 +23,11 @@ fn plausible(radius: Option<f64>) -> Option<f32> {
 }
 
 fn corner_of(sample: Sample, windowed: &mut HashMap<usize, f32>) -> WindowCorner {
-    if sample.full_screen {
+    if sample.square_now {
         let kept = windowed
             .get(&sample.window)
             .copied()
+            .or_else(|| plausible(sample.windowed_radius))
             .unwrap_or(DEFAULT_WINDOW_CORNER_RADIUS);
         return WindowCorner {
             current: 0.0,
@@ -90,8 +92,9 @@ mod platform {
                 .or_else(|| frame.and_then(effective_radius));
             Some(Sample {
                 window: std::ptr::from_ref(ns_window) as usize,
-                full_screen: style & FULL_SCREEN_MASK != 0,
+                square_now: style & FULL_SCREEN_MASK != 0,
                 radius,
+                windowed_radius: None,
             })
         }
     }
@@ -99,30 +102,74 @@ mod platform {
 
 #[cfg(target_os = "windows")]
 mod platform {
+    use std::sync::OnceLock;
+
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsZoomed;
 
-    const WINDOWS_11_CORNER_RADIUS: f64 = 8.0;
+    use super::Sample;
 
-    pub(super) fn radius(maximized: bool) -> Option<f64> {
-        Some(if maximized {
-            0.0
+    const FIRST_ROUNDED_BUILD: u32 = 22000;
+    const ROUNDED_RADIUS: f64 = 8.0;
+
+    type IsWindowArranged = unsafe extern "system" fn(HWND) -> i32;
+
+    pub(super) fn windowed_radius(build: u32) -> f64 {
+        if build >= FIRST_ROUNDED_BUILD {
+            ROUNDED_RADIUS
         } else {
-            WINDOWS_11_CORNER_RADIUS
+            0.0
+        }
+    }
+
+    pub(super) fn build() -> u32 {
+        static BUILD: OnceLock<u32> = OnceLock::new();
+        *BUILD.get_or_init(|| {
+            windows_registry::LOCAL_MACHINE
+                .open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+                .and_then(|key| key.get_string("CurrentBuildNumber"))
+                .ok()
+                .and_then(|build| build.trim().parse().ok())
+                .unwrap_or(0)
         })
     }
 
-    pub(super) fn sample(window: &gpui::Window) -> Option<super::Sample> {
-        let handle = HasWindowHandle::window_handle(window)
+    fn is_window_arranged() -> Option<IsWindowArranged> {
+        static FOUND: OnceLock<Option<usize>> = OnceLock::new();
+        let address = *FOUND.get_or_init(|| unsafe {
+            let user32 = GetModuleHandleW(windows_sys::w!("user32.dll"));
+            if user32.is_null() {
+                return None;
+            }
+            GetProcAddress(user32, windows_sys::s!("IsWindowArranged")).map(|found| found as usize)
+        });
+        address.map(|address| unsafe { std::mem::transmute::<usize, IsWindowArranged>(address) })
+    }
+
+    fn snapped_or_maximized(hwnd: HWND) -> bool {
+        unsafe {
+            IsZoomed(hwnd) != 0 || is_window_arranged().is_some_and(|arranged| arranged(hwnd) != 0)
+        }
+    }
+
+    pub(super) fn sample(window: &gpui::Window) -> Option<Sample> {
+        let hwnd = HasWindowHandle::window_handle(window)
             .ok()
             .and_then(|handle| match handle.as_raw() {
-                RawWindowHandle::Win32(win32) => Some(win32.hwnd.get() as usize),
+                RawWindowHandle::Win32(win32) => Some(win32.hwnd.get() as HWND),
                 _ => None,
-            })
-            .unwrap_or(0);
-        Some(super::Sample {
-            window: handle,
-            full_screen: window.is_fullscreen(),
-            radius: radius(window.is_maximized()),
+            });
+        let windowed = windowed_radius(build());
+        let square_now = window.is_fullscreen()
+            || window.is_maximized()
+            || hwnd.is_some_and(snapped_or_maximized);
+        Some(Sample {
+            window: hwnd.map_or(0, |hwnd| hwnd as usize),
+            square_now,
+            radius: Some(windowed),
+            windowed_radius: Some(windowed),
         })
     }
 }
@@ -132,8 +179,9 @@ mod platform {
     pub(super) fn sample(window: &gpui::Window) -> Option<super::Sample> {
         Some(super::Sample {
             window: 0,
-            full_screen: window.is_fullscreen(),
+            square_now: window.is_fullscreen(),
             radius: None,
+            windowed_radius: None,
         })
     }
 }
@@ -142,11 +190,12 @@ mod platform {
 mod tests {
     use super::*;
 
-    fn sample(window: usize, full_screen: bool, radius: Option<f64>) -> Sample {
+    fn sample(window: usize, square_now: bool, radius: Option<f64>) -> Sample {
         Sample {
             window,
-            full_screen,
+            square_now,
             radius,
+            windowed_radius: None,
         }
     }
 
@@ -211,24 +260,47 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "windows")]
     #[test]
-    fn a_windows_11_window_rounds_8_points_until_maximized_or_full_screen() {
+    fn a_window_first_seen_square_keeps_the_platform_windowed_corner() {
         let mut windowed = HashMap::new();
+        let maximized = Sample {
+            window: 5,
+            square_now: true,
+            radius: Some(8.0),
+            windowed_radius: Some(8.0),
+        };
         assert_eq!(
-            corner_of(sample(3, false, platform::radius(false)), &mut windowed),
-            WindowCorner::same(8.0)
-        );
-        assert_eq!(
-            corner_of(sample(3, true, platform::radius(false)), &mut windowed),
+            corner_of(maximized, &mut windowed),
             WindowCorner {
                 current: 0.0,
                 windowed: 8.0
             }
         );
         assert_eq!(
-            corner_of(sample(4, false, platform::radius(true)), &mut windowed),
-            WindowCorner::same(0.0)
+            corner_of(
+                Sample {
+                    square_now: false,
+                    ..maximized
+                },
+                &mut windowed
+            ),
+            WindowCorner::same(8.0)
         );
+        assert_eq!(
+            corner_of(maximized, &mut windowed),
+            WindowCorner {
+                current: 0.0,
+                windowed: 8.0
+            }
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_11_rounds_8_points_and_windows_10_stays_square() {
+        assert_eq!(platform::windowed_radius(22000), 8.0);
+        assert_eq!(platform::windowed_radius(26100), 8.0);
+        assert_eq!(platform::windowed_radius(19045), 0.0);
+        assert!(platform::build() > 0);
     }
 }
