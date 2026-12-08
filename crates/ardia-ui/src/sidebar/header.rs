@@ -301,6 +301,12 @@ impl PressToDrag {
     }
 }
 
+pub fn frame_window_drag(this: gpui::Div) -> gpui::Div {
+    this.on_mouse_down(MouseButton::Left, |_, window, _| {
+        move_window_natively(window)
+    })
+}
+
 pub fn native_drag_areas(platform: ardia_state::shortcuts::Platform) -> bool {
     platform == ardia_state::shortcuts::Platform::Windows
 }
@@ -316,7 +322,7 @@ pub fn frame_drag_strips(
             let base = if native {
                 native_window_drag(div())
             } else {
-                window_drag(div())
+                frame_window_drag(div())
             };
             base.id(id)
                 .debug_selector(move || id.into())

@@ -48,11 +48,12 @@ use super::{
     pressed_button_from_mask, xcb_flush,
 };
 
+use crate::fast::click_count::ClickCount;
 use crate::linux::{
     DEFAULT_CURSOR_ICON_NAME, capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state,
-    is_within_click_distance, keystroke_from_xkb, keystroke_underlying_dead_key,
-    log_cursor_icon_warning, modifiers_from_xkb, new_xkb_context, open_uri_internal,
-    platform::{DOUBLE_CLICK_INTERVAL, SCROLL_LINES},
+    keystroke_from_xkb, keystroke_underlying_dead_key, log_cursor_icon_warning, modifiers_from_xkb,
+    new_xkb_context, open_uri_internal,
+    platform::SCROLL_LINES,
     reveal_path_internal,
     xdg_desktop_portal::{Event as XDPEvent, XDPEventSource},
 };
@@ -189,10 +190,7 @@ pub struct X11ClientState {
     /// The environment this connection was made in, without its activation token.
     graphical_environment: GraphicalEnvironment,
 
-    pub(crate) last_click: Instant,
-    pub(crate) last_mouse_button: Option<MouseButton>,
-    pub(crate) last_location: Point<Pixels>,
-    pub(crate) current_count: usize,
+    pub(crate) clicks: ClickCount,
     pub(crate) pinch_scale: f32,
 
     pub(crate) gpu_context: GpuContext,
@@ -544,10 +542,7 @@ impl X11Connection {
                 last_capslock_changed_event: Capslock::default(),
                 loop_handle: handle.clone(),
                 common,
-                last_click: Instant::now(),
-                last_mouse_button: None,
-                last_location: Point::new(px(0.0), px(0.0)),
-                current_count: 0,
+                clicks: ClickCount::new(Instant::now()),
                 pinch_scale: 1.0,
                 gpu_context: Rc::new(RefCell::new(None)),
                 compositor_gpu,
@@ -1336,9 +1331,11 @@ impl X11Client {
                 window.handle_input(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }));
             }
             Event::XinputButtonPress(event) => {
-                let window = self
+                let target = self
                     .get_window(event.event)
-                    .or_else(|| crate::fast::composition::x11::pointer_window(event.event))?;
+                    .or_else(|| crate::fast::composition::x11::pointer_window(event.event));
+                note_xinput_press(&mut self.0.borrow_mut().clicks, target.is_some());
+                let window = target?;
                 if window.x_window == event.event {
                     window.note_origin_at_pointer_event(window_origin_at(&event));
                 }
@@ -1374,22 +1371,7 @@ impl X11Client {
                 }
                 match button_or_scroll_from_event_detail(event.detail) {
                     Some(ButtonOrScroll::Button(button)) => {
-                        let click_elapsed = state.last_click.elapsed();
-                        if click_elapsed < DOUBLE_CLICK_INTERVAL
-                            && state
-                                .last_mouse_button
-                                .is_some_and(|prev_button| prev_button == button)
-                            && is_within_click_distance(state.last_location, position)
-                        {
-                            state.current_count += 1;
-                        } else {
-                            state.current_count = 1;
-                        }
-
-                        state.last_click = Instant::now();
-                        state.last_mouse_button = Some(button);
-                        state.last_location = position;
-                        let current_count = state.current_count;
+                        let current_count = state.clicks.press(button, position, Instant::now());
 
                         drop(state);
                         window.handle_input(PlatformInput::MouseDown(gpui::MouseDownEvent {
@@ -1454,7 +1436,7 @@ impl X11Client {
                 );
                 match button_or_scroll_from_event_detail(event.detail) {
                     Some(ButtonOrScroll::Button(button)) => {
-                        let click_count = state.current_count;
+                        let click_count = state.clicks.current();
                         drop(state);
                         window.handle_input(PlatformInput::MouseUp(gpui::MouseUpEvent {
                             button,
@@ -1581,6 +1563,7 @@ impl X11Client {
             }
             Event::XinputLeave(event) if crate::fast::x11_pointer_exit::is_exit(self, &event) => {
                 let mut state = self.0.borrow_mut();
+                note_pointer_exit(&mut state.clicks);
 
                 // Set last scroll values to `None` so that a large delta isn't created if scrolling is done outside the window (the valuator is global)
                 reset_all_pointer_device_scroll_positions(&mut state.pointer_device_states);
@@ -3200,9 +3183,40 @@ fn apply_xkb_state(
     }
 }
 
+fn note_xinput_press(clicks: &mut ClickCount, over_gpui: bool) {
+    if !over_gpui {
+        clicks.interrupt();
+    }
+}
+
+fn note_pointer_exit(clicks: &mut ClickCount) {
+    clicks.interrupt();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_press_off_gpui_or_a_pointer_exit_breaks_the_x11_click_sequence() {
+        let start = Instant::now();
+        let bar = point(px(40.0), px(10.0));
+        let soon = start + Duration::from_millis(100);
+        let mut clicks = ClickCount::new(start);
+        note_xinput_press(&mut clicks, true);
+        assert_eq!(clicks.press(MouseButton::Left, bar, start), 1);
+        note_xinput_press(&mut clicks, true);
+        assert_eq!(clicks.press(MouseButton::Left, bar, soon), 2);
+        let mut clicks = ClickCount::new(start);
+        assert_eq!(clicks.press(MouseButton::Left, bar, start), 1);
+        note_xinput_press(&mut clicks, false);
+        note_xinput_press(&mut clicks, true);
+        assert_eq!(clicks.press(MouseButton::Left, bar, soon), 1);
+        let mut clicks = ClickCount::new(start);
+        assert_eq!(clicks.press(MouseButton::Left, bar, start), 1);
+        note_pointer_exit(&mut clicks);
+        assert_eq!(clicks.press(MouseButton::Left, bar, soon), 1);
+    }
 
     #[test]
     fn an_unfocused_state_change_still_switches_the_layout() {
