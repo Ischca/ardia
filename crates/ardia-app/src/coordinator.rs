@@ -882,6 +882,11 @@ impl AppCoordinator {
         (slot.retry_scheduled, slot.retries)
     }
 
+    #[cfg(all(test, any(unix, windows)))]
+    pub(crate) fn control_socket_retry_token(&self) -> u64 {
+        self.control_socket.lock().retry_token
+    }
+
     #[cfg(any(unix, windows))]
     fn schedule_control_socket_retry(self: &Arc<Self>, epoch: u64) {
         let (delay, scope, token) = {
@@ -903,21 +908,19 @@ impl AppCoordinator {
             let Some(coordinator) = weak.upgrade() else {
                 return;
             };
-            {
-                let mut slot = coordinator.control_socket.lock();
-                if slot.epoch != epoch || slot.retry_token != token {
-                    return;
-                }
-                slot.retry_scheduled = false;
-            }
             scope.run(|| {
-                let _ = coordinator.ensure_control_socket_for(epoch);
+                let _ = coordinator.run_control_socket_retry(epoch, token);
             });
         });
         if !started {
             log::warn!("the control socket retry couldn't be scheduled");
             self.control_socket.lock().retry_scheduled = false;
         }
+    }
+
+    #[cfg(any(unix, windows))]
+    pub(crate) fn run_control_socket_retry(self: &Arc<Self>, epoch: u64, token: u64) -> bool {
+        self.start_control_socket(epoch, Some(token))
     }
 
     #[cfg(not(any(unix, windows)))]
@@ -943,6 +946,11 @@ impl AppCoordinator {
 
     #[cfg(any(unix, windows))]
     pub(crate) fn ensure_control_socket_for(self: &Arc<Self>, epoch: u64) -> bool {
+        self.start_control_socket(epoch, None)
+    }
+
+    #[cfg(any(unix, windows))]
+    fn start_control_socket(self: &Arc<Self>, epoch: u64, retry: Option<u64>) -> bool {
         if self.is_shutting_down() {
             return false;
         }
@@ -951,6 +959,12 @@ impl AppCoordinator {
             let mut slot = self.control_socket.lock();
             if slot.epoch != epoch {
                 return false;
+            }
+            if let Some(token) = retry {
+                if slot.retry_token != token {
+                    return false;
+                }
+                slot.retry_scheduled = false;
             }
             if slot
                 .server

@@ -2063,27 +2063,39 @@ pub mod socket {
             let folder = private_folder(&dir, "data");
             let socket = folder.join("ArdiaControl.sock");
             let app = control_app(&folder, "ipc-stale-retry");
-            app.set_control_socket_retry_delay(Duration::from_millis(300));
+            app.set_control_socket_retry_delay(Duration::from_secs(3600));
             let held = take_lock(&socket).expect("another instance holds the lock");
             app.configure_control_socket(folder, Some(socket.clone()));
             assert_eq!(app.control_socket_retry_state(), (true, 1));
+            let (epoch, token) = (app.control_socket_epoch(), app.control_socket_retry_token());
             drop(held);
             assert!(app.ensure_control_socket());
             assert_eq!(app.control_socket_retry_state(), (false, 0));
             std::fs::remove_file(&socket).expect("simulate socket lost during sleep");
-            let (ran, after_the_retry) = std::sync::mpsc::channel();
-            assert!(crate::counted::schedule_under(
-                "test marker after the control socket retry",
-                Duration::from_millis(600),
-                move || {
-                    let _ = ran.send(());
-                },
-            ));
-            after_the_retry
-                .recv_timeout(Duration::from_secs(60))
-                .expect("the timer thread reached the marker, so the retry before it has run");
+            assert!(!app.run_control_socket_retry(epoch, token));
             assert!(!socket.exists());
             assert!(!app.control_socket_healthy());
+            app.stop_control_socket();
+        }
+
+        #[test]
+        fn a_retry_still_waiting_for_a_busy_lock_starts_the_socket_once_the_lock_clears() {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let dir = tempfile::tempdir().expect("dir");
+            let folder = private_folder(&dir, "data");
+            let socket = folder.join("ArdiaControl.sock");
+            let app = control_app(&folder, "ipc-current-retry");
+            app.set_control_socket_retry_delay(Duration::from_secs(3600));
+            let held = take_lock(&socket).expect("another instance holds the lock");
+            app.configure_control_socket(folder, Some(socket));
+            assert_eq!(app.control_socket_retry_state(), (true, 1));
+            let (epoch, token) = (app.control_socket_epoch(), app.control_socket_retry_token());
+            assert!(!app.run_control_socket_retry(epoch, token));
+            assert_eq!(app.control_socket_retry_state(), (true, 2));
+            drop(held);
+            assert!(app.run_control_socket_retry(epoch, token));
+            assert_eq!(app.control_socket_retry_state(), (false, 0));
+            assert!(app.control_socket_healthy());
             app.stop_control_socket();
         }
 
