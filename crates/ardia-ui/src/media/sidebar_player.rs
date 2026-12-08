@@ -227,15 +227,14 @@ pub fn reveal(p: f32, pin: f32) -> Reveal {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct SlotEdges {
-    top: f32,
-    bottom: f32,
+struct SlotTop {
+    points: f32,
+    window: gpui::Pixels,
 }
 
 thread_local! {
     static MOTIONS: RefCell<HashMap<String, Motion>> = RefCell::new(HashMap::new());
-    static PLAYER_SLOTS: RefCell<HashMap<(String, ProfileId), SlotEdges>> = RefCell::new(HashMap::new());
-    static PAGES_BOTTOM: RefCell<HashMap<String, f32>> = RefCell::new(HashMap::new());
+    static PLAYER_SLOTS: RefCell<HashMap<(String, ProfileId), SlotTop>> = RefCell::new(HashMap::new());
     static SHOWN_PROFILE: RefCell<HashMap<String, ProfileId>> = RefCell::new(HashMap::new());
 }
 
@@ -246,8 +245,6 @@ pub(crate) fn forget_window(window: &str) {
     });
     PLAYER_SLOTS
         .with(|slots| crate::window::forget::drop_window_pairs(&mut slots.borrow_mut(), window));
-    PAGES_BOTTOM
-        .with(|bottoms| crate::window::forget::drop_window_keys(&mut bottoms.borrow_mut(), window));
     SHOWN_PROFILE
         .with(|shown| crate::window::forget::drop_window_keys(&mut shown.borrow_mut(), window));
 }
@@ -268,12 +265,6 @@ pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
             "sidebar_player::PLAYER_SLOTS",
             PLAYER_SLOTS
                 .with(|slots| crate::window::forget::count_window_pairs(&slots.borrow(), window)),
-        ),
-        (
-            "sidebar_player::PAGES_BOTTOM",
-            PAGES_BOTTOM.with(|bottoms| {
-                crate::window::forget::count_window_keys(&bottoms.borrow(), window)
-            }),
         ),
         (
             "sidebar_player::SHOWN_PROFILE",
@@ -375,7 +366,7 @@ fn stationary_at(c: &Chrome, profile: &ProfileId, slot: usize, position: f32) ->
                 let slots = slots.borrow();
                 let own = slots.get(&(window.to_owned(), profile.clone()))?;
                 let theirs = slots.get(&(window.to_owned(), other?.clone()))?;
-                Some(theirs.top - own.top)
+                Some(theirs.points - own.points)
             })
             .unwrap_or(0.0)
     };
@@ -415,11 +406,11 @@ fn player_slot_probe(window: &str, profile: &ProfileId) -> AnyElement {
     let key = (window.to_owned(), profile.clone());
     gpui::canvas(
         move |bounds, _, _| {
-            let edges = SlotEdges {
-                top: crate::scale::points(bounds.top()),
-                bottom: crate::scale::points(bounds.bottom()),
+            let top = SlotTop {
+                points: crate::scale::points(bounds.top()),
+                window: bounds.top(),
             };
-            PLAYER_SLOTS.with(|slots| slots.borrow_mut().insert(key, edges));
+            PLAYER_SLOTS.with(|slots| slots.borrow_mut().insert(key, top));
         },
         |_, _, _, _| {},
     )
@@ -428,29 +419,62 @@ fn player_slot_probe(window: &str, profile: &ProfileId) -> AnyElement {
     .into_any_element()
 }
 
-pub fn pages_bottom_probe(window: &str) -> AnyElement {
-    let key = window.to_owned();
-    gpui::canvas(
-        move |bounds, _, _| {
-            let bottom = crate::scale::points(bounds.bottom());
-            PAGES_BOTTOM.with(|bottoms| bottoms.borrow_mut().insert(key, bottom));
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .inset_0()
-    .into_any_element()
+struct OnSlot {
+    slot: (String, ProfileId),
+    card: AnyElement,
 }
 
-fn room_below_slot(window: &str, profile: &ProfileId) -> Option<f32> {
-    let bottom = PAGES_BOTTOM.with(|bottoms| bottoms.borrow().get(window).copied())?;
-    let slot = PLAYER_SLOTS.with(|slots| {
-        slots
-            .borrow()
-            .get(&(window.to_owned(), profile.clone()))
-            .copied()
-    })?;
-    Some((bottom - slot.bottom).max(0.0))
+impl gpui::Element for OnSlot {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
+        (self.card.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let shift = PLAYER_SLOTS
+            .with(|slots| slots.borrow().get(&self.slot).map(|top| top.window))
+            .map_or(gpui::Pixels::ZERO, |top| top - bounds.top());
+        window.with_element_offset(gpui::point(gpui::Pixels::ZERO, shift), |window| {
+            self.card.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        _bounds: gpui::Bounds<gpui::Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.card.paint(window, cx);
+    }
 }
 
 fn card_height(p: f32, slot_expanded: bool) -> f32 {
@@ -933,43 +957,50 @@ pub fn shared_card(
     let at = stationary_at(c, profile, slot, position);
     let width = c.layout.sidebar_width;
     let inset = ardia_theme::layout::sidebar::INSET;
-    let below = room_below_slot(window, profile).unwrap_or(if docked {
+    let below = if docked {
         crate::sidebar::docked_footer()
     } else {
         0.0
-    });
+    };
     let body = card(c, &key, key.clone(), docked, shown, at.visible);
+    let placed = div()
+        .id("sidebar-shared-player")
+        .absolute()
+        .left(px(inset + (slot as f32 - position) * width + at.dx))
+        .w(px((width - 2.0 * inset).max(0.0)))
+        .bottom(px(below))
+        .pt(px(SLOT_PAD))
+        .when(!docked, |this| this.pb(px(SLOT_PAD)))
+        .child(
+            div()
+                .relative()
+                .top(px(at.dy))
+                .opacity(if at.visible { 1.0 } else { 0.0 })
+                .child(body),
+        )
+        .into_any_element();
     Some(
-        div()
-            .id("sidebar-shared-player")
-            .absolute()
-            .left(px(inset + (slot as f32 - position) * width + at.dx))
-            .w(px((width - 2.0 * inset).max(0.0)))
-            .bottom(px(below))
-            .pt(px(SLOT_PAD))
-            .when(!docked, |this| this.pb(px(SLOT_PAD)))
-            .child(
-                div()
-                    .relative()
-                    .top(px(at.dy))
-                    .opacity(if at.visible { 1.0 } else { 0.0 })
-                    .child(body),
-            )
-            .into_any_element(),
+        OnSlot {
+            slot: (window.to_owned(), profile.clone()),
+            card: placed,
+        }
+        .into_any_element(),
     )
 }
 
-fn card(
-    c: &Chrome,
-    key: &str,
-    motion_key: String,
-    docked: bool,
-    (tab_id, tab, session): (TabId, Arc<Tab>, Session),
-    visible: bool,
-) -> AnyElement {
-    let now = crate::sidebar::motion_clock::now();
+pub fn step_shared_motion(c: &Chrome) {
+    if !shares_card(c) {
+        return;
+    }
+    let key = motion_key(c.window.id.as_str(), &c.window.profile_id, true);
+    stepped(&key, &key, crate::sidebar::motion_clock::now());
+}
+
+type Stepped = (f32, f32, bool, bool, bool, bool, bool);
+
+fn stepped(key: &str, motion_key: &str, now: Instant) -> Stepped {
     let seeking = seek_dragging(&format!("{key}:seek"));
-    let (p, pin, expanded, slot_expanded, pinned, moving, want) = with_motion(&motion_key, |m| {
+    with_motion(motion_key, |m| {
         let want = m.hovered || seeking;
         m.step(want, now);
         (
@@ -981,7 +1012,19 @@ fn card(
             m.moving(now),
             want,
         )
-    });
+    })
+}
+
+fn card(
+    c: &Chrome,
+    key: &str,
+    motion_key: String,
+    docked: bool,
+    (tab_id, tab, session): (TabId, Arc<Tab>, Session),
+    visible: bool,
+) -> AnyElement {
+    let now = crate::sidebar::motion_clock::now();
+    let (p, pin, expanded, slot_expanded, pinned, moving, want) = stepped(key, &motion_key, now);
     let r = reveal(p, pin);
     let settled = expanded && slot_expanded;
     let playing = session.now.is_playing();

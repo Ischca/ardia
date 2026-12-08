@@ -1635,11 +1635,7 @@ fn pages(c: &Chrome, position: f32, index: Option<usize>, page_height: f32) -> A
             crate::window::forget::drop_window_keys(&mut m.borrow_mut(), c.window.id.as_str())
         });
     }
-    let window_key = c.window.id.as_str();
-    let shared_player = crate::media::sidebar_player::shared_card(c, position, |profile| {
-        docked_for(&format!("{window_key}:{profile}"))
-    });
-    let shares_player = crate::media::sidebar_player::shares_card(c);
+    crate::media::sidebar_player::step_shared_motion(c);
     let children = slots.into_iter().filter_map(|slot| {
         let profile = match slot {
             Some(slot) => order.get(slot)?.clone(),
@@ -1818,6 +1814,11 @@ fn pages(c: &Chrome, position: f32, index: Option<usize>, page_height: f32) -> A
                 .into_any_element(),
         )
     });
+    let children: Vec<AnyElement> = children.collect();
+    let window_key = c.window.id.as_str();
+    let shared_player = crate::media::sidebar_player::shared_card(c, position, |profile| {
+        docked_for(&format!("{window_key}:{profile}"))
+    });
     div()
         .id("sidebar-pages")
         .debug_selector(|| "sidebar-pages".into())
@@ -1827,9 +1828,6 @@ fn pages(c: &Chrome, position: f32, index: Option<usize>, page_height: f32) -> A
         .mx(px(-sidebar::INSET))
         .mt(px(-GLOW_ROOM))
         .when(index.is_some(), |this| this.overflow_hidden())
-        .when(shares_player, |this| {
-            this.child(crate::media::sidebar_player::pages_bottom_probe(window_key))
-        })
         .children(children)
         .children(shared_player)
         .children(anchored_profile.map(|profile| {
