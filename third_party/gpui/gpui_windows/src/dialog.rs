@@ -251,10 +251,13 @@ mod tests {
         save_dialog_options,
     };
     use futures::FutureExt as _;
-    use gpui::PathPromptOptions;
+    use gpui::{PathPromptOptions, PlatformDispatcher, Priority, RunnableVariant};
+    use parking_lot::Mutex as QueueLock;
     use std::{
+        collections::VecDeque,
         path::{Path, PathBuf},
         sync::mpsc,
+        thread::ThreadId,
         time::{Duration, Instant},
     };
     use windows::Win32::UI::{Input::KeyboardAndMouse::IsWindowEnabled, Shell::*};
@@ -453,7 +456,8 @@ mod tests {
     }
 
     #[test]
-    fn file_dialog_owned_by_another_threads_window_is_modal_and_cancels() {
+    #[ignore = "interactive desktop; shows a real Shell dialog: cargo test -p gpui_windows --lib dialog::tests::modal_ -- --ignored"]
+    fn modal_dialog_owned_by_another_threads_window_disables_it_and_cancels() {
         let owner = unsafe {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW,
@@ -483,7 +487,8 @@ mod tests {
     }
 
     #[test]
-    fn ownerless_file_dialog_shows_without_an_owner_and_cancels() {
+    #[ignore = "interactive desktop; shows a real Shell dialog: cargo test -p gpui_windows --lib dialog::tests::modal_ -- --ignored"]
+    fn modal_dialog_without_an_owner_cancels() {
         let shown = show_then_cancel_open_dialog(None);
 
         assert_eq!(shown.owner, None);
@@ -570,6 +575,85 @@ mod tests {
         assert!(other_owner.serialization.try_lock().is_some());
         drop(guard);
         assert!(owner.serialization.try_lock().is_some());
+    }
+
+    struct MainQueue {
+        main_thread: ThreadId,
+        runnables: QueueLock<VecDeque<RunnableVariant>>,
+    }
+
+    impl MainQueue {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                main_thread: std::thread::current().id(),
+                runnables: QueueLock::new(VecDeque::new()),
+            })
+        }
+
+        fn run_pending(&self) {
+            while let Some(runnable) = self.runnables.lock().pop_front() {
+                runnable.run();
+            }
+        }
+    }
+
+    impl PlatformDispatcher for MainQueue {
+        fn is_main_thread(&self) -> bool {
+            std::thread::current().id() == self.main_thread
+        }
+
+        fn dispatch(&self, runnable: RunnableVariant, _: Priority) {
+            std::thread::spawn(move || {
+                runnable.run();
+            });
+        }
+
+        fn dispatch_on_main_thread(&self, runnable: RunnableVariant, _: Priority) {
+            self.runnables.lock().push_back(runnable);
+        }
+
+        fn dispatch_after(&self, duration: Duration, runnable: RunnableVariant) {
+            std::thread::spawn(move || {
+                std::thread::sleep(duration);
+                runnable.run();
+            });
+        }
+
+        fn spawn_realtime(&self, work: Box<dyn FnOnce() + Send>) {
+            std::thread::spawn(work);
+        }
+    }
+
+    fn owner_handed_to_dialog(owner: Option<Rc<DialogOwner>>) -> Option<isize> {
+        let queue = MainQueue::new();
+        let executor = ForegroundExecutor::new(queue.clone());
+        let mut answer = show_dialog(owner, &executor, |owner| {
+            Ok(owner.map(|owner| owner.0 as isize))
+        });
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            queue.run_pending();
+            if let Some(result) = answer.try_recv().expect("dialog answered") {
+                return result.expect("dialog closure result");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the dialog thread never answered"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn show_dialog_hands_no_owner_to_an_ownerless_dialog() {
+        assert_eq!(owner_handed_to_dialog(None), None);
+    }
+
+    #[test]
+    fn show_dialog_hands_the_owner_window_to_an_owned_dialog() {
+        let raw = 0x1234_isize;
+        let owner = DialogOwner::new(HWND(raw as *mut _));
+        assert_eq!(owner_handed_to_dialog(Some(owner)), Some(raw));
     }
 
     #[test]
