@@ -97,7 +97,37 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+mod platform {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    const WINDOWS_11_CORNER_RADIUS: f64 = 8.0;
+
+    pub(super) fn radius(maximized: bool) -> Option<f64> {
+        Some(if maximized {
+            0.0
+        } else {
+            WINDOWS_11_CORNER_RADIUS
+        })
+    }
+
+    pub(super) fn sample(window: &gpui::Window) -> Option<super::Sample> {
+        let handle = HasWindowHandle::window_handle(window)
+            .ok()
+            .and_then(|handle| match handle.as_raw() {
+                RawWindowHandle::Win32(win32) => Some(win32.hwnd.get() as usize),
+                _ => None,
+            })
+            .unwrap_or(0);
+        Some(super::Sample {
+            window: handle,
+            full_screen: window.is_fullscreen(),
+            radius: radius(window.is_maximized()),
+        })
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod platform {
     pub(super) fn sample(window: &gpui::Window) -> Option<super::Sample> {
         Some(super::Sample {
@@ -177,6 +207,27 @@ mod tests {
         );
         assert_eq!(
             corner_of(sample(9, false, Some(0.0)), &mut windowed),
+            WindowCorner::same(0.0)
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_windows_11_window_rounds_8_points_until_maximized_or_full_screen() {
+        let mut windowed = HashMap::new();
+        assert_eq!(
+            corner_of(sample(3, false, platform::radius(false)), &mut windowed),
+            WindowCorner::same(8.0)
+        );
+        assert_eq!(
+            corner_of(sample(3, true, platform::radius(false)), &mut windowed),
+            WindowCorner {
+                current: 0.0,
+                windowed: 8.0
+            }
+        );
+        assert_eq!(
+            corner_of(sample(4, false, platform::radius(true)), &mut windowed),
             WindowCorner::same(0.0)
         );
     }

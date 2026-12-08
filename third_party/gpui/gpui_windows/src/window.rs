@@ -518,27 +518,12 @@ impl WindowsWindow {
                 .unwrap_or(""),
         );
 
-        let (mut dwexstyle, dwstyle) = if params.kind == WindowKind::PopUp {
-            (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WINDOW_STYLE(0x0))
-        } else {
-            let mut dwstyle = WS_SYSMENU;
-
-            if params.is_resizable {
-                dwstyle |= WS_THICKFRAME | WS_MAXIMIZEBOX;
-            }
-
-            if params.is_minimizable {
-                dwstyle |= WS_MINIMIZEBOX;
-            }
-            let dwexstyle = if params.kind == WindowKind::Dialog {
-                dwstyle |= WS_POPUP | WS_CAPTION;
-                WS_EX_DLGMODALFRAME
-            } else {
-                WS_EX_APPWINDOW
-            };
-
-            (dwexstyle, dwstyle)
-        };
+        let (mut dwexstyle, dwstyle) = crate::window_frame::window_styles(
+            &params.kind,
+            params.is_resizable,
+            params.is_minimizable,
+            hide_title_bar,
+        );
         if !disable_direct_composition {
             dwexstyle |= WS_EX_NOREDIRECTIONBITMAP;
         }
@@ -603,6 +588,11 @@ impl WindowsWindow {
         register_drag_drop(&this)?;
         set_non_rude_hwnd(hwnd, true);
         configure_dwm_dark_mode(hwnd, appearance);
+        if hide_title_bar && crate::window_frame::keeps_system_frame(&params.kind) {
+            crate::window_frame::extend_frame(hwnd)
+                .context("failed to extend the DWM frame into the client area")
+                .log_err();
+        }
         set_corner_preference(hwnd, window_corner_preference(this.rounds_corners, false));
         this.state.border_offset.update(hwnd)?;
         let placement =
@@ -687,18 +677,9 @@ fn window_corner_preference(
 }
 
 fn set_corner_preference(hwnd: HWND, preference: Option<DWM_WINDOW_CORNER_PREFERENCE>) {
-    let Some(preference) = preference else {
-        return;
-    };
-    unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            (&raw const preference).cast(),
-            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
-        )
-    }
-    .ok();
+    crate::window_frame::set_corner_preference(hwnd, preference)
+        .context("failed to set the window corner preference")
+        .log_err();
 }
 
 fn zoom_show_command(is_maximized: bool) -> SHOW_WINDOW_CMD {
