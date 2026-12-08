@@ -1557,21 +1557,6 @@ impl Shared {
             coordinator.post(move |coordinator| {
                 let weak = coordinator.weak();
                 let engine = coordinator.engine();
-                let state = coordinator.store().snapshot();
-                let jobs: Vec<(Job, Dispatch)> = jobs
-                    .into_iter()
-                    .map(|job| {
-                        let bound = coordinator.engine_profile(&job.profile);
-                        let dispatch = if !still_bound(&state, bound, &job) {
-                            Dispatch::Rebound
-                        } else {
-                            coordinator
-                                .service_profile_dir(&job.profile)
-                                .map_or(Dispatch::Unready, Dispatch::Ready)
-                        };
-                        (job, dispatch)
-                    })
-                    .collect();
                 coordinator.spawn(async move {
                     let reply = match engine {
                         Some(engine) => Some(run_jobs(&engine, &weak, &shared, jobs).await),
@@ -1739,6 +1724,37 @@ impl Shared {
         jobs
     }
 
+    fn still_bound_results(
+        &self,
+        coordinator: &Weak<AppCoordinator>,
+        targets: &BTreeMap<String, Target>,
+        results: Vec<(String, Finished)>,
+    ) -> Vec<(String, Finished)> {
+        let Some(coordinator) = coordinator.upgrade() else {
+            return Vec::new();
+        };
+        let state = coordinator.store().snapshot();
+        let asked = results.len();
+        let kept: Vec<(String, Finished)> = results
+            .into_iter()
+            .filter(|(folder, _)| {
+                targets.get(folder).is_some_and(|target| {
+                    still_bound(
+                        &state,
+                        coordinator.engine_profile(&target.profile),
+                        &target.profile,
+                        folder,
+                        target.engine,
+                    )
+                })
+            })
+            .collect();
+        if kept.len() < asked {
+            self.inner.lock().dirty = true;
+        }
+        kept
+    }
+
     fn record(
         &self,
         results: Vec<(String, Finished)>,
@@ -1835,6 +1851,7 @@ impl Shared {
                     let Some(results) = self.run_engine(coordinator, jobs) else {
                         return;
                     };
+                    let results = self.still_bound_results(coordinator, &targets, results);
                     let cut_short = results.len() < asked;
                     transient = self.record(
                         results,
@@ -1885,7 +1902,7 @@ async fn run_jobs(
     engine: &Arc<dyn BrowserEngine>,
     coordinator: &Weak<AppCoordinator>,
     shared: &Weak<Shared>,
-    jobs: Vec<(Job, Dispatch)>,
+    jobs: Vec<Job>,
 ) -> Vec<(String, Finished)> {
     let halted = || {
         shared.upgrade().is_none_or(|shared| shared.halted())
@@ -1894,24 +1911,30 @@ async fn run_jobs(
                 .is_some_and(|coordinator| coordinator.program_control_on())
     };
     let mut results = Vec::with_capacity(jobs.len());
-    for (job, dispatch) in jobs {
+    for job in jobs {
         if halted() {
             break;
         }
-        let dir = match dispatch {
-            Dispatch::Ready(dir) => dir,
-            Dispatch::Unready => {
-                let unready =
-                    Finished::engine_failed(PROFILE_UNREADY_MESSAGE).owing_disable(job.owed);
-                results.push((job.folder, unready));
-                continue;
-            }
-            Dispatch::Rebound => {
+        let moved = || {
+            let moved = !job_still_bound(coordinator, &job);
+            if moved {
                 replan(shared);
-                continue;
             }
+            moved
         };
-        let Some(finished) = run_job(engine, &job, &dir, &halted).await else {
+        if moved() {
+            continue;
+        }
+        let Some(dir) = coordinator
+            .upgrade()
+            .and_then(|coordinator| coordinator.service_profile_dir(&job.profile))
+        else {
+            let unready = Finished::engine_failed(PROFILE_UNREADY_MESSAGE).owing_disable(job.owed);
+            results.push((job.folder, unready));
+            continue;
+        };
+        let stop = || halted() || moved();
+        let Some(finished) = run_job(engine, &job, &dir, &stop).await else {
             break;
         };
         results.push((job.folder, finished));
@@ -1919,15 +1942,26 @@ async fn run_jobs(
     results
 }
 
-enum Dispatch {
-    Ready(String),
-    Unready,
-    Rebound,
+fn job_still_bound(coordinator: &Weak<AppCoordinator>, job: &Job) -> bool {
+    coordinator.upgrade().is_some_and(|coordinator| {
+        still_bound(
+            &coordinator.store().snapshot(),
+            coordinator.engine_profile(&job.profile),
+            &job.profile,
+            &job.folder,
+            job.engine,
+        )
+    })
 }
 
-fn still_bound(state: &BrowserState, bound: Option<EngineProfileId>, job: &Job) -> bool {
-    bound == Some(job.engine)
-        && crate::reconcile::canonical_profile_folder(state, &job.profile) == job.folder
+fn still_bound(
+    state: &BrowserState,
+    bound: Option<EngineProfileId>,
+    profile: &ProfileId,
+    folder: &str,
+    engine: EngineProfileId,
+) -> bool {
+    bound == Some(engine) && crate::reconcile::canonical_profile_folder(state, profile) == folder
 }
 
 fn replan(shared: &Weak<Shared>) {
@@ -3039,24 +3073,15 @@ mod tests {
         let state = rig.app.store().snapshot();
         let profile = state.profile_order[0].clone();
         let engine = rig.app.engine_profile(&profile).unwrap();
-        let job = |folder: String| Job {
-            folder,
-            profile: profile.clone(),
-            engine,
-            work: Work::Load(String::new()),
-            verify: None,
-            owed: false,
-        };
         let planned = crate::reconcile::canonical_profile_folder(&state, &profile);
-        assert!(still_bound(&state, Some(engine), &job(planned.clone())));
-        assert!(!still_bound(
-            &state,
-            Some(engine),
-            &job("Profile Elsewhere".into())
-        ));
+        let bound = |now: Option<EngineProfileId>, folder: &str| {
+            still_bound(&state, now, &profile, folder, engine)
+        };
+        assert!(bound(Some(engine), &planned));
+        assert!(!bound(Some(engine), "Profile Elsewhere"));
         let rebuilt = futures::executor::block_on(rig.engine.load_profile("Rebuilt")).unwrap();
-        assert!(!still_bound(&state, Some(rebuilt), &job(planned.clone())));
-        assert!(!still_bound(&state, None, &job(planned)));
+        assert!(!bound(Some(rebuilt), &planned));
+        assert!(!bound(None, &planned));
     }
 
     #[test]
@@ -3086,6 +3111,59 @@ mod tests {
         pump_until(&rig.app, "install into the rebound profile", || {
             settled(&scripts) && profile_status(&rig, dir.path())["ok"] == json!(true)
         });
+        assert_eq!(rig.installs.load(Ordering::SeqCst), 1);
+        let credited: Vec<Option<EngineProfileId>> = scripts
+            .shared
+            .inner
+            .lock()
+            .applied
+            .values()
+            .map(|applied| applied.engine)
+            .collect();
+        assert_eq!(credited, [Some(rebuilt)]);
+        scripts.stop();
+    }
+
+    #[test]
+    fn a_profile_rebound_between_list_and_install_is_replanned_not_credited() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = rig(dir.path(), true);
+        write_generation(dir.path(), 1, "one");
+        let default_profile = rig.app.store().snapshot().profile_order[0].clone();
+        let rebuilt = futures::executor::block_on(rig.engine.load_profile("Rebuilt")).unwrap();
+        let rebind_once = Arc::new(AtomicUsize::new(1));
+        {
+            let mock = Arc::downgrade(&rig.engine);
+            let app = Arc::downgrade(&rig.app);
+            let loaded = Arc::clone(&rig.loaded);
+            let rebind_once = Arc::clone(&rebind_once);
+            let profile = default_profile;
+            rig.engine
+                .set_service_handler("ac_extensions_list", move |profile_dir, _| {
+                    profile_loaded(&mock, profile_dir)?;
+                    if take_one(&rebind_once)
+                        && let (Some(app), Some(mock)) = (app.upgrade(), mock.upgrade())
+                    {
+                        let replaced = {
+                            let mut bridge = app.bridge.lock();
+                            let replaced = bridge.profiles.engine_of(&profile).unwrap();
+                            bridge.forget_native_profile(&profile);
+                            bridge.profiles.insert(profile.clone(), rebuilt);
+                            replaced
+                        };
+                        mock.profile_command(replaced, ardia_engine::ProfileCommand::Release)
+                            .unwrap();
+                    }
+                    let list: Vec<Value> =
+                        loaded.lock().iter().map(|path| copy(path, true)).collect();
+                    Ok(json!({ "extensions": list }))
+                });
+        }
+        let scripts = UserScripts::start_with_options(&rig.app, dir.path().to_path_buf(), FAST);
+        pump_until(&rig.app, "install into the rebound profile", || {
+            settled(&scripts) && profile_status(&rig, dir.path())["ok"] == json!(true)
+        });
+        assert_eq!(rebind_once.load(Ordering::SeqCst), 0);
         assert_eq!(rig.installs.load(Ordering::SeqCst), 1);
         let credited: Vec<Option<EngineProfileId>> = scripts
             .shared
