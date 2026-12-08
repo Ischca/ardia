@@ -904,3 +904,138 @@ fn a_pinned_calls_hover_player_shows_mute_not_pause_or_skips(cx: &mut TestAppCon
         );
     }
 }
+
+fn card_glass(browser: &Browser, cx: &mut TestAppContext) -> Vec<u64> {
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let scale = window.scale_factor();
+        let radius = ardia_theme::tokens::radius::panel() * scale;
+        window
+            .rendered_scene()
+            .liquid_glass_regions
+            .iter()
+            .filter(|region| {
+                (region.corner_radius.0 - radius).abs() < 0.5
+                    && (region.alpha - crate::primitives::glass::CONTROL_GLASS_STRENGTH).abs()
+                        < 1e-3
+                    && (region.bounds.size.height.0 / scale
+                        - crate::media::sidebar_player::ROW_HEIGHT)
+                        .abs()
+                        < 0.5
+            })
+            .map(|region| region.id)
+            .collect()
+    })
+    .expect("open")
+}
+
+fn swipe_step(
+    at: gpui::Point<gpui::Pixels>,
+    dx: f32,
+    phase: gpui::ScrollPhase,
+) -> gpui::ScrollEvent {
+    gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(dx), gpui::px(0.))),
+        gesture_phase: phase,
+        ..gpui::ScrollEvent::default()
+    }
+}
+
+#[gpui::test]
+fn the_shared_cards_glass_stays_one_native_view_through_a_space_swipe(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    gpui::VisualTestContext::from_window(browser.handle.into(), cx).composite_mac_glass(true);
+    crate::look::note_liquid_glass_available(true);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new()
+                .set("interfaceStyle", "glass")
+                .set("playingNowAcrossProfiles", true),
+            from_sync: false,
+        },
+    );
+    let first = browser.active();
+    let music = browser.new_tab(cx, "https://music.example.com/play");
+    browser.act(cx, Action::ActivateTab { tab: music.clone() });
+    browser
+        .host
+        .set_now_playing(&music, Some(playing()), crate::media::mini_player::now_ms());
+    browser.act(cx, Action::ActivateTab { tab: first });
+    browser.act(
+        cx,
+        Action::CreateProfile {
+            name: "Work".into(),
+            color: Some(ardia_theme::ProfileColor::Green),
+            icon: None,
+        },
+    );
+    crate::sidebar::motion_clock::step_by_hand();
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+    let window = browser.window.as_str().to_owned();
+    let position = || {
+        crate::sidebar::pager::with_pager(&window, |pager| {
+            pager.position(crate::sidebar::motion_clock::now())
+        })
+    };
+    let resting = card_glass(&browser, cx);
+    assert_eq!(resting.len(), 1, "one card glass at rest: {resting:?}");
+    let id = resting[0];
+    assert!(position().abs() < 1e-3);
+
+    let sidebar = browser.bounds(cx, "sidebar").expect("the sidebar");
+    let at = sidebar.center();
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(at, None, gpui::Modifiers::none());
+    visual.simulate_event(swipe_step(at, 0.0, gpui::ScrollPhase::Began));
+    let mut seen = Vec::new();
+    for _ in 0..400 {
+        crate::sidebar::motion_clock::advance(std::time::Duration::from_millis(8));
+        let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.simulate_event(swipe_step(at, -4.0, gpui::ScrollPhase::Changed));
+        visual.run_until_parked();
+        let now = position();
+        let glass = card_glass(&browser, cx);
+        assert_eq!(
+            glass,
+            vec![id],
+            "the card keeps one native glass view at position {now}"
+        );
+        seen.push(now);
+        if now >= 1.0 {
+            break;
+        }
+    }
+    assert!(
+        seen.iter().any(|p| (0.45..0.5).contains(p))
+            && seen.iter().any(|p| (0.5..0.55).contains(p)),
+        "the swipe is filmed on both sides of the handover: {seen:?}"
+    );
+    assert!(seen.last().is_some_and(|p| *p >= 0.95), "{seen:?}");
+
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_event(swipe_step(at, 0.0, gpui::ScrollPhase::Ended));
+    visual.run_until_parked();
+    for _ in 0..90 {
+        crate::sidebar::motion_clock::advance(std::time::Duration::from_millis(16));
+        let glass = card_glass(&browser, cx);
+        assert_eq!(
+            glass,
+            vec![id],
+            "the card keeps its glass as the page settles"
+        );
+    }
+    crate::sidebar::motion_clock::run_freely();
+    assert_ne!(
+        browser
+            .state()
+            .window(browser.window.as_str())
+            .expect("window")
+            .profile_id,
+        browser.state().profile_order[0],
+        "the swipe lands on the next space"
+    );
+}

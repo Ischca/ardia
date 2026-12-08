@@ -226,9 +226,16 @@ pub fn reveal(p: f32, pin: f32) -> Reveal {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SlotEdges {
+    top: f32,
+    bottom: f32,
+}
+
 thread_local! {
     static MOTIONS: RefCell<HashMap<String, Motion>> = RefCell::new(HashMap::new());
-    static PLAYER_TOPS: RefCell<HashMap<(String, ProfileId), f32>> = RefCell::new(HashMap::new());
+    static PLAYER_SLOTS: RefCell<HashMap<(String, ProfileId), SlotEdges>> = RefCell::new(HashMap::new());
+    static PAGES_BOTTOM: RefCell<HashMap<String, f32>> = RefCell::new(HashMap::new());
     static SHOWN_PROFILE: RefCell<HashMap<String, ProfileId>> = RefCell::new(HashMap::new());
 }
 
@@ -237,8 +244,10 @@ pub(crate) fn forget_window(window: &str) {
         m.borrow_mut()
             .retain(|key, _| !crate::window::forget::owns_after(key, "sidebar-player:", window))
     });
-    PLAYER_TOPS
-        .with(|tops| crate::window::forget::drop_window_pairs(&mut tops.borrow_mut(), window));
+    PLAYER_SLOTS
+        .with(|slots| crate::window::forget::drop_window_pairs(&mut slots.borrow_mut(), window));
+    PAGES_BOTTOM
+        .with(|bottoms| crate::window::forget::drop_window_keys(&mut bottoms.borrow_mut(), window));
     SHOWN_PROFILE
         .with(|shown| crate::window::forget::drop_window_keys(&mut shown.borrow_mut(), window));
 }
@@ -256,9 +265,15 @@ pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
             }),
         ),
         (
-            "sidebar_player::PLAYER_TOPS",
-            PLAYER_TOPS
-                .with(|tops| crate::window::forget::count_window_pairs(&tops.borrow(), window)),
+            "sidebar_player::PLAYER_SLOTS",
+            PLAYER_SLOTS
+                .with(|slots| crate::window::forget::count_window_pairs(&slots.borrow(), window)),
+        ),
+        (
+            "sidebar_player::PAGES_BOTTOM",
+            PAGES_BOTTOM.with(|bottoms| {
+                crate::window::forget::count_window_keys(&bottoms.borrow(), window)
+            }),
         ),
         (
             "sidebar_player::SHOWN_PROFILE",
@@ -341,43 +356,40 @@ pub fn stationary_player(
     }
 }
 
-struct Placement {
-    shared: bool,
-    stationary: Option<Stationary>,
+pub fn shares_card(c: &Chrome) -> bool {
+    let order = &c.state.profile_order;
+    c.state.settings.playing_now_across_profiles
+        && c.window.kind != ardia_state::windows::WindowKind::Incognito
+        && order.len() > 1
+        && order.contains(&c.window.profile_id)
 }
 
-fn placement(c: &Chrome, profile: &ProfileId, position: f32) -> Placement {
+fn stationary_at(c: &Chrome, profile: &ProfileId, slot: usize, position: f32) -> Stationary {
     let window = c.window.id.as_str();
     let order = &c.state.profile_order;
-    let shared = c.state.settings.playing_now_across_profiles
-        && c.window.kind != ardia_state::windows::WindowKind::Incognito
-        && order.len() > 1;
-    let slot = order.iter().position(|id| id == profile);
-    let stationary = slot.filter(|_| shared).and_then(|slot| {
-        let before = slot.checked_sub(1).and_then(|at| order.get(at));
-        let after = order.get(slot + 1);
-        if before.is_none() && after.is_none() {
-            return None;
-        }
-        let shift = |other: Option<&ProfileId>| {
-            PLAYER_TOPS
-                .with(|tops| {
-                    let tops = tops.borrow();
-                    let own = tops.get(&(window.to_owned(), profile.clone()))?;
-                    let theirs = tops.get(&(window.to_owned(), other?.clone()))?;
-                    Some(theirs - own)
-                })
-                .unwrap_or(0.0)
-        };
-        Some(stationary_player(
-            position,
-            slot,
-            c.layout.sidebar_width,
-            (before.is_some(), after.is_some()),
-            (shift(before), shift(after)),
-        ))
-    });
-    Placement { shared, stationary }
+    let before = slot.checked_sub(1).and_then(|at| order.get(at));
+    let after = order.get(slot + 1);
+    let shift = |other: Option<&ProfileId>| {
+        PLAYER_SLOTS
+            .with(|slots| {
+                let slots = slots.borrow();
+                let own = slots.get(&(window.to_owned(), profile.clone()))?;
+                let theirs = slots.get(&(window.to_owned(), other?.clone()))?;
+                Some(theirs.top - own.top)
+            })
+            .unwrap_or(0.0)
+    };
+    stationary_player(
+        position,
+        slot,
+        c.layout.sidebar_width,
+        (before.is_some(), after.is_some()),
+        (shift(before), shift(after)),
+    )
+}
+
+pub fn lead_slot(position: f32, pages: usize) -> usize {
+    ((position + 0.5).floor().max(0.0) as usize).min(pages.saturating_sub(1))
 }
 
 fn note_shown_profile(window: &str, profile: &ProfileId, stationary: bool) {
@@ -391,27 +403,73 @@ fn note_shown_profile(window: &str, profile: &ProfileId, stationary: bool) {
     }
 }
 
-fn forget_player_top(window: &str, profile: &ProfileId) {
-    PLAYER_TOPS.with(|tops| {
-        tops.borrow_mut()
+fn forget_player_slot(window: &str, profile: &ProfileId) {
+    PLAYER_SLOTS.with(|slots| {
+        slots
+            .borrow_mut()
             .remove(&(window.to_owned(), profile.clone()))
     });
 }
 
-fn player_top_probe(window: &str, profile: &ProfileId) -> AnyElement {
+fn player_slot_probe(window: &str, profile: &ProfileId) -> AnyElement {
     let key = (window.to_owned(), profile.clone());
     gpui::canvas(
         move |bounds, _, _| {
-            let top = crate::scale::points(bounds.origin.y);
-            PLAYER_TOPS.with(|tops| tops.borrow_mut().insert(key, top));
+            let edges = SlotEdges {
+                top: crate::scale::points(bounds.top()),
+                bottom: crate::scale::points(bounds.bottom()),
+            };
+            PLAYER_SLOTS.with(|slots| slots.borrow_mut().insert(key, edges));
         },
         |_, _, _, _| {},
     )
     .absolute()
-    .top_0()
-    .left_0()
-    .size_0()
+    .inset_0()
     .into_any_element()
+}
+
+pub fn pages_bottom_probe(window: &str) -> AnyElement {
+    let key = window.to_owned();
+    gpui::canvas(
+        move |bounds, _, _| {
+            let bottom = crate::scale::points(bounds.bottom());
+            PAGES_BOTTOM.with(|bottoms| bottoms.borrow_mut().insert(key, bottom));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
+fn room_below_slot(window: &str, profile: &ProfileId) -> Option<f32> {
+    let bottom = PAGES_BOTTOM.with(|bottoms| bottoms.borrow().get(window).copied())?;
+    let slot = PLAYER_SLOTS.with(|slots| {
+        slots
+            .borrow()
+            .get(&(window.to_owned(), profile.clone()))
+            .copied()
+    })?;
+    Some((bottom - slot.bottom).max(0.0))
+}
+
+fn card_height(p: f32, slot_expanded: bool) -> f32 {
+    if slot_expanded {
+        EXPANDED_HEIGHT
+    } else {
+        ROW_HEIGHT + GROWTH * p
+    }
+}
+
+fn slot_frame(window: &str, profile: &ProfileId, docked: bool, inner: AnyElement) -> AnyElement {
+    div()
+        .flex_none()
+        .relative()
+        .pt(px(SLOT_PAD))
+        .when(!docked, |this| this.pb(px(SLOT_PAD)))
+        .child(player_slot_probe(window, profile))
+        .child(inner)
+        .into_any_element()
 }
 
 pub fn player_height(c: &Chrome, profile: &ProfileId, docked: bool) -> f32 {
@@ -796,39 +854,119 @@ fn time_left(c: &Chrome, key: &str, tab: &TabId, session: &Session, enabled: boo
         .into_any_element()
 }
 
-pub fn sidebar_player(
-    c: &Chrome,
-    profile: &ProfileId,
-    docked: bool,
-    position: f32,
-) -> Option<AnyElement> {
-    let key = format!("sidebar-player:{}:{}", c.window.id, profile);
-    let Placement { shared, stationary } = placement(c, profile, position);
-    let motion_key = motion_key(c.window.id.as_str(), profile, shared);
-    let current = *profile == c.window.profile_id;
-    let leads = !shared || current;
-    let shown = c
-        .host
-        .sidebar_player_tab(&c.window.id, profile)
-        .and_then(|tab_id| {
-            let tab = c.state.tab(tab_id.as_str())?.clone();
-            let session = c.host.media_session(&tab_id)?;
-            Some((tab_id, tab, session))
-        });
-    let Some((tab_id, tab, session)) = shown else {
+fn shown_player(c: &Chrome, profile: &ProfileId) -> Option<(TabId, Arc<Tab>, Session)> {
+    let tab_id = c.host.sidebar_player_tab(&c.window.id, profile)?;
+    let tab = c.state.tab(tab_id.as_str())?.clone();
+    let session = c.host.media_session(&tab_id)?;
+    Some((tab_id, tab, session))
+}
+
+fn forget_shown(c: &Chrome, profile: &ProfileId, motion_key: &str) {
+    forget_player_slot(c.window.id.as_str(), profile);
+    if *profile == c.window.profile_id {
+        settle_motion(motion_key);
+        SHOWN_PROFILE.with(|shown| shown.borrow_mut().remove(c.window.id.as_str()));
+    }
+}
+
+pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<AnyElement> {
+    let window = c.window.id.as_str();
+    if shares_card(c) {
+        return reserved_slot(c, profile, docked);
+    }
+    let key = format!("sidebar-player:{window}:{profile}");
+    let motion_key = motion_key(window, profile, false);
+    let Some((tab_id, tab, session)) = shown_player(c, profile) else {
         end_seek(&format!("{key}:seek"));
-        forget_player_top(c.window.id.as_str(), profile);
-        if leads {
-            settle_motion(&motion_key);
-        }
-        if current {
-            SHOWN_PROFILE.with(|shown| shown.borrow_mut().remove(c.window.id.as_str()));
-        }
+        forget_shown(c, profile, &motion_key);
         return None;
     };
-    if current {
-        note_shown_profile(c.window.id.as_str(), profile, stationary.is_some());
+    if *profile == c.window.profile_id {
+        note_shown_profile(window, profile, false);
     }
+    let body = card(c, &key, motion_key, docked, (tab_id, tab, session), true);
+    Some(slot_frame(window, profile, docked, body))
+}
+
+fn reserved_slot(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<AnyElement> {
+    let window = c.window.id.as_str();
+    let motion_key = motion_key(window, profile, true);
+    if shown_player(c, profile).is_none() {
+        forget_shown(c, profile, &motion_key);
+        return None;
+    }
+    if *profile == c.window.profile_id {
+        note_shown_profile(window, profile, true);
+    }
+    let now = crate::sidebar::motion_clock::now();
+    let height = MOTIONS.with(|m| {
+        m.borrow().get(&motion_key).map_or(ROW_HEIGHT, |m| {
+            card_height(m.progress(now), m.slot_expanded())
+        })
+    });
+    let room = div()
+        .debug_selector(|| "sidebar-player-room".into())
+        .w_full()
+        .h(px(height))
+        .into_any_element();
+    Some(slot_frame(window, profile, docked, room))
+}
+
+pub fn shared_card(
+    c: &Chrome,
+    position: f32,
+    docked_of: impl Fn(&ProfileId) -> bool,
+) -> Option<AnyElement> {
+    if !shares_card(c) {
+        return None;
+    }
+    let window = c.window.id.as_str();
+    let order = &c.state.profile_order;
+    let slot = lead_slot(position, order.len());
+    let profile = order.get(slot)?;
+    let key = motion_key(window, profile, true);
+    let Some(shown) = shown_player(c, profile) else {
+        end_seek(&format!("{key}:seek"));
+        return None;
+    };
+    let docked = docked_of(profile);
+    let at = stationary_at(c, profile, slot, position);
+    let width = c.layout.sidebar_width;
+    let inset = ardia_theme::layout::sidebar::INSET;
+    let below = room_below_slot(window, profile).unwrap_or(if docked {
+        crate::sidebar::docked_footer()
+    } else {
+        0.0
+    });
+    let body = card(c, &key, key.clone(), docked, shown, at.visible);
+    Some(
+        div()
+            .id("sidebar-shared-player")
+            .absolute()
+            .left(px(inset + (slot as f32 - position) * width + at.dx))
+            .w(px((width - 2.0 * inset).max(0.0)))
+            .bottom(px(below))
+            .pt(px(SLOT_PAD))
+            .when(!docked, |this| this.pb(px(SLOT_PAD)))
+            .child(
+                div()
+                    .relative()
+                    .top(px(at.dy))
+                    .opacity(if at.visible { 1.0 } else { 0.0 })
+                    .child(body),
+            )
+            .into_any_element(),
+    )
+}
+
+fn card(
+    c: &Chrome,
+    key: &str,
+    motion_key: String,
+    docked: bool,
+    (tab_id, tab, session): (TabId, Arc<Tab>, Session),
+    visible: bool,
+) -> AnyElement {
     let now = crate::sidebar::motion_clock::now();
     let seeking = seek_dragging(&format!("{key}:seek"));
     let (p, pin, expanded, slot_expanded, pinned, moving, want) = with_motion(&motion_key, |m| {
@@ -849,14 +987,10 @@ pub fn sidebar_player(
     let playing = session.now.is_playing();
     let call = session.now.is_call(c.host.media_access(&tab_id));
     let below = if docked { 0.0 } else { HOVER_SLOP };
-    let height = if slot_expanded {
-        EXPANDED_HEIGHT
-    } else {
-        ROW_HEIGHT + GROWTH * p
-    };
+    let height = card_height(p, slot_expanded);
     let hover_key = motion_key.clone();
     let trailing_key = motion_key;
-    let fill = stationary.is_none_or(|at| at.visible).then(|| {
+    let fill = visible.then(|| {
         if c.look.glass {
             glass_fill(c, want)
         } else {
@@ -905,9 +1039,7 @@ pub fn sidebar_player(
                 } + HOVER_SLOP
                     + below))
                 .on_hover(move |hovered, window, _| {
-                    if leads {
-                        with_motion(&hover_key, |m| m.hovered = *hovered);
-                    }
+                    with_motion(&hover_key, |m| m.hovered = *hovered);
                     window.refresh();
                 }),
         )
@@ -924,7 +1056,7 @@ pub fn sidebar_player(
                         .left_0()
                         .right_0()
                         .top(px(ROW_HEIGHT + r.controls_lift))
-                        .child(controls(c, &key, &tab, &session, r, pinned, settled)),
+                        .child(controls(c, key, &tab, &session, r, pinned, settled)),
                 )
                 .child(
                     div()
@@ -938,7 +1070,7 @@ pub fn sidebar_player(
                         .flex()
                         .flex_row()
                         .items_center()
-                        .child(row(c, &key, &tab, &session, r, want))
+                        .child(row(c, key, &tab, &session, r, want))
                         .child(
                             div()
                                 .debug_selector(|| "sidebar-player-close-slot".into())
@@ -985,42 +1117,21 @@ pub fn sidebar_player(
                 .justify_end()
                 .opacity(r.trailing)
                 .on_hover(move |hovered, window, _| {
-                    if leads {
-                        with_motion(&trailing_key, |m| m.trailing_hovered = *hovered);
-                    }
+                    with_motion(&trailing_key, |m| m.trailing_hovered = *hovered);
                     window.refresh();
                 })
                 .map(|this| {
                     let enabled = pinned || !settled;
                     if call {
-                        this.child(mute_button(c, &key, "call-mute", &tab, true, enabled))
+                        this.child(mute_button(c, key, "call-mute", &tab, true, enabled))
                     } else if playing && session.now.duration.is_some() {
-                        this.child(time_left(c, &key, &tab_id, &session, enabled))
+                        this.child(time_left(c, key, &tab_id, &session, enabled))
                     } else {
-                        this.child(play_button(c, &key, &tab_id, playing, false, enabled))
+                        this.child(play_button(c, key, &tab_id, playing, false, enabled))
                     }
                 }),
         );
-    let placed = match stationary {
-        Some(at) => div()
-            .relative()
-            .left(px(at.dx))
-            .top(px(at.dy))
-            .opacity(if at.visible { 1.0 } else { 0.0 })
-            .child(body)
-            .into_any_element(),
-        None => body.into_any_element(),
-    };
-    Some(
-        div()
-            .flex_none()
-            .relative()
-            .pt(px(SLOT_PAD))
-            .when(!docked, |this| this.pb(px(SLOT_PAD)))
-            .child(player_top_probe(c.window.id.as_str(), profile))
-            .child(placed)
-            .into_any_element(),
-    )
+    body.into_any_element()
 }
 
 #[cfg(test)]
