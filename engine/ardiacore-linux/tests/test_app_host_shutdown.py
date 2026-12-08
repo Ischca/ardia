@@ -87,6 +87,7 @@ void AppStop() { ++app_stops; }
 struct LinuxAppHost {
   bool library_stopped_ = false;
   bool quit_committed_ = false;
+  bool restart_on_quit_ = false;
   int closing_all_browsers_subscription_ = 1;
   bool page_shortcuts_watched_ = true;
   Stoppable terminate_check_timer_;

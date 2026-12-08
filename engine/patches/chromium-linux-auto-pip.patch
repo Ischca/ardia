@@ -8,7 +8,7 @@
  #include "base/command_line.h"
  #include "base/compiler_specific.h"
  #include "base/cpu.h"
-@@ -1194,6 +1195,14 @@
+@@ -1194,6 +1195,15 @@
  }
 
  std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
@@ -18,6 +18,7 @@
 +      ardia_command->GetSwitchValueASCII(switches::kEnableFeatures);
 +  if (!ardia_features.empty()) ardia_features += ",";
 +  ardia_features += "BrowserInitiatedAutomaticPictureInPicture,WebContentsDiscard,WebUICodeCache";
++  ardia_command->RemoveSwitch(switches::kEnableFeatures);
 +  ardia_command->AppendSwitchASCII(switches::kEnableFeatures, ardia_features);
 +#endif
    crash_reporter::InitializeCrashKeys();
