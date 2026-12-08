@@ -205,16 +205,6 @@ mod tests {
         assert_eq!(QUITS_WITH_LAST_WINDOW, !cfg!(target_os = "macos"));
     }
 
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn windows_quits_with_its_last_window_like_linux() {
-        assert!(QUITS_WITH_LAST_WINDOW);
-        let app = windowed_app(false);
-        close_all(&app);
-        app.quit_if_no_window_is_left();
-        assert!(quits(&app));
-    }
-
     #[test]
     fn ardia_quits_once_its_last_window_closes_and_nothing_else_keeps_it() {
         let app = windowed_app(false);
@@ -260,6 +250,23 @@ mod tests {
             app.take_effects()
                 .contains(&crate::coordinator::ShellEffect::WindowsRanOut),
             "the ended download hands the windowless check back to the shell"
+        );
+        app.quit_if_no_window_is_left();
+        assert!(quits(&app));
+    }
+
+    #[test]
+    fn removing_the_last_download_without_windows_hands_back_the_windowless_check() {
+        let app = windowed_app(false);
+        downloading(&app, "downloading");
+        close_all(&app);
+        app.take_effects();
+        app.engine_download_removed("d7140".to_owned());
+        assert_eq!(app.downloads_in_progress(), 0);
+        assert!(
+            app.take_effects()
+                .contains(&crate::coordinator::ShellEffect::WindowsRanOut),
+            "a removed download no longer keeps Ardia running without windows"
         );
         app.quit_if_no_window_is_left();
         assert!(quits(&app));
