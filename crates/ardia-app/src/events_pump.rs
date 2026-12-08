@@ -432,7 +432,6 @@ impl AppCoordinator {
             self.note_pip_event(&event);
             self.note_reopened_page(&event);
             self.note_control_event_after_pages(&event, &mut commits);
-            self.note_plugin_page_commit(&event);
             self.settle_pending_link(&event);
             self.note_typed_redirect_event(&event);
             crate::pointer_hold::forget_ended(&event);
@@ -563,10 +562,9 @@ impl AppCoordinator {
     }
 
     fn land_on_engine_new_tab(&self, tab: &TabId, info: &TabInfo) {
-        let other_page = self.shows_plugin_page(tab)
-            || self
-                .internal_page_of(tab)
-                .is_some_and(|page| page != ardia_ui::InternalPage::NewTab);
+        let other_page = self
+            .internal_page_of(tab)
+            .is_some_and(|page| page != ardia_ui::InternalPage::NewTab);
         if other_page {
             return;
         }
@@ -1103,8 +1101,7 @@ impl AppCoordinator {
                 url,
                 user_gesture,
             } => {
-                let app_page =
-                    ardia_ui::pages::is_internal(&url) || self.plugin_page_title(&url).is_some();
+                let app_page = ardia_ui::pages::is_internal(&url);
                 match (app_page, self.state_tab(engine_tab)) {
                     (true, Some(tab)) => {
                         if let Err(problem) =
@@ -1122,7 +1119,6 @@ impl AppCoordinator {
                         });
                         let trusted_source = tab.as_ref().is_some_and(|id| {
                             self.internal_page_of(id).is_none()
-                                && !self.shows_plugin_page(id)
                                 && self
                                     .engine_page(id)
                                     .is_some_and(|page| trusted_webui_source(&page.url))
@@ -2392,7 +2388,6 @@ impl AppCoordinator {
             self.arrived_on_first_page(&state_tab, &info.url);
         }
         self.replay_unbound_commits(tab);
-        self.replay_unbound_plugin_commits(tab);
     }
 
     fn on_tab_will_close(&self, tab: EngineTabId) {
@@ -3110,8 +3105,7 @@ impl AppCoordinator {
             }
             let engine_new_tab = ardia_state::tabs::is_new_tab_address(&info.url);
             let left_new_tab = !engine_new_tab && self.bridge.lock().engine_new_tabs.remove(&tab);
-            let app_page = !left_new_tab
-                && (self.internal_page_of(&tab).is_some() || self.shows_plugin_page(&tab));
+            let app_page = !left_new_tab && self.internal_page_of(&tab).is_some();
             if engine_new_tab {
                 self.arrive_on_engine_new_tab(&tab, &info);
             } else if !app_page {

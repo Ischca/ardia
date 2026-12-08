@@ -23,6 +23,7 @@ pub fn read_moving_earlier(
     }
     Ok(Some(value))
 }
+#[cfg(test)]
 pub const ISOLATED_FILE: &str = "Plugin Secrets.json";
 pub const MAX_KEYS: usize = 64;
 pub const MAX_VALUE_BYTES: usize = 16 * 1024;
@@ -56,6 +57,7 @@ impl PluginSecrets {
         }
     }
 
+    #[cfg(test)]
     pub fn isolated(dir: PathBuf) -> Self {
         PluginSecrets {
             isolated: Some(dir.join(ISOLATED_FILE)),
@@ -163,29 +165,6 @@ impl PluginSecrets {
     }
 }
 
-impl PluginSecrets {
-    pub fn clear(&self, plugin: &str) -> Result<(), String> {
-        let _guard = self.lock.lock();
-        let remaining: Vec<String> = self
-            .index(plugin)?
-            .into_iter()
-            .filter(|key| self.write(&secret_account(plugin, key), None).is_err())
-            .collect();
-        let indexed = if remaining.is_empty() {
-            self.write(&index_account(plugin), None)
-        } else {
-            self.write(
-                &index_account(plugin),
-                Some(&serde_json::to_string(&remaining).unwrap_or_default()),
-            )
-        };
-        match (indexed, remaining.len()) {
-            (Ok(()), 0) => Ok(()),
-            (_, count) => Err(keychain::leftover(plugin, count)),
-        }
-    }
-}
-
 #[cfg(target_os = "macos")]
 mod keychain {
     use super::{EARLIER_PLUGIN_KEYCHAIN_SERVICE, PLUGIN_KEYCHAIN_SERVICE, read_moving_earlier};
@@ -197,20 +176,6 @@ mod keychain {
 
     pub const INDEX_UNREADABLE: &str =
         "The Keychain's list of this plugin's secrets can't be read, so Ardia leaves it alone.";
-
-    pub fn leftover(plugin: &str, count: usize) -> String {
-        match count {
-            0 => format!(
-                "Its secrets may still be in your Keychain, under ardia.plugin.{plugin}. Delete them in Keychain Access."
-            ),
-            1 => format!(
-                "1 secret is still in your Keychain, under ardia.plugin.{plugin}. Delete it in Keychain Access."
-            ),
-            count => format!(
-                "{count} secrets are still in your Keychain, under ardia.plugin.{plugin}. Delete them in Keychain Access."
-            ),
-        }
-    }
 
     fn get_from(service: &str, account: &str) -> Result<Option<String>, String> {
         match get_generic_password(service, account) {
@@ -269,20 +234,6 @@ mod keychain {
     pub const INDEX_UNREADABLE: &str =
         "The keyring's list of this plugin's secrets can't be read, so Ardia leaves it alone.";
 
-    pub fn leftover(plugin: &str, count: usize) -> String {
-        match count {
-            0 => format!(
-                "Its secrets may still be in your keyring, under ardia.plugin.{plugin}. Delete them in Passwords and Keys or KWalletManager."
-            ),
-            1 => format!(
-                "1 secret is still in your keyring, under ardia.plugin.{plugin}. Delete it in Passwords and Keys or KWalletManager."
-            ),
-            count => format!(
-                "{count} secrets are still in your keyring, under ardia.plugin.{plugin}. Delete them in Passwords and Keys or KWalletManager."
-            ),
-        }
-    }
-
     pub fn get(account: &str) -> Result<Option<String>, String> {
         secret_service::lookup(&CONNECTED_ACCOUNTS, account)
             .map_err(|failure| failure.message())
@@ -307,17 +258,6 @@ mod keychain {
     pub const INDEX_UNREADABLE: &str =
         "Ardia's list of this plugin's saved secrets can't be read, so Ardia leaves it alone.";
 
-    pub fn leftover(plugin: &str, count: usize) -> String {
-        let _ = plugin;
-        match count {
-            0 => "Its secrets may still be saved in Ardia's Secrets folder. Remove the plugin again to delete them.".to_owned(),
-            1 => "1 secret is still saved in Ardia's Secrets folder. Remove the plugin again to delete it.".to_owned(),
-            count => format!(
-                "{count} secrets are still saved in Ardia's Secrets folder. Remove the plugin again to delete them."
-            ),
-        }
-    }
-
     fn folder() -> SealedFolder {
         crate::os_secrets::real_folder(CONNECTED_ACCOUNTS)
     }
@@ -340,10 +280,6 @@ mod keychain {
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod keychain {
     pub const INDEX_UNREADABLE: &str = "Secrets aren't available here.";
-
-    pub fn leftover(_plugin: &str, _count: usize) -> String {
-        "Secrets aren't available here.".into()
-    }
 
     pub fn get(_: &str) -> Result<Option<String>, String> {
         Err("Secrets aren't available here.".into())
@@ -376,7 +312,8 @@ mod tests {
         secrets.set("p", "a", "1").unwrap();
         secrets.set("p", "b", "2").unwrap();
         secrets.set("q", "a", "3").unwrap();
-        secrets.clear("p").unwrap();
+        secrets.delete("p", "a").unwrap();
+        secrets.delete("p", "b").unwrap();
         assert_eq!(secrets.get("p", "a").unwrap(), None);
         assert_eq!(secrets.get("p", "b").unwrap(), None);
         assert!(secrets.keys("p").unwrap().is_empty());

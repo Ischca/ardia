@@ -1771,7 +1771,6 @@ impl AppCoordinator {
         if listed.page.is_asleep()
             || matches!(listed.page.kind, PageKind::Frozen { .. })
             || ardia_ui::InternalPage::of(url).is_some()
-            || self.plugin_page_title(url).is_some()
             || self.is_webkit_page(tab)
             || (self.offers_webkit()
                 && ardia_state::engines::tab_engine(&state, tab.as_str())
@@ -2318,18 +2317,6 @@ impl AppCoordinator {
             }
         }
         let listed = state.tab(tab.as_str())?;
-        let candidate_url = listed
-            .live
-            .navigation
-            .as_deref()
-            .filter(|url| !url.is_empty())
-            .unwrap_or(&listed.url);
-        if self.plugins_discovering()
-            && ardia_ui::InternalPage::of(candidate_url).is_none()
-            && ardia_ui::plugins::overlays::plugin_page_name(candidate_url).is_some()
-        {
-            return None;
-        }
         let profile = self.resolve_profile(&listed.profile_id)?;
         let restore = listed
             .page
@@ -2353,11 +2340,7 @@ impl AppCoordinator {
             .clone()
             .unwrap_or_else(|| listed.url.clone());
         let internal = ardia_ui::InternalPage::of(&url);
-        let plugin_page = self
-            .plugin_page_title(&url)
-            .filter(|_| internal.is_none())
-            .map(|title| (url.clone(), title));
-        let url = if internal.is_some() || plugin_page.is_some() {
+        let url = if internal.is_some() {
             String::new()
         } else {
             ardia_state::omnibox::url::to_engine_url(&url)
@@ -2376,9 +2359,6 @@ impl AppCoordinator {
                 self.tag_for_restore(tab, engine_tab, &listed.profile_id, engine);
                 if let Some(page) = internal {
                     self.show_internal_page(tab, &page);
-                }
-                if let Some((url, title)) = plugin_page {
-                    self.show_plugin_page(tab, &url, title);
                 }
                 Some(engine_tab)
             }
@@ -2498,12 +2478,8 @@ impl AppCoordinator {
         }
         let navigation = listed.live.navigation.clone().filter(|url| !url.is_empty());
         let internal = ardia_ui::InternalPage::of(navigation.as_deref().unwrap_or(&listed.url));
-        let plugin_page = internal
-            .is_none()
-            .then(|| navigation.clone().unwrap_or_else(|| listed.url.clone()))
-            .and_then(|url| self.plugin_page_title(&url).map(|title| (url, title)));
-        let navigation = navigation.filter(|_| internal.is_none() && plugin_page.is_none());
-        if !reopening && saved.is_some() && internal.is_none() && plugin_page.is_none() {
+        let navigation = navigation.filter(|_| internal.is_none());
+        if !reopening && saved.is_some() && internal.is_none() {
             ardia_telemetry::counts::count(if restored.is_some() {
                 crate::saved_history::LAUNCH_HISTORY_RESTORED
             } else {
@@ -2523,11 +2499,11 @@ impl AppCoordinator {
             None => match engine.open_tab(
                 engine_window,
                 OpenTab {
-                    url: match (&internal, &plugin_page) {
-                        (None, None) => ardia_state::omnibox::url::to_engine_url(
+                    url: match &internal {
+                        None => ardia_state::omnibox::url::to_engine_url(
                             &navigation.unwrap_or_else(|| listed.url.clone()),
                         ),
-                        _ => String::new(),
+                        Some(_) => String::new(),
                     },
                     profile,
                     foreground: false,
@@ -2560,7 +2536,7 @@ impl AppCoordinator {
                 );
             }
             self.tag_for_restore(tab, engine_tab, &listed.profile_id, &engine);
-            if reopening && internal.is_none() && plugin_page.is_none() {
+            if reopening && internal.is_none() {
                 self.bridge
                     .lock()
                     .lifecycle
@@ -2569,9 +2545,6 @@ impl AppCoordinator {
             }
             if let Some(page) = internal.as_ref() {
                 self.show_internal_page(tab, page);
-            }
-            if let Some((url, title)) = plugin_page {
-                self.show_plugin_page(tab, &url, title);
             }
         }
         self.mark_dirty();

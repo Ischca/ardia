@@ -931,7 +931,10 @@ impl X11Client {
         })
     }
 
-    pub(crate) fn floating_parent_for(&self, floating: xproto::Window) -> Option<X11WindowStatePtr> {
+    pub(crate) fn floating_parent_for(
+        &self,
+        floating: xproto::Window,
+    ) -> Option<X11WindowStatePtr> {
         let state = self.0.borrow();
         state
             .floating_parent()
@@ -1888,7 +1891,7 @@ impl X11Client {
             |window| state.floating_windows.contains(window),
         )
         .and_then(|parent| state.windows.get(&parent))
-            .map(|w| w.window.clone());
+        .map(|w| w.window.clone());
         let x_window = state
             .xcb_connection
             .generate_id()
