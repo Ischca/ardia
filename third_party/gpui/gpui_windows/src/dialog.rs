@@ -591,7 +591,11 @@ mod tests {
         }
 
         fn run_pending(&self) {
-            while let Some(runnable) = self.runnables.lock().pop_front() {
+            loop {
+                let next = self.runnables.lock().pop_front();
+                let Some(runnable) = next else {
+                    break;
+                };
                 runnable.run();
             }
         }
