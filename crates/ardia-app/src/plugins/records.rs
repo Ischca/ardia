@@ -84,6 +84,32 @@ pub fn read_records(data_dir: &Path) -> BTreeMap<String, PluginRecord> {
     )
 }
 
+pub fn forget_record(data_dir: &Path, name: &str) -> Result<(), String> {
+    let path = records_path(data_dir);
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("couldn't read {}: {error}", path.display())),
+    };
+    let Ok(mut doc) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(());
+    };
+    let Some(plugins) = doc.get_mut("plugins").and_then(Value::as_object_mut) else {
+        return Ok(());
+    };
+    if plugins.remove(name).is_none() {
+        return Ok(());
+    }
+    let bytes = serde_json::to_vec(&doc).map_err(|error| error.to_string())?;
+    let staged = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::write(&staged, bytes)
+        .and_then(|_| std::fs::rename(&staged, &path))
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&staged);
+            format!("couldn't update {}: {error}", path.display())
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,5 +140,23 @@ mod tests {
             r#"{{"plugins":{{"cli":{{"enabled":true,"approved":"{hash}"}}}},"version":2}}"#
         );
         assert!(parse_records(Some(&newer)).is_empty());
+    }
+
+    #[test]
+    fn forgetting_a_legacy_record_removes_only_that_plugin() {
+        let dir = tempfile::tempdir().unwrap();
+        let hash = "a".repeat(64);
+        std::fs::write(
+            records_path(dir.path()),
+            format!(
+                r#"{{"plugins":{{"cli":{{"enabled":true,"approved":"{hash}"}},"other":{{"enabled":true,"approved":"{hash}"}}}},"version":1}}"#
+            ),
+        )
+        .unwrap();
+        forget_record(dir.path(), "cli").unwrap();
+        let left = read_records(dir.path());
+        assert!(!left.contains_key("cli"));
+        assert!(left["other"].enabled);
+        forget_record(dir.path(), "missing").unwrap();
     }
 }

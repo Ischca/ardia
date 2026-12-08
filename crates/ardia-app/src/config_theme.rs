@@ -38,6 +38,9 @@ fn file_name(name: &str) -> bool {
 pub fn theme_name(value: Option<&Value>) -> Result<ThemeName, String> {
     match value {
         None | Some(Value::Null) => Ok(ThemeName::Own),
+        Some(Value::String(name)) if name.starts_with("plugin:") => Err(format!(
+            "{CONFIG_FILE}: plugin themes ({name}) are no longer supported; set theme to null or choose a file under themes/"
+        )),
         Some(Value::String(name)) => file_name(name)
             .then(|| ThemeName::File(name.clone()))
             .ok_or_else(|| format!("{CONFIG_FILE}: theme {name} isn't a theme name")),
@@ -618,5 +621,8 @@ mod tests {
         ] {
             assert!(theme_name(Some(&bad)).is_err(), "{bad}");
         }
+        let retired = theme_name(Some(&json!("plugin:w102probe/dusk"))).unwrap_err();
+        assert!(retired.contains("no longer supported"));
+        assert!(retired.contains("null"));
     }
 }

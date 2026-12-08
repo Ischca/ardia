@@ -19,6 +19,38 @@ const PROFILE_ATTEMPTS: u32 = 3;
 const WINDOW_ATTEMPTS: u32 = 2;
 const DEFERRED_ACTIVATE_DEADLINE: std::time::Duration =
     ardia_ui::window::switch_hold::SWITCH_ACTIVATE_AFTER;
+const BLOCKED_RESTORE_CHROME_HOSTS: &[&str] = &[
+    "badcastcrash",
+    "checkcrash",
+    "crash",
+    "crashdump",
+    "gpuclean",
+    "gpucrash",
+    "gpuhang",
+    "hang",
+    "inducebrowsercrashforrealz",
+    "inducebrowserdcheckforrealz",
+    "kill",
+    "memory-exhaust",
+    "memory-pressure-critical",
+    "memory-pressure-moderate",
+    "quit",
+    "restart",
+    "shorthang",
+    "webuijserror",
+];
+
+fn engine_restore_url(url: &str) -> String {
+    let target = ardia_state::omnibox::url::to_engine_url(url);
+    let lower = target.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("chrome://") {
+        let host = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+        if BLOCKED_RESTORE_CHROME_HOSTS.contains(&host) {
+            return String::new();
+        }
+    }
+    target
+}
 
 #[cfg(test)]
 thread_local! {
@@ -2343,7 +2375,7 @@ impl AppCoordinator {
         let url = if internal.is_some() {
             String::new()
         } else {
-            ardia_state::omnibox::url::to_engine_url(&url)
+            engine_restore_url(&url)
         };
         match engine.open_tab(
             engine_window,
@@ -2489,8 +2521,10 @@ impl AppCoordinator {
         let engine_tab = match restored {
             Some(engine_tab) => {
                 if let Some(url) = navigation.as_deref() {
-                    let target = ardia_state::omnibox::url::to_engine_url(url);
-                    if let Err(problem) = engine.load_url(engine_tab, &target, true) {
+                    let target = engine_restore_url(url);
+                    if !target.is_empty()
+                        && let Err(problem) = engine.load_url(engine_tab, &target, true)
+                    {
                         log::warn!("{tab} couldn't load {url} after it was restored: {problem}");
                     }
                 }
@@ -2500,9 +2534,9 @@ impl AppCoordinator {
                 engine_window,
                 OpenTab {
                     url: match &internal {
-                        None => ardia_state::omnibox::url::to_engine_url(
-                            &navigation.unwrap_or_else(|| listed.url.clone()),
-                        ),
+                        None => {
+                            engine_restore_url(&navigation.unwrap_or_else(|| listed.url.clone()))
+                        }
                         Some(_) => String::new(),
                     },
                     profile,
@@ -5760,5 +5794,30 @@ mod tests {
         assert!(!world.app.bridge.lock().hard_reload_on_bind.contains(&tab));
         world.pump();
         assert_eq!(hard_reload_count(&world, opening), 1);
+    }
+
+    #[test]
+    fn engine_restore_url_blocks_destructive_chrome_commands_but_keeps_pages() {
+        for blocked in [
+            "ardia://restart",
+            "ARDIA://Restart/now",
+            "chrome://restart",
+            "about:restart",
+            "ardia://quit",
+            "ardia://crash",
+            "chrome://kill",
+            "chrome://inducebrowsercrashforrealz",
+        ] {
+            assert_eq!(engine_restore_url(blocked), "", "{blocked}");
+        }
+        assert_eq!(engine_restore_url("ardia://flags"), "chrome://flags");
+        assert_eq!(
+            engine_restore_url("chrome://extensions"),
+            "chrome://extensions"
+        );
+        assert_eq!(
+            engine_restore_url("https://example.com"),
+            "https://example.com"
+        );
     }
 }

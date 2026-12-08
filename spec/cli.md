@@ -96,8 +96,9 @@ reaches Ardia two ways (`spec/automation.md`, `spec/control-socket.md`):
   (`params`, if present, an object; `sessionId` naming a session this connection attached), one command per
   (session, id) until its reply, and at most 4096 waiting replies before the connection is closed. Showing a saved
   password still asks for your Mac's login, as it does in the Passwords page, since that check runs in the browser,
-  not in DevTools. Plugin helpers can't read `ArdiaControl.json`: their sandbox denies the app's data folder and
-  LaunchServices (`spec/plugins-v3.md`, #2857).
+  not in DevTools. Plugins v3 subprocesses (when granted the Subprocesses capability) run with the user account's
+  normal OS access and are not sandboxed from `ArdiaControl.json` or the app's data folder; grant Subprocesses only to
+  trusted plugins (`spec/plugins-v3.md`).
 
   The engine records which tabs the command opened (`Target.createTarget`) for `ardia browse set viewport`'s
   off-screen move and marks off-screen targets `ardiaOffscreen: true` in `Target.getTargets` and
