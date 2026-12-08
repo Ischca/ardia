@@ -14,6 +14,7 @@ mod menu_marks;
 mod menu_targets;
 mod new_tab_extensions;
 mod pages_and_prompts;
+mod peek_visited;
 mod pin_handoff;
 mod profile_moves;
 mod program_control;

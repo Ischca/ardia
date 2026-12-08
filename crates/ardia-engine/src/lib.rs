@@ -160,6 +160,15 @@ pub trait BrowserEngine {
     fn window_host_view(&self, window: EngineWindowId) -> EngineResult<NativeView>;
     fn window_command(&self, window: EngineWindowId, command: WindowCommand) -> EngineResult<()>;
     fn open_tab(&self, window: EngineWindowId, request: OpenTab) -> EngineResult<EngineTabId>;
+    fn open_link_tab(
+        &self,
+        window: EngineWindowId,
+        request: OpenTab,
+        source: EngineTabId,
+    ) -> EngineResult<EngineTabId> {
+        let _ = source;
+        self.open_tab(window, request)
+    }
     fn open_extension_view(
         &self,
         window: EngineWindowId,

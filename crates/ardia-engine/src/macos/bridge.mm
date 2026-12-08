@@ -2582,7 +2582,7 @@ NSDictionary<NSString *, WindowOp> *WindowOps() {
         return nil;
       },
       @"openTab" : ^id(ArdiaCoreWindow *window, NSDictionary *a) {
-        return @(TabIdent([window openTab:Str(a, @"url") profile:NeedProfile(a, @"profile") foreground:Flag(a, @"foreground")]));
+        return @(TabIdent([window openTab:Str(a, @"url") profile:NeedProfile(a, @"profile") foreground:Flag(a, @"foreground") source:TabFor(Ident(a, @"source"))]));
       },
       @"openExtensionView" : ^id(ArdiaCoreWindow *window, NSDictionary *a) {
         ArdiaCoreTab *tab = [window openExtensionView:Str(a, @"url") profile:NeedProfile(a, @"profile") kind:Str(a, @"kind")];

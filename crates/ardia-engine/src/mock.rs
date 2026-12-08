@@ -87,6 +87,7 @@ struct MockTab {
     password_prompt: Option<PasswordPrompt>,
     autofill_prompt: Option<AutofillPrompt>,
     target: u64,
+    opened_from: Option<EngineTabId>,
 }
 
 type HeldComponentLoad = (Responder<Option<String>>, EngineResult<Option<String>>);
@@ -539,6 +540,48 @@ impl MockBrowserEngine {
             .get(&tab)
             .map(|t| t.page_calls.clone())
             .unwrap_or_default()
+    }
+
+    pub fn opened_from(&self, tab: EngineTabId) -> Option<EngineTabId> {
+        self.state.lock().tabs.get(&tab)?.opened_from
+    }
+
+    fn open_tab_from(
+        &self,
+        window: EngineWindowId,
+        request: OpenTab,
+        source: Option<EngineTabId>,
+    ) -> EngineResult<EngineTabId> {
+        let mut events = Vec::new();
+        let tab = {
+            let mut state = self.state.lock();
+            state.require_started()?;
+            state.window(window)?;
+            state.profile(request.profile)?;
+            let tab = state.add_tab(
+                window,
+                &request.url,
+                request.profile,
+                request.foreground,
+                &mut events,
+            );
+            if let Some(entry) = state.tabs.get_mut(&tab) {
+                entry.opened_from = source;
+            }
+            if state.defer_tab_opens {
+                let real_id = state.tabs.get_mut(&tab).map_or(0, |entry| {
+                    let id = entry.info.tab_id;
+                    entry.info.tab_id = 0;
+                    id
+                });
+                state
+                    .opening_tabs
+                    .insert(tab, (real_id, std::mem::take(&mut events)));
+            }
+            tab
+        };
+        self.publish_all(events);
+        Ok(tab)
     }
 
     pub fn window_tabs(&self, window: EngineWindowId) -> Vec<EngineTabId> {
@@ -1595,33 +1638,16 @@ impl BrowserEngine for MockBrowserEngine {
     }
 
     fn open_tab(&self, window: EngineWindowId, request: OpenTab) -> EngineResult<EngineTabId> {
-        let mut events = Vec::new();
-        let tab = {
-            let mut state = self.state.lock();
-            state.require_started()?;
-            state.window(window)?;
-            state.profile(request.profile)?;
-            let tab = state.add_tab(
-                window,
-                &request.url,
-                request.profile,
-                request.foreground,
-                &mut events,
-            );
-            if state.defer_tab_opens {
-                let real_id = state.tabs.get_mut(&tab).map_or(0, |entry| {
-                    let id = entry.info.tab_id;
-                    entry.info.tab_id = 0;
-                    id
-                });
-                state
-                    .opening_tabs
-                    .insert(tab, (real_id, std::mem::take(&mut events)));
-            }
-            tab
-        };
-        self.publish_all(events);
-        Ok(tab)
+        self.open_tab_from(window, request, None)
+    }
+
+    fn open_link_tab(
+        &self,
+        window: EngineWindowId,
+        request: OpenTab,
+        source: EngineTabId,
+    ) -> EngineResult<EngineTabId> {
+        self.open_tab_from(window, request, Some(source))
     }
 
     fn open_extension_view(
