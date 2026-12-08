@@ -497,3 +497,31 @@ test("background mode belongs to the shell open command", () => {
   assert.deepEqual(unsafeLaunches('open -g "$bundle" --args --env ARDIA_BACKGROUND=1'), [1]);
   assert.deepEqual(unsafeLaunches('open -g -n \\\n  --env "ARDIA_BACKGROUND=1" "$bundle"'), []);
 });
+
+function appClassDependencies(source) {
+  const code = withoutComments(source);
+  const subclasses = [...code.matchAll(/ClassBuilder::new\(\s*([^,]+?)\s*,\s*(?:(?:objc2::)?class!\(\s*NSApplication\s*\)|NSApplication::class\(\))/g)]
+    .map((match) => `subclass of NSApplication ${match[1]}`);
+  const receivers = [...code.matchAll(/msg_send!\[\s*([^,\]]+?)\s*,\s*sharedApplication\s*\]/g)]
+    .filter((match) => !/^(?:objc2::)?class!\(\s*NSApplication\s*\)$/.test(match[1]))
+    .map((match) => `sharedApplication sent to ${match[1]}`);
+  return [...subclasses, ...receivers];
+}
+
+test("GPUI on macOS never depends on the class of the shared NSApplication", () => {
+  const found = files("third_party/gpui/gpui_macos/src", (path) => path.endsWith(".rs"))
+    .flatMap((path) => appClassDependencies(read(path)).map((problem) => `${path}: ${problem}`));
+  assert.deepEqual(found, [], "use the shared NSApplication as it is and keep MacPlatform on the delegate, as run_attached does");
+});
+
+test("a subclass of NSApplication, or a sharedApplication sent to a custom class, is detected", () => {
+  assert.deepEqual(appClassDependencies('let decl = ClassBuilder::new(c"GPUIApplication", class!(NSApplication));'),
+    ['subclass of NSApplication c"GPUIApplication"']);
+  assert.deepEqual(appClassDependencies('let decl = ClassBuilder::new(\n    c"Mine",\n    objc2::class!(NSApplication),\n);'),
+    ['subclass of NSApplication c"Mine"']);
+  assert.deepEqual(appClassDependencies("let app: *mut AnyObject = msg_send![APP_CLASS, sharedApplication];"),
+    ["sharedApplication sent to APP_CLASS"]);
+  assert.deepEqual(appClassDependencies('ClassBuilder::new(c"GPUIApplicationDelegate", class!(NSResponder));'), []);
+  assert.deepEqual(appClassDependencies("let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];"), []);
+  assert.deepEqual(appClassDependencies("// msg_send![APP_CLASS, sharedApplication]\nfn f() {}"), []);
+});

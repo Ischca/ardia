@@ -9,13 +9,13 @@ fn main() {
 #[cfg(target_os = "macos")]
 mod macos {
     use gpui::{
-        BackdropAppearance, BackdropGradient, BackdropGradients, BackdropLayerSpec, Bounds,
-        ContentMask, Context, DispatchEventResult, ExternalWindowHandle, HitboxId, Hsla,
-        IntoElement, LiquidGlassRegion, LiquidGlassStyle, NativeViewId, PaintNativeView, Platform,
-        PlatformInput, PlatformWindow, Render, ScaledPixels, Scene, VisualEffectBlending,
-        VisualEffectLayers, VisualEffectMaterial, VisualEffectRegion, VisualEffectState, Window,
-        WindowBackgroundAppearance, WindowHandle, WindowId, WindowKind, WindowParams, div, point,
-        px, size,
+        ActivationPolicy, BackdropAppearance, BackdropGradient, BackdropGradients,
+        BackdropLayerSpec, Bounds, ContentMask, Context, DispatchEventResult, ExternalWindowHandle,
+        HitboxId, Hsla, IntoElement, LiquidGlassRegion, LiquidGlassStyle, NativeViewId,
+        PaintNativeView, Platform, PlatformInput, PlatformWindow, Render, ScaledPixels, Scene,
+        VisualEffectBlending, VisualEffectLayers, VisualEffectMaterial, VisualEffectRegion,
+        VisualEffectState, Window, WindowBackgroundAppearance, WindowHandle, WindowId, WindowKind,
+        WindowParams, div, point, px, size,
     };
     use gpui_macos::MacPlatform;
     use gpui_platform::macos_hosted_window;
@@ -86,6 +86,10 @@ mod macos {
         unsafe {
             let _: () = msg_send![app, setDelegate: &*host_delegate];
         }
+        if std::env::args().any(|arg| arg == STANDALONE_LAUNCH_ARG) {
+            a_standalone_launch_runs_on_the_application_that_already_exists(app);
+            return;
+        }
         if let Some(films) = std::env::args()
             .find_map(|arg| arg.strip_prefix(FILM_HIDDEN_ARG).map(|films| films == "on"))
         {
@@ -109,6 +113,7 @@ mod macos {
             return;
         }
         attached_launch_leaves_the_host_application_alone(app, &host_delegate);
+        a_standalone_launch_survives_an_application_created_before_it();
         a11y_window_teardown_preserves_kvo_observers();
         appearance_change_defers_traffic_light_layout();
         attached_application_runs_embedded();
@@ -156,6 +161,45 @@ mod macos {
     }
 
     const FILM_HIDDEN_ARG: &str = "--film-hidden=";
+    const STANDALONE_LAUNCH_ARG: &str = "--standalone-launch";
+    const STANDALONE_LAUNCHED: &str = "attached_macos: standalone launch reached its callback";
+    const STANDALONE_LAUNCH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+    fn a_standalone_launch_survives_an_application_created_before_it() {
+        let exe = std::env::current_exe().expect("the harness executable");
+        let output = std::process::Command::new(exe)
+            .arg(STANDALONE_LAUNCH_ARG)
+            .output()
+            .expect("the standalone launch check runs");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains(STANDALONE_LAUNCHED),
+            "a standalone platform launched over an existing plain NSApplication ({}):\n{stdout}\n{stderr}",
+            output.status
+        );
+    }
+
+    fn a_standalone_launch_runs_on_the_application_that_already_exists(app: *mut AnyObject) {
+        assert_eq!(class_name(app), "NSApplication");
+        std::thread::spawn(|| {
+            std::thread::sleep(STANDALONE_LAUNCH_DEADLINE);
+            eprintln!("attached_macos: the standalone launch never reached its callback");
+            std::process::exit(1);
+        });
+        let platform = Rc::new(MacPlatform::new(false));
+        platform.set_activation_policy(ActivationPolicy::Accessory);
+        platform.run(Box::new({
+            let platform = platform.clone();
+            move || {
+                let delegate: *mut AnyObject = unsafe { msg_send![app, delegate] };
+                assert_eq!(class_name(delegate), "GPUIApplicationDelegate");
+                assert_eq!(class_name(app), "NSApplication");
+                println!("{STANDALONE_LAUNCHED}");
+                platform.quit();
+            }
+        }));
+    }
 
     fn the_frame_tap_films_hidden_windows_only_when_switched_on() {
         let exe = std::env::current_exe().expect("the harness executable");
