@@ -28,6 +28,8 @@ const RETRIES: u32 = 8;
 const BLOCKED_MESSAGE: &str =
     "Ardia Scripts can only hold content scripts, and the engine blocked this copy.";
 const PROFILE_UNREADY_MESSAGE: &str = "This profile isn't loaded yet.";
+const PROFILE_MOVED_MESSAGE: &str =
+    "This profile moved before the new copy could be kept disabled.";
 const UNFINISHED_MESSAGE: &str = "The Scripts install didn't finish: Scripts/extension/generation is missing or older than Scripts/generation.";
 
 const TOP_KEYS: &[&str] = &[
@@ -1089,6 +1091,7 @@ async fn load_in_profile(
     profile: &str,
     path: &str,
     halted: &dyn Fn() -> bool,
+    moved: &dyn Fn() -> bool,
     owed: bool,
 ) -> Option<Finished> {
     let list = match list_extensions(engine, profile).await {
@@ -1118,7 +1121,7 @@ async fn load_in_profile(
         );
     };
     if disable {
-        return Some(disable_new_copy(engine, profile, id, owed).await);
+        return disable_new_copy(engine, profile, id, moved, owed).await;
     }
     if halted() {
         return None;
@@ -1162,23 +1165,33 @@ async fn disable_new_copy(
     engine: &Arc<dyn BrowserEngine>,
     profile: &str,
     id: &str,
+    moved: &dyn Fn() -> bool,
     owed: bool,
-) -> Finished {
+) -> Option<Finished> {
+    let moved_away = || Some(Finished::engine_failed(PROFILE_MOVED_MESSAGE).owing_disable(true));
+    if moved() {
+        return moved_away();
+    }
     if let Err(error) = Services::new(engine.as_ref(), profile)
         .extensions()
         .set_enabled(id, false)
         .await
     {
-        return Finished::engine_failed(format!(
-            "The new copy loaded but couldn't be kept disabled: {error}"
-        ))
-        .owing_disable(true);
+        return Some(
+            Finished::engine_failed(format!(
+                "The new copy loaded but couldn't be kept disabled: {error}"
+            ))
+            .owing_disable(true),
+        );
+    }
+    if moved() {
+        return moved_away();
     }
     let after = match list_extensions(engine, profile).await {
         Ok(list) => list,
-        Err(error) => return Finished::engine_failed(error).owing_disable(true),
+        Err(error) => return Some(Finished::engine_failed(error).owing_disable(true)),
     };
-    match after
+    let finished = match after
         .iter()
         .find(|ext| ext.get("id").and_then(Value::as_str) == Some(id))
     {
@@ -1193,7 +1206,8 @@ async fn disable_new_copy(
         }
         None => Finished::engine_failed("The new copy didn't show up after it was disabled.")
             .owing_disable(true),
-    }
+    };
+    Some(finished)
 }
 
 async fn unload_in_profile(
@@ -1734,23 +1748,25 @@ impl Shared {
             return Vec::new();
         };
         let state = coordinator.store().snapshot();
-        let asked = results.len();
-        let kept: Vec<(String, Finished)> = results
-            .into_iter()
-            .filter(|(folder, _)| {
-                targets.get(folder).is_some_and(|target| {
-                    still_bound(
-                        &state,
-                        coordinator.engine_profile(&target.profile),
-                        &target.profile,
-                        folder,
-                        target.engine,
-                    )
-                })
+        let (kept, moved): (Vec<_>, Vec<_>) = results.into_iter().partition(|(folder, _)| {
+            targets.get(folder).is_some_and(|target| {
+                still_bound(
+                    &state,
+                    coordinator.engine_profile(&target.profile),
+                    &target.profile,
+                    folder,
+                    target.engine,
+                )
             })
-            .collect();
-        if kept.len() < asked {
-            self.inner.lock().dirty = true;
+        });
+        if !moved.is_empty() {
+            let mut inner = self.inner.lock();
+            inner.dirty = true;
+            for (folder, finished) in moved {
+                if finished.owes_disable {
+                    inner.owed.insert(folder);
+                }
+            }
         }
         kept
     }
@@ -1934,7 +1950,7 @@ async fn run_jobs(
             continue;
         };
         let stop = || halted() || moved();
-        let Some(finished) = run_job(engine, &job, &dir, &stop).await else {
+        let Some(finished) = run_job(engine, &job, &dir, &stop, &moved).await else {
             break;
         };
         results.push((job.folder, finished));
@@ -1976,6 +1992,7 @@ async fn run_job(
     job: &Job,
     dir: &str,
     halted: &dyn Fn() -> bool,
+    moved: &dyn Fn() -> bool,
 ) -> Option<Finished> {
     if let Some(verify) = job.verify.as_ref() {
         match list_extensions(engine, dir).await {
@@ -1991,7 +2008,7 @@ async fn run_job(
         }
     }
     match &job.work {
-        Work::Load(path) => load_in_profile(engine, dir, path, halted, job.owed).await,
+        Work::Load(path) => load_in_profile(engine, dir, path, halted, moved, job.owed).await,
         Work::Unload(path) | Work::Refuse { path, .. } => {
             let unloaded = unload_in_profile(engine, dir, path, halted).await?;
             let owes = job.owed && unloaded.outcome != ScriptsOutcome::Removed;
@@ -3165,6 +3182,21 @@ mod tests {
         });
         assert_eq!(rebind_once.load(Ordering::SeqCst), 0);
         assert_eq!(rig.installs.load(Ordering::SeqCst), 1);
+        let install_requests: Vec<String> = rig
+            .engine
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                ardia_engine::mock::MockCall::Service {
+                    name, profile_dir, ..
+                } if name == "ac_extensions_install" => Some(profile_dir),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            install_requests,
+            [rig.engine.profile_info(rebuilt).unwrap().path]
+        );
         let credited: Vec<Option<EngineProfileId>> = scripts
             .shared
             .inner
@@ -3174,6 +3206,43 @@ mod tests {
             .map(|applied| applied.engine)
             .collect();
         assert_eq!(credited, [Some(rebuilt)]);
+        scripts.stop();
+    }
+
+    #[test]
+    fn a_moved_result_keeps_its_owed_disable_for_the_old_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = rig(dir.path(), true);
+        let scripts = UserScripts::start_with_options(&rig.app, dir.path().to_path_buf(), FAST);
+        let targets = scripts_targets(&rig.app, &rig.app.store().snapshot());
+        let folder = targets.keys().next().unwrap().clone();
+        let default_profile = rig.app.store().snapshot().profile_order[0].clone();
+        let rebuilt = futures::executor::block_on(rig.engine.load_profile("Rebuilt")).unwrap();
+        {
+            let mut bridge = rig.app.bridge.lock();
+            bridge.forget_native_profile(&default_profile);
+            bridge.profiles.insert(default_profile, rebuilt);
+        }
+        let app = Arc::downgrade(&rig.app);
+        let settled_only = vec![(folder.clone(), Finished::settled(ScriptsOutcome::Disabled))];
+        assert!(
+            scripts
+                .shared
+                .still_bound_results(&app, &targets, settled_only)
+                .is_empty()
+        );
+        assert!(!scripts.shared.inner.lock().owed.contains(&folder));
+        let owing = vec![(
+            folder.clone(),
+            Finished::engine_failed(PROFILE_MOVED_MESSAGE).owing_disable(true),
+        )];
+        assert!(
+            scripts
+                .shared
+                .still_bound_results(&app, &targets, owing)
+                .is_empty()
+        );
+        assert!(scripts.shared.inner.lock().owed.contains(&folder));
         scripts.stop();
     }
 
