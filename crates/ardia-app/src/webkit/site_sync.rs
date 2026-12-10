@@ -974,6 +974,8 @@ impl AppCoordinator {
             return;
         };
         let profile = state.engine_profile(&listed.profile_id);
+        let binding =
+            WebKitStoreBinding::new(self, profile.clone(), Some(listed.profile_id.clone()));
         let needs_restore = !self
             .bridge
             .lock()
@@ -991,7 +993,23 @@ impl AppCoordinator {
             let site = site_of_host(&host);
             if let Some(me) = me.upgrade()
                 && !site.is_empty()
+                && me.carries_site_data_in_background()
+                && binding.is_current(&me)
             {
+                let data_dir = me.config().data_dir.clone();
+                let changed = with_ledger(data_dir.as_deref(), |ledger| {
+                    touch(
+                        ledger,
+                        &profile,
+                        &site,
+                        PageEngine::Webkit,
+                        site_data::now_ms(),
+                        Some(&origin),
+                    )
+                });
+                if changed {
+                    site_data::save_soon();
+                }
                 if needs_restore {
                     me.carry_soon(&profile, &site, PageEngine::Webkit, SETTLE_PUSH);
                 }

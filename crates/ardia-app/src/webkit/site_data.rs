@@ -431,6 +431,10 @@ pub fn cookie_from_devtools(value: &Value) -> Option<PageCookie> {
 }
 
 pub fn export_wire(cookie: &PageCookie) -> Value {
+    export_wire_at(cookie, None)
+}
+
+fn export_wire_at(cookie: &PageCookie, created_ms: Option<f64>) -> Value {
     let same_site = cookie
         .same_site
         .as_deref()
@@ -448,6 +452,9 @@ pub fn export_wire(cookie: &PageCookie) -> Value {
     });
     if !cookie.session && cookie.expires > 0.0 {
         entry["expires"] = json!(cookie.expires * 1000.0);
+    }
+    if let Some(created) = created_ms.filter(|t| t.is_finite() && *t > 0.0) {
+        entry["created"] = json!(created);
     }
     entry
 }
@@ -591,14 +598,18 @@ pub fn add_hop(ledger: &mut Ledger, profile: &str, site: &str, hop: &str) -> boo
     site != hop && push_capped(&mut site_entry(ledger, profile, site).hops, hop, MAX_HOPS)
 }
 
-fn webkit_time_recorded(data_dir: Option<&Path>, profile: &str, site: &str) -> bool {
+fn webkit_time(data_dir: Option<&Path>, profile: &str, site: &str) -> Option<f64> {
     with_ledger(data_dir, |ledger| {
         ledger
             .get(profile)
             .and_then(|p| p.sites.get(site))
             .and_then(|entry| entry.at.get(PageEngine::Webkit))
-            .is_some_and(|at| at > 0.0)
+            .filter(|at| at.is_finite() && *at > 0.0)
     })
+}
+
+fn webkit_time_recorded(data_dir: Option<&Path>, profile: &str, site: &str) -> bool {
+    webkit_time(data_dir, profile, site).is_some()
 }
 
 pub fn needs_carry(entry: Option<&SiteEntry>, to: PageEngine, open_in_source: bool) -> bool {
@@ -2541,11 +2552,16 @@ impl AppCoordinator {
         &self,
         profile: &str,
         cookies: Vec<PageCookie>,
+        created_ms: Option<f64>,
     ) -> LocalBoxFuture<'static, u64> {
         let (Some(engine), Some(dir)) = (self.engine(), self.profile_dir_of(profile)) else {
             return futures::future::ready(0).boxed_local();
         };
-        let wire: Vec<Value> = cookies.iter().take(MAX_EXPORTED).map(export_wire).collect();
+        let wire: Vec<Value> = cookies
+            .iter()
+            .take(MAX_EXPORTED)
+            .map(|cookie| export_wire_at(cookie, created_ms))
+            .collect();
         if wire.is_empty() {
             return futures::future::ready(0).boxed_local();
         }
@@ -2800,6 +2816,7 @@ impl AppCoordinator {
             let export_app = self.clone();
             let export_profile = profile.to_owned();
             let can_export = wanted.clone();
+            let created = webkit_time(data_dir.as_deref(), profile, site);
             let write = CarryMutation::new(profile, domains, origins);
             let exported = self.spawn_carry_write(turn, carrying, write.clone(), async move {
                 let _claim = claim;
@@ -2809,7 +2826,7 @@ impl AppCoordinator {
                 }
                 write.submitted.set(true);
                 export_app
-                    .export_webkit_cookies(&export_profile, changed)
+                    .export_webkit_cookies(&export_profile, changed, created)
                     .await
             });
             let cookies = exported.await.unwrap_or(0);
@@ -3927,7 +3944,10 @@ mod tests {
             Ok(json!({ "imported": sent, "replaced": 0 }))
         });
         let cs = vec![cookie("sid", "hunter2-cookie")];
-        assert_eq!(block_on(h.app.export_webkit_cookies(&h.profile, cs)), 1);
+        assert_eq!(
+            block_on(h.app.export_webkit_cookies(&h.profile, cs, None)),
+            1
+        );
         let calls = h.mock.calls();
         let is_imp = |c: &&MockCall| matches!(c, MockCall::Service { name, .. } if name == "ac_cookies_import");
         let imports: Vec<&MockCall> = calls.iter().filter(is_imp).collect();
@@ -3945,7 +3965,10 @@ mod tests {
         let resp = json!({ "imported": 1, "replaced": 2, "sameSiteKept": 3 });
         h.mock_svc("ac_cookies_import", resp);
         let cs = vec![cookie("a", "1"), cookie("b", "2"), cookie("c", "3")];
-        assert_eq!(block_on(h.app.export_webkit_cookies(&h.profile, cs)), 3);
+        assert_eq!(
+            block_on(h.app.export_webkit_cookies(&h.profile, cs, None)),
+            3
+        );
         let c = guard.take();
         assert_eq!(c["webkit_cookies_replaced"], 2);
         assert_eq!(c["webkit_cookies_same_site_kept"], 2);
@@ -3957,9 +3980,9 @@ mod tests {
         h.mock_svc("ac_cookies_import", resp);
         let take = || ardia_telemetry::counts::take(consent_now().as_ref());
         let _ = take();
-        let fut = h
-            .app
-            .export_webkit_cookies(&h.profile, vec![cookie("a", "1"), cookie("b", "2")]);
+        let fut =
+            h.app
+                .export_webkit_cookies(&h.profile, vec![cookie("a", "1"), cookie("b", "2")], None);
         let got = block_on(ardia_telemetry::counts::counting_in(consent_now(), fut));
         assert_eq!(
             (
@@ -5482,5 +5505,74 @@ mod tests {
         assert!(back[""].sites["a.com"].hops == ["login.b.com"] && back[""].cookies.is_empty());
         assert!(source_is_newer(Some(&e), Webkit, false, false));
         assert!(!source_is_newer(Some(&e), Chromium, false, false));
+    }
+
+    #[test]
+    fn settled_webkit_page_records_visit_and_dates_cookie_only_fallback_export() {
+        let sample = cookie("sid", "1");
+        assert!(export_wire(&sample).get("created").is_none());
+        assert_eq!(
+            export_wire_at(&sample, Some(1_700_000_000_000.0))["created"],
+            json!(1_700_000_000_000.0)
+        );
+        assert!(export_wire_at(&sample, Some(0.0)).get("created").is_none());
+        assert!(
+            export_wire_at(&sample, Some(f64::NAN))
+                .get("created")
+                .is_none()
+        );
+
+        let host = "www.settle-fallback.test";
+        let site = "settle-fallback.test";
+        let origin = format!("https://{host}");
+        let h = Harness::at("settle-fallback", &origin);
+        h.mock_svc("ac_registrable_domains", json!({ "domains": [site] }));
+        let previous = now_ms() - 60_000.0;
+        with_ledger(None, |ledger| {
+            touch(ledger, &h.profile, site, Chromium, previous, Some(&origin));
+        });
+
+        h.app
+            .note_webkit_page_settled(&h.tab, &origin, &origin, false);
+        let recorded = h.poll_until("settled WebKit page records at.webkit", || {
+            h.ledger(|e| e.sites.get(site).and_then(|s| s.at.get(Webkit)))
+        });
+        assert!(recorded > previous);
+        assert!(h.ledger(|e| !source_is_newer(e.sites.get(site), Webkit, false, false)));
+
+        let sent_created = Arc::new(Mutex::new(Vec::<Option<f64>>::new()));
+        let seen = sent_created.clone();
+        h.mock
+            .set_service_handler("ac_cookies_import", move |_, d| {
+                let list = d["cookies"].as_array().expect("cookies array");
+                for item in list {
+                    seen.lock()
+                        .push(item.get("created").and_then(Value::as_f64));
+                }
+                Ok(json!({ "imported": 0, "replaced": list.len() }))
+            });
+        h.close_tab(h.tab.clone());
+        read_ok(test_cookie_read(host));
+        let mut fut = h.carry(site, Chromium, Some(origin));
+        let carry = h.poll_until("fallback carry", || (&mut fut).now_or_never());
+        WEBKIT_READ_FIXTURE.with(|f| f.borrow_mut().take());
+        assert_eq!(carry.cookies, 1);
+        assert_eq!(*sent_created.lock(), [Some(recorded)]);
+
+        let retired_host = "www.settle-retired.test";
+        let retired_site = "settle-retired.test";
+        let retired_origin = format!("https://{retired_host}");
+        let h2 = Harness::at("settle-retired", &retired_origin);
+        h2.mock_svc(
+            "ac_registrable_domains",
+            json!({ "domains": [retired_site] }),
+        );
+        h2.mock.gate().hold_services(&["ac_registrable_domains"]);
+        h2.app
+            .note_webkit_page_settled(&h2.tab, &retired_origin, &retired_origin, false);
+        let lookup = h2.take_held("settled domain lookup");
+        invalidate_profile_epoch(&h2.profile);
+        h2.release_and_poll(lookup);
+        assert!(h2.ledger(|e| !e.sites.contains_key(retired_site)));
     }
 }
